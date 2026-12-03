@@ -1,5 +1,5 @@
 /**
- * A test agent's own corrections ledger: `corrections.json` in its folder. Its correction_add writes there (prime-chat.ts `ownCorrection`),
+ * A test agent's own corrections ledger: `corrections.json` in the folder beside its folder (`ownFolder`). Its correction_add writes there (prime-chat.ts `ownCorrection`),
  * never to the owner's ledger and never to the file a driver named (`AgentRef.corrections`), which serves many runs. The copy starts as the
  * named file, else the owner's ledger, at the first fence or the first write, whichever comes first. From then on every read by the agent
  * sees it: its prompt (prime-prompt.ts), its fence's bind over the owner's ledger paths and CORRECTIONS_LEDGER (fence.ts `ledgerOf`),
@@ -9,12 +9,23 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 export const OWN_LEDGER = "corrections.json";
 
-/** The copy's path in an agent's folder. */
-export const ownLedgerPath = (dir: string): string => join(dir, OWN_LEDGER);
+/**
+ * The folder beside a test agent's folder, `.<slug>` in the same agents folder, that holds the files pi-host keeps for it: its ledger copy,
+ * its global harness copy, and on Linux the folders its fence shows at /tmp, ~/scratch and his caches' paths (fence.ts). Its own folder then
+ * lists what a real agent's lists: on 12-03 a builder's own folder listed .tmp, corrections.json, .caches, .scratch and harness-global
+ * beside no brief.md, and its first write to .scratch failed with EACCES (p551). An archive removes it with the agent's folder.
+ */
+export const ownFolder = (dir: string): string => join(dirname(dir), `.${basename(dir)}`);
+
+/** The ledger copy's path for an agent's folder. */
+export const ownLedgerPath = (dir: string): string => join(ownFolder(dir), OWN_LEDGER);
+
+/** A test agent's copy of the global harness store (agent-profile.ts `testGlobalHarnessDir`), which its fence on Linux shows at his store's path. */
+export const ownGlobalHarness = (dir: string): string => join(ownFolder(dir), "harness-global");
 
 /** The owner's ledger as pi-host's prompt reads it (prime-prompt.ts `chatDataDir`). */
 export const ownerLedgerPath = (home = homedir(), env: NodeJS.ProcessEnv = process.env): string =>
@@ -33,7 +44,7 @@ export function ownLedger(agent: { dir: string; corrections?: string | undefined
   if (existsSync(own)) return own;
   const from = agent.corrections ?? owner;
   const text = existsSync(from) ? readFileSync(from, "utf8") : JSON.stringify({ corrections: [] });
-  mkdirSync(agent.dir, { recursive: true });
+  mkdirSync(dirname(own), { recursive: true });
   try {
     writeFileSync(own, text, { flag: "wx" });
   } catch (error) {

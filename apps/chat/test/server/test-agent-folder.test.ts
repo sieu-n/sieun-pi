@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { AgentSummary, Room } from "../../web/src/lib/api/types.ts";
 import { start, until, type Running } from "./helpers.ts";
+import { ownFolder } from "../../../../packages/pi-host/src/durable/own-ledger.ts";
 
 let s: Running;
 before(async () => {
@@ -26,6 +27,8 @@ async function archived(name: string, testAgent: boolean): Promise<string> {
   const dir = join(s.app.config.agentsDir, record.slug);
   mkdirSync(join(dir, "work"), { recursive: true });
   writeFileSync(join(dir, "work", "notes.html"), "<h1>notes</h1>");
+  // The folder of its own files beside it, which pi-host makes for a test agent (own-ledger.ts `ownFolder`).
+  mkdirSync(join(ownFolder(dir), ".tmp"), { recursive: true });
   assert.equal((await s.send("PATCH", `/api/c/${agent.thread}`, { archived: true })).status, 200);
   await until(async () => s.app.agents.record(agent.id)?.archived, Boolean);
   return dir;
@@ -34,6 +37,7 @@ async function archived(name: string, testAgent: boolean): Promise<string> {
 test("archiving a test agent removes its folder from the agents dir", async () => {
   const dir = await archived("blind folder probe", true);
   assert.equal(existsSync(dir), false);
+  assert.equal(existsSync(ownFolder(dir)), false, "the folder of its own files beside it goes too");
 });
 
 test("a test agent's folder written again after its archive is removed on the next thread list read", async () => {

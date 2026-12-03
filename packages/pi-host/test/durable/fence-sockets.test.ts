@@ -21,6 +21,7 @@ import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { call, cell, lastText, results, rlmOptions, say, until } from "./rlm-rig.ts";
 import { PLATFORM } from "./platform-fixture.ts";
+import { ownFolder } from "../../src/durable/own-ledger.ts";
 
 const LINUX = process.platform === "linux";
 const dir = mkdtempSync(join(tmpdir(), "pi-host-fence-sockets-"));
@@ -58,7 +59,7 @@ const highestMissing = (path: string): string | undefined => {
 const servers: Server[] = [];
 /** The socket the agent's kernel listens on in its own /tmp, as its rule judge does (sieun-rules kernel-guard.py `Judge.socket_path`). */
 const OWN_JUDGE = `/tmp/global-rules-${uid}/judge-own-${tag}.sock`;
-/** The agent's own /tmp folder in its agent folder (fence.ts `OWN_TMP`). */
+/** The agent's own /tmp folder beside its agent folder (fence.ts `OWN_TMP`). */
 const OWN_TMP = ".tmp";
 
 let rlm: DurableRlm;
@@ -175,7 +176,7 @@ test("its /tmp is its own: its kernel's judge socket there takes its bash tool's
   ].join("; ") })).text;
   assert.match(shell, /^judge=verdict$/m, shell);
   assert.match(shell, /^tool=written$/m, shell);
-  assert.equal(readFileSync(join(folder, OWN_TMP, `${tag}-tool.txt`), "utf8"), "written\n");
-  assert.ok(existsSync(join(folder, OWN_TMP, OWN_JUDGE.slice("/tmp/".length))), "the judge socket sits in the agent's own folder");
+  assert.equal(readFileSync(join(ownFolder(folder), OWN_TMP, `${tag}-tool.txt`), "utf8"), "written\n");
+  assert.ok(existsSync(join(ownFolder(folder), OWN_TMP, OWN_JUDGE.slice("/tmp/".length))), "the judge socket sits in the agent's own folder");
   for (const path of [OWN_JUDGE, `/tmp/${tag}-tool.txt`]) assert.equal(existsSync(path), false, `${path} is in the real /tmp`);
 });

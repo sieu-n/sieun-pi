@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { cached, fenceArgv, fenceBin, fenceOf, overlaid, refusal } from "../../src/durable/fence.ts";
+import { ownFolder } from "../../src/durable/own-ledger.ts";
 
 fenceBin(resolve(import.meta.dirname, "../../src/durable/fence-bin"));
 
@@ -41,7 +42,7 @@ test("a fenced write into his ~/.cache lands in the agent's own folder, and a ha
     `echo "browser=$(cat ${browsers})"`,
     `echo x > ${join(home, ".cache", "ms-playwright", "y")} 2>/dev/null || echo shared-refused`,
     `echo "venv=$(cat ${venv})"`,
-    `echo "own=$(ls -A ${join(agent, ".caches", ".cache")} | tr '\\n' ' ')"`,
+    `echo "own=$(ls -A ${join(ownFolder(agent), ".caches", ".cache")} | tr '\\n' ' ')"`,
   ].join("\n");
   const out = spawnSync(argv[0], [...argv.slice(1), "sh", "-c", script], { encoding: "utf8" });
   const text = out.stdout + out.stderr;
@@ -60,7 +61,7 @@ test("a fenced write into his ~/.cache lands in the agent's own folder, and a ha
   assert.ok(!existsSync(join(home, ".cache", "aside-box")), "no box HTTP cache entry lands in his ~/.cache");
   assert.ok(!existsSync(join(home, ".npm", "_cacache", "x")), "no npm cache entry lands in his ~/.npm");
   assert.ok(!existsSync(join(home, ".cache", "ms-playwright", "y")));
-  const own = join(agent, ".caches");
+  const own = join(ownFolder(agent), ".caches");
   assert.equal(readFileSync(join(own, ".cache", "uv", "archive-v0", "abc", "pkg", "__init__.py"), "utf8"), "planted\n");
   assert.equal(readFileSync(join(own, ".cache", "aside-box", "http", "f"), "utf8"), "js\n");
   assert.equal(readFileSync(join(own, ".npm", "_cacache", "x"), "utf8"), "pkg\n");

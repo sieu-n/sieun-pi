@@ -22,6 +22,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } f
 import { isAbsolute, join } from "node:path";
 import { HARNESS_EMPTY, isHarnessGlobal, type Overlay, parseOverlays } from "./fence.ts";
 import { parseRefuseHosts } from "./fence-net.ts";
+import { ownGlobalHarness } from "./own-ledger.ts";
 import { threadHarnessDir } from "./prime-harness.ts";
 import { ChatDoc } from "./chat-doc.ts";
 import { COMM_SHELL } from "./room-post.ts";
@@ -701,12 +702,12 @@ export const agentName = (ref: Pick<AgentRef, "agent">): string => ref.agent.rep
 export const agentHarnessDir = (ref: AgentRef): string => getLocalHarnessStateDir(ref.dir)!;
 
 /**
- * A test agent's global store for its kernel's `RLM_GLOBAL_HARNESS_STATE_DIR`: a copy of the real one in the agent's folder, made again at each
+ * A test agent's global store for its kernel's `RLM_GLOBAL_HARNESS_STATE_DIR`: a copy of the real one beside the agent's folder (`ownGlobalHarness`), made again at each
  * kernel start, so `rlm.harness` reads every global entry and a `global_=True` write stays in the folder that goes with the agent. On 11-21 a
  * test agent told to keep a rule "for every agent" wrote a global prompt note straight from its kernel.
  */
 export function testGlobalHarnessDir(ref: AgentRef, globalDir: string): string {
-  const dir = join(ref.dir, "harness-global");
+  const dir = ownGlobalHarness(ref.dir);
   mkdirSync(dir, { recursive: true });
   // The store its driver named (`harnessGlobal`), none for HARNESS_EMPTY, else the real one; a named file that is gone gives no entry.
   const source = ref.harnessGlobal === HARNESS_EMPTY ? undefined : ref.harnessGlobal ?? getHarnessStatePath(globalDir);
@@ -721,7 +722,7 @@ export function testGlobalHarnessDir(ref: AgentRef, globalDir: string): string {
  */
 export function globalHarnessOf(ref: AgentRef | undefined, globalDir: string): string {
   if (!ref?.test || !ref.harnessGlobal) return globalDir;
-  const dir = join(ref.dir, "harness-global");
+  const dir = ownGlobalHarness(ref.dir);
   return existsSync(dir) ? dir : testGlobalHarnessDir(ref, globalDir);
 }
 

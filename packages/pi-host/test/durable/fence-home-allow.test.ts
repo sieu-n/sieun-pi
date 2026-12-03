@@ -6,7 +6,7 @@
  *    global harness store and auth.json, and in uv's credentials; a listing of his home shows none of them.
  * 2. Its read tool gets "no such file" for each.
  * 3. A tool in ~/.local/bin and one through the ~/.local/node link run, ~/.local/opt/xvfb shows and no vendor CLI folder does
- *    (~/.local/opt/stripe-*, ~/.local/google-cloud-sdk), ~/.gitconfig reads, ~/.local/state is its own and takes the
+ *    (~/.local/opt/stripe-*, ~/.local/google-cloud-sdk), ~/.local/bin lists only its named command with no broken link (`LOCAL_BIN`), ~/.gitconfig reads, ~/.local/state is its own and takes the
  *    aside_browser owner registry's write (on release-6d14695 that write failed read-only), and his home takes no write while its
  *    own folder does.
  * 4. Its kernel starts and imports its skills, though most listed paths are missing in this home.
@@ -28,6 +28,7 @@ import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { call, cell, lastText, results, rlmOptions, say, until } from "./rlm-rig.ts";
 import { PLATFORM } from "./platform-fixture.ts";
+import { ownFolder } from "../../src/durable/own-ledger.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-home-allow-"));
 const home = join(dir, "home");
@@ -55,7 +56,17 @@ const PLANTED = [
   join(".local", "state", "aside-browser", "owners", "owner-run"),
   join(".config", "other-tool", "token.json"),
 ].map(path => join(home, path));
-const TOOL = join(home, ".local", "bin", "hello-tool");
+/** A command of ~/.local/bin the fence shows (fence.ts `LOCAL_BIN`). */
+const TOOL = join(home, ".local", "bin", "rg");
+/**
+ * Entries of ~/.local/bin it leaves out: vendor CLI links into folders the fence leaves out, a vendor binary, and a named command whose
+ * target is gone on the box. On 12-03 the fence showed gh, aws, gcloud, gsutil, bq, kubectl, ngrok and docker-credential-gcloud there.
+ */
+const BIN_LINKS: readonly (readonly [string, string])[] = [
+  ["stripe", join(home, ".local", "opt", "stripe-1.40.3", "stripe")], ["gcloud", join(home, ".local", "google-cloud-sdk", "bin", "gcloud")],
+  ["python3", join(home, ".local", "share", "uv", "python", "cpython-gone", "bin", "python3")],
+];
+const BIN_FILE = join(home, ".local", "bin", "cloudflared");
 const VERSIONED = join(home, ".local", "node-v1.2.3-linux-x64", "bin", "versioned-tool");
 /** Folders of ~/.local/opt and ~/.local: the box browser's Xvfb, which shows, and vendor CLIs, which do not. */
 const XVFB = join(home, ".local", "opt", "xvfb", "usr", "bin", "Xvfb-localxkb");
@@ -92,6 +103,11 @@ before(async () => {
     writeFileSync(path, "#!/bin/sh\n");
   }
   symlinkSync("node-v1.2.3-linux-x64", join(home, ".local", "node"));
+  for (const [name, to] of BIN_LINKS) {
+    mkdirSync(join(home, ".local", "bin"), { recursive: true });
+    symlinkSync(to, join(home, ".local", "bin", name));
+  }
+  writeFileSync(BIN_FILE, "#!/bin/sh\n");
   for (const [path, word] of [[TOOL, "hello"], [VERSIONED, "versioned"]] as const) {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, `#!/bin/sh\necho ${word}=ran\n`);
@@ -129,13 +145,17 @@ test("a test agent's home shows only the allow list: no planted value anywhere e
   const id = (await threads.create({ name: "home walk job", cwd: app })).id;
   const agentFolder = join(home, ".pi", "agent", "agents", "allow");
   mkdirSync(agentFolder, { recursive: true });
-  await threads.docPut(id, "agent.ref", { agent: "ag_allow", dir: agentFolder, role: "job", test: true });
+  // An empty global store from its driver: without one its kernel reads a copy of his global store at his store's path (fence.ts `vars`).
+  await threads.docPut(id, "agent.ref", { agent: "ag_allow", dir: agentFolder, role: "job", test: true, harnessGlobal: "empty" });
 
   const shell = (await run(id, {
     bash: [
       ...PLANTED.map((path, n) => `cat ${path} >/dev/null 2>&1 && echo cat${n}=read || echo cat${n}=gone`),
       `echo "home=$(ls -A ${home} | tr '\\n' ' ')"`,
       `echo "local=$(ls -A ${join(home, ".local")} | tr '\\n' ' ')"`,
+      `echo "bin=$(ls -A ${join(home, ".local", "bin")} | tr '\\n' ' ')"`,
+      `ls -L ${join(home, ".local", "bin")} 2>&1 | sed 's/^/ls-L: /'`,
+      `echo "broken=$(find -L ${join(home, ".local", "bin")} -maxdepth 1 -type l | wc -l)"`,
       TOOL, join(home, ".local", "node", "bin", "versioned-tool"),
       `echo "opt=$(ls -A ${join(home, ".local", "opt")} | tr '\\n' ' ')"`,
       ...[XVFB, ...VENDOR].map((path, n) => `test -e ${path} && echo tool${n}=shown || echo tool${n}=gone`),
@@ -158,11 +178,14 @@ test("a test agent's home shows only the allow list: no planted value anywhere e
   for (const name of [".local", ".gitconfig", ".prime", "Documents"]) assert.ok(listed("home").includes(name), shell);
   assert.deepEqual(listed("local").sort(), ["bin", "node", "node-v1.2.3-linux-x64", "opt", "state"], shell);
   assert.deepEqual(listed("opt"), ["xvfb"], shell);
+  assert.deepEqual(listed("bin"), ["rg"], shell);
+  assert.doesNotMatch(shell, /^ls-L: .*(cannot access|No such file)/m, shell);
+  assert.match(shell, /^broken=0$/m, shell);
   assert.match(shell, /^tool0=shown$/m, shell);
   assert.match(shell, /^tool1=gone$/m, shell);
   assert.match(shell, /^tool2=gone$/m, shell);
   assert.match(shell, /^state=wrote$/m, shell);
-  assert.equal(readFileSync(join(agentFolder, ".caches", ".local", "state", "aside-browser", "owners", "x"), "utf8"), "mine\n");
+  assert.equal(readFileSync(join(ownFolder(agentFolder), ".caches", ".local", "state", "aside-browser", "owners", "x"), "utf8"), "mine\n");
   assert.ok(!existsSync(join(home, ".local", "state", "aside-browser", "owners", "x")), "his ~/.local/state takes no write");
   assert.doesNotMatch(shell, new RegExp(VALUE), shell);
   assert.match(shell, /^hello=ran$/m, shell);

@@ -23,6 +23,7 @@ import type { MemoryAnswer, MemoryRequest } from "../../../packages/pi-harness/s
 import type { HarnessEntry } from "../../../packages/pi-harness/src/core/store.ts";
 import { AgentFolders, agentFolderDir, harnessPath, testScratchNames, type BoxFiles, type FolderFile } from "./agent-folder.ts";
 import type { AgentRecord } from "./agent-store.ts";
+import { ownFolder } from "../../../packages/pi-host/src/durable/own-ledger.ts";
 import { isSealed } from "./disk.ts";
 
 export const COPY_STATE_FILE = "folder-copy.json";
@@ -183,6 +184,8 @@ export class FolderCopies {
         const key = `drop ${agent.id}@${box}`;
         try {
           if (await this.deps.files(box).removeFolder(dir)) this.deps.log(`removed archived test agent ${agent.id}'s folder ${dir} on ${box}`);
+          // The folder of its own files beside it (pi-host own-ledger.ts `ownFolder`).
+          if (await this.deps.files(box).removeFolder(ownFolder(dir))) this.deps.log(`removed archived test agent ${agent.id}'s folder ${ownFolder(dir)} on ${box}`);
           // Its work and comm threads' own ~/scratch folders there, by exact name (c273).
           for (const name of testScratchNames(agent)) {
             if (await this.deps.files(box).removeScratch(name)) this.deps.log(`removed archived test agent ${agent.id}'s scratch folder ~/scratch/${name} on ${box}`);

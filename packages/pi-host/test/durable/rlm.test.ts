@@ -19,7 +19,7 @@
  */
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -34,6 +34,7 @@ import { DurableRlm, IPYTHON_TOOL, loadIpythonTool, runHoldsKernel } from "../..
 import { SLOT_OPEN_TEXT } from "../../../pi-pool/src/durable/pool-provider.ts";
 import { SUBAGENT_STARTED } from "../../src/durable/subagent.ts";
 import { MODEL } from "./crash-scenario.ts";
+import { ownGlobalHarness } from "../../src/durable/own-ledger.ts";
 import { call, cell, context, entriesOf, firstUser, inputs, lastText, openThread, results, rlmOptions, say, until } from "./rlm-rig.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-rlm-"));
@@ -126,7 +127,7 @@ test("the kernel's RLM_HARNESS_STATE_DIR is the agent's store in an agent's thre
   assert.equal(await where("plain"), join(dir, "session-artifacts", "plain", "harness"));
 });
 
-test("a test agent's kernel points global_=True at a copy of the global store in its own folder", async () => {
+test("a test agent's kernel points global_=True at a copy of the global store beside its own folder", async () => {
   const globalDir = join(dir, "agent", "harness");
   mkdirSync(globalDir, { recursive: true });
   writeFileSync(join(globalDir, "harness_state.json"), JSON.stringify({ schema: 1, entries: { prompt: { shared: { id: "shared" } }, memory: {}, skill: {}, subagent: {} }, refinements: [] }));
@@ -142,8 +143,10 @@ test("a test agent's kernel points global_=True at a copy of the global store in
   const out = results(await entriesOf(harness));
   await harness.close(context);
   await rlm.closeThread("test-agent", "idle");
-  assert.equal(out[0]?.text.trim(), join(folder, "harness-global", "harness_state.json"));
-  assert.equal(readFileSync(join(folder, "harness-global", "harness_state.json"), "utf8"), before, "the copy holds every global entry to read");
+  // The copy sits beside its folder; on Linux its fence shows it at his global store's path, where a real agent's kernel finds its store.
+  const copy = join(ownGlobalHarness(folder), "harness_state.json");
+  assert.equal(out[0]?.text.trim(), process.platform === "linux" ? join(realpathSync(process.env.HOME!), ".prime", "agent", "harness", "harness_state.json") : copy);
+  assert.equal(readFileSync(copy, "utf8"), before, "the copy holds every global entry to read");
 });
 
 test("a thread whose cwd changed moves its live kernel there before the next cell", async () => {

@@ -122,7 +122,7 @@ test("an archive while the agent's box is away waits over a restart, and once th
   relay.down = false;
   // The link coming up sends the waiting archive and removes the folders, with no other call.
   await until(async () => (await macRow(work))?.archived === true && onMac(record.slug).length === 0 && !relay.scratch.has(`${work}-1`), Boolean);
-  assert.deepEqual(removeCalls().slice(removesBefore).filter(path => path.includes(record.slug)), [`${MAC_AGENTS}/${record.slug}`]);
+  assert.deepEqual(removeCalls().slice(removesBefore).filter(path => path.includes(record.slug)), [`${MAC_AGENTS}/${record.slug}`, `${MAC_AGENTS}/.${record.slug}`]);
   assert.ok(relay.scratchRemoved.includes(`${work}-1`));
   assert.ok(relay.scratch.has(`${work}-2`), "no other ~/scratch name goes");
 

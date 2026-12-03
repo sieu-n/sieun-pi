@@ -1,5 +1,5 @@
 /**
- * A test agent's /tmp on Linux is `<agent folder>/.tmp` (pi-host fence.ts `OWN_TMP`, 48b76793e), so the image its post embeds as
+ * A test agent's /tmp on Linux is `.tmp` in the folder beside its agent folder (pi-host fence.ts `OWN_TMP`, own-ledger.ts `ownFolder`), so the image its post embeds as
  * `/tmp/<name>.png` is a file in that folder. The send's check (POST /api/threads/:id/local-images) and the page's read of the post
  * (Item `imageFrom`, GET /api/local-image?from=) read it there; a link from that folder to a file outside it is refused, and a real
  * agent's /tmp path reads the box's own /tmp as before.
@@ -13,6 +13,7 @@ import { after, before, describe, test } from "node:test";
 import type { AgentSummary, Item } from "../../web/src/lib/api/types.ts";
 import { FIXTURE_AGENTS as agents } from "../../server/fixture/seed.ts";
 import { start, until, type Running } from "./helpers.ts";
+import { ownFolder } from "../../../../packages/pi-host/src/durable/own-ledger.ts";
 
 type Made = AgentSummary & { thread: string; room: string };
 
@@ -50,7 +51,7 @@ describe("a test agent's /tmp image reads its own /tmp folder", () => {
     s = await start({ wordMs: 0 });
     walk = (await s.send<Made>("POST", "/api/agents", { name: "own tmp walk", test: true })).body;
     walkComm = (await until(async () => s.app.agents.record(walk.id)?.comm?.[walk.room], Boolean))!;
-    ownTmp = join(s.app.agents.folderDirOn(s.app.agents.record(walk.id)!), ".tmp");
+    ownTmp = join(ownFolder(s.app.agents.folderDirOn(s.app.agents.record(walk.id)!)), ".tmp");
     mkdirSync(ownTmp, { recursive: true, mode: 0o700 });
     writeFileSync(join(ownTmp, `${name}.png`), png(7, 5));
     // The box's own /tmp holds another file at the path of the agent's link, and the file the link leads to.

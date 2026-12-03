@@ -20,6 +20,7 @@ import { parseAgentRef, type AgentRef } from "../../src/durable/agent-profile.ts
 import { conversationPromptInput, primePromptParts } from "../../src/durable/prime-prompt.ts";
 import { FencedEnv, fenceArgv, fenceOf } from "../../src/durable/test-fence.ts";
 import { sandboxProfile } from "../../src/durable/fence.ts";
+import { ownLedgerPath } from "../../src/durable/own-ledger.ts";
 import { allows } from "./sbpl.ts";
 
 /** The board skill in the checkout, on pi-host's PYTHONPATH here, which a fence shows read-only (fence.ts `homeAllowed`). */
@@ -109,7 +110,8 @@ test("on Linux its shell, its board skill and pi-host's read tool get the named 
   const agent = { agent: "ag_ledger-walk", dir: join(home, "agents", "ledger-walk"), corrections: named };
   const seen = fencedRead(agent);
   assert.match(seen, /^ {2}c280 /m, seen);
-  assert.match(seen, new RegExp(`env=${join(agent.dir, "corrections.json")}`), seen);
+  // Its own copy sits beside its folder, outside what the fence shows, so the board skill reads it at the owner's path.
+  assert.match(seen, new RegExp(`env=${owners}\n`), seen);
   assert.match(seen, /No correction c281 in /, seen);
   assert.doesNotMatch(seen, /crawl gate|"c281"|^ {2}c281 /m, seen);
   assert.doesNotMatch(seen, /c281\.json/, "prime-sync's checkout of every correction is hidden");
@@ -123,7 +125,7 @@ test("on Linux its shell, its board skill and pi-host's read tool get the named 
   assert.match(before, /crawl gate/, before);
   assert.match(before, /^c281 \[active\]/m, before);
   assert.doesNotMatch(before, /c281\.json/, before);
-  assert.match(before, new RegExp(`env=${join(home, "agents", "ledger-plain", "corrections.json")}\n`), before);
+  assert.match(before, new RegExp(`env=${owners}\n`), before);
 });
 
 test("on macOS its fence hides the owner's ledger and names the file for the board skill, and a missing file starts no fence", () => {
@@ -132,7 +134,7 @@ test("on macOS its fence hides the owner's ledger and names the file for the boa
   const profile = sandboxProfile(fence);
   // prime-sync's checkout reads as absent with his home (fence.ts `macAllowed`), and the owner's ledger is hidden.
   for (const path of [owners, join(home, ".local", "share", "prime-sync", "state", "c281.json")]) assert.ok(!allows(profile, "file-read-data", path), `${path}: ${profile}`);
-  assert.deepEqual(fence.ledger, { file: join(agent.dir, "corrections.json"), at: [owners] });
+  assert.deepEqual(fence.ledger, { file: ownLedgerPath(agent.dir), at: [owners] });
   assert.ok(allows(profile, "file-read-data", fence.ledger!.file), profile);
   assert.ok(!fence.hidden.includes(named));
   const board = spawnSync("python3", ["-c", "import board; print(board.corrections())"], {
@@ -142,7 +144,7 @@ test("on macOS its fence hides the owner's ledger and names the file for the boa
   assert.doesNotMatch(board.stdout, /^ {2}c281 /m);
 
   const plain = fenceOf({ agent: "ag_ledger-plain", dir: join(home, "agents", "ledger-plain") }, {}, home, "darwin");
-  assert.ok(plain.hidden.includes(owners) && plain.ledger?.file === join(home, "agents", "ledger-plain", "corrections.json"));
+  assert.ok(plain.hidden.includes(owners) && plain.ledger?.file === ownLedgerPath(join(home, "agents", "ledger-plain")));
   const empty = join(home, "work", "run-1", "empty.json");
   writeFileSync(empty, "{}");
   const cases: [string, RegExp][] = [[join(home, "work", "gone.json"), /cannot be read as JSON/], [empty, /is no ledger/], [join(beforeDir, "corrections.json"), /is not under ~\/work or ~\/scratch/]];

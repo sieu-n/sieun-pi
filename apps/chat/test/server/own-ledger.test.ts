@@ -1,5 +1,5 @@
 /**
- * Once a test agent has its own corrections copy in its folder (pi-host own-ledger.ts), which its correction_add writes, GET /api/corrections
+ * Once a test agent has its own corrections copy beside its folder (pi-host own-ledger.ts), which its correction_add writes, GET /api/corrections
  * from its fenced command answers with that copy, in place of the file its driver named and of the owner's ledger. Before the copy exists
  * the named file answers, and another caller still reads the owner's.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none --test-timeout=120000 test/server/own-ledger.test.ts
@@ -12,6 +12,7 @@ import { after, before, describe, test } from "node:test";
 import type { AgentSummary } from "../../web/src/lib/api/types.ts";
 import { FENCE_AGENT_HEADER } from "../../server/fence-guard.ts";
 import { start, type Running } from "./helpers.ts";
+import { ownFolder } from "../../../../packages/pi-host/src/durable/own-ledger.ts";
 
 const ledger = (ids: string[]): string => JSON.stringify({ corrections: ids.map(id => ({ id, rule: `Rule ${id}.` })) });
 const dir = mkdtempSync(join(tmpdir(), "own-ledger-"));
@@ -45,8 +46,8 @@ describe("a test agent's own corrections copy", () => {
     const fenced = { [FENCE_AGENT_HEADER]: made.id };
     assert.deepEqual(await ids(fenced), ["c1"]);
     const folder = s.app.agents.folderDirOn(s.app.agents.record(made.id)!);
-    mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, "corrections.json"), ledger(["c1", "c2"]));
+    mkdirSync(ownFolder(folder), { recursive: true });
+    writeFileSync(join(ownFolder(folder), "corrections.json"), ledger(["c1", "c2"]));
     assert.deepEqual(await ids(fenced), ["c1", "c2"]);
     assert.deepEqual(await ids({}), ["c1", "c2", "c3"]);
   });

@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import type { AgentId, AgentSummary, RunStatus, ThinkingLevel } from "../web/src/lib/api/types.ts";
 import { AGENT_REF_DOC, agentFolderDir, agentRef, commRef, removeLocalScratch, sameRef, testScratchNames, type AgentRef } from "./agent-folder.ts";
 import { removeEgressLog } from "../../../packages/pi-host/src/durable/fence-log.ts";
+import { ownFolder } from "../../../packages/pi-host/src/durable/own-ledger.ts";
 import { freeSlug, isGroupRoom, isUntitled, type AgentRecord, type AgentRole, type AgentStore, type RoomId, type TakenOver } from "./agent-store.ts";
 import type { Overlay } from "../../../packages/pi-host/src/durable/fence.ts";
 import { DEFAULT_MODEL, DEFAULT_THINKING, type Config } from "./config.ts";
@@ -694,11 +695,14 @@ export class Agents {
       this.log(`could not remove test agent ${record.id}'s egress log: ${error instanceof Error ? error.message : String(error)}`);
     }
     const dir = join(this.config.agentsDir, record.slug);
-    if (!record.slug || dirname(dir) !== this.config.agentsDir || !existsSync(dir)) return;
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch (error) {
-      this.log(`could not remove test agent ${record.id}'s folder ${dir}: ${error instanceof Error ? error.message : String(error)}`);
+    if (!record.slug || dirname(dir) !== this.config.agentsDir) return;
+    // Its folder and the folder of its own files beside it (pi-host own-ledger.ts `ownFolder`).
+    for (const path of [dir, ownFolder(dir)].filter(existsSync)) {
+      try {
+        rmSync(path, { recursive: true, force: true });
+      } catch (error) {
+        this.log(`could not remove test agent ${record.id}'s folder ${path}: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
   }
 

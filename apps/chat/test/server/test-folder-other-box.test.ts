@@ -109,7 +109,7 @@ test("an archived test agent of the Mac loses its folder there, and a real agent
   await archive(real);
   await running!.app.copies.all();
   assert.deepEqual(onMac("mac-walk"), [], "the test agent's folder is gone on the Mac");
-  assert.deepEqual(removeCalls(), [`${MAC_AGENTS}/mac-walk`], "one call, for the archived test agent's folder only");
+  assert.deepEqual(removeCalls(), [`${MAC_AGENTS}/mac-walk`, `${MAC_AGENTS}/.mac-walk`], "the archived test agent's folder and the folder of its own files beside it only");
   assert.ok(onMac("mac-live-walk").length >= 3, "a test agent that is not archived keeps its folder");
   assert.ok(onMac("mac-designer").length >= 3, "an archived real agent keeps its folder");
   assert.ok(logs.some(line => line.includes(`removed archived test agent ${walk.id}'s folder`)));
@@ -165,7 +165,7 @@ test("with the Mac away the folder stays, also over a restart, and the first rou
   relay.down = false;
   // The link coming up starts the round by itself.
   await until(async () => onMac("mac-night-walk").length, count => count === 0);
-  assert.equal(removeCalls().at(-1), `${MAC_AGENTS}/mac-night-walk`);
+  assert.ok(removeCalls().includes(`${MAC_AGENTS}/mac-night-walk`), removeCalls().join(" "));
 });
 
 test("a relay without folder_remove logs once and each round asks again", async () => {

@@ -26,6 +26,7 @@ import { fenceArgv, fenceOf } from "../../src/durable/test-fence.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { call, cell, lastText, results, rlmOptions, say, until } from "./rlm-rig.ts";
 import { PLATFORM } from "./platform-fixture.ts";
+import { ownFolder } from "../../src/durable/own-ledger.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-agent-folders-"));
 const home = join(dir, "home");
@@ -206,9 +207,9 @@ test("of the disk that holds the data root a test agent sees only its own scratc
 
 test("another agent's folder removed between the fence's list and bwrap's start fails no start", () => {
   const gone = folder("dune-moss-1");
-  for (const name of [".tmp", ".scratch", ".caches"]) mkdirSync(join(gone, name), { recursive: true });
+  for (const name of [".tmp", ".scratch", ".caches"]) mkdirSync(join(ownFolder(gone), name), { recursive: true });
   const fence = fenceOf({ agent: "ag_mine", dir: folder("mine") }, { cwd: app }, home, "linux", [], []);
-  rmSync(gone, { recursive: true, force: true });
+  for (const path of [gone, ownFolder(gone)]) rmSync(path, { recursive: true, force: true });
   const argv = fenceArgv(fence, "linux");
   const end = argv.indexOf("--");
   const out = spawnSync(argv[0]!, [...argv.slice(1, end + 1), "/bin/bash", "-c", "echo started"], { encoding: "utf8", cwd: app });

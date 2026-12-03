@@ -1,5 +1,5 @@
 /**
- * A test agent's correction_add writes its own copy of the corrections ledger, `corrections.json` in its folder (`own-ledger.ts`), and never
+ * A test agent's correction_add writes its own copy of the corrections ledger, `corrections.json` beside its folder (`own-ledger.ts`), and never
  * the owner's ledger or the file its driver named, which serves many runs. The copy starts as the named file, else the owner's ledger.
  * Every later read by the agent sees the new record: its prompt's corrections block, its fence's file at the owner's ledger path, the
  * board skill's `corrections()` and pi-host's read tool. A second write keeps the file's inode, so a running fence's bind shows it too.
@@ -20,6 +20,7 @@ import type { AgentRef } from "../../src/durable/agent-profile.ts";
 import { loadPrimeChat, primeChatTools, type ChatThread, type PrimeChat } from "../../src/durable/prime-chat.ts";
 import { conversationPromptInput, primePromptParts } from "../../src/durable/prime-prompt.ts";
 import { FencedEnv, fenceArgv, fenceOf } from "../../src/durable/test-fence.ts";
+import { ownFolder } from "../../src/durable/own-ledger.ts";
 
 /** The board skill in the checkout, on pi-host's PYTHONPATH here, which a fence shows read-only (fence.ts `homeAllowed`). */
 const BOARD_SRC = join(import.meta.dirname, "../../../../skills/board/src");
@@ -103,7 +104,7 @@ for (const [label, source] of [["a named file", named], ["no named file", owners
 
     assert.match(await correctionAdd(ref, NEW), /^Recorded c3: Ship no release on a Friday\./);
     assert.deepEqual({ owners: hash(owners), named: hash(named) }, before, "neither the owner's ledger nor the named file changed");
-    const own = join(folder, "corrections.json");
+    const own = join(ownFolder(folder), "corrections.json");
     const copy = JSON.parse(readFileSync(own, "utf8")) as Ledger;
     assert.deepEqual(copy.corrections.map(entry => entry.rule), [`The ${tag} rule 0.`, `The ${tag} rule 1.`, "Ship no release on a Friday."]);
     assert.deepEqual(copy.corrections[2]!.chat, { id: `thread-${ref.agent}`, name: `thread ${ref.agent}` });
@@ -121,7 +122,8 @@ for (const [label, source] of [["a named file", named], ["no named file", owners
       const seen = fencedRead(ref);
       assert.match(seen, /Ship no release on a Friday/, seen);
       assert.match(seen, /^ {2}c4 Give times in KST\./m, seen);
-      assert.match(seen, new RegExp(`env=${own}`), seen);
+      // The copy sits beside its folder, outside what the fence shows, so the board skill reads it at the owner's path.
+      assert.match(seen, new RegExp(`env=${owners}\n`), seen);
       const fence = fenceOf(ref, {}, home, "linux");
       const read = await new FencedEnv({ cwd: home }, fence).readTextFile(owners, context);
       assert.ok(read.ok && read.value === readFileSync(own, "utf8"), "pi-host's read tool gets the copy at the owner's path");
@@ -136,7 +138,7 @@ test("a fence made before any write starts the copy, and the first correction_ad
   const folder = join(home, "agents", "fence-first");
   const ref: AgentRef = { agent: "ag_fence-first", dir: folder, role: "comm", room: "dm_fence-first", work: "w1", test: true, corrections: named };
   const fence = fenceOf(ref, {}, home, "darwin");
-  const own = join(folder, "corrections.json");
+  const own = join(ownFolder(folder), "corrections.json");
   assert.equal(fence.ledger?.file, own);
   assert.equal(readFileSync(own, "utf8"), readFileSync(named, "utf8"));
   const inode = statSync(own).ino;
@@ -152,6 +154,6 @@ test("a real agent's correction_add writes the owner's ledger as before", async 
   const named0 = hash(named);
   assert.match(await correctionAdd({ agent: "ag_real", dir: folder, role: "work" }, NEW), /^Recorded c3: Ship no release on a Friday\./);
   assert.match(readFileSync(owners, "utf8"), /Ship no release on a Friday/);
-  assert.equal(existsSync(join(folder, "corrections.json")), false);
+  assert.equal(existsSync(join(ownFolder(folder), "corrections.json")), false);
   assert.equal(hash(named), named0);
 });

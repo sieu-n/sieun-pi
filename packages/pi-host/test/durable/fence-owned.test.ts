@@ -21,6 +21,7 @@ import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { PLATFORM } from "./platform-fixture.ts";
 import { rlmOptions } from "./rlm-rig.ts";
+import { ownFolder } from "../../src/durable/own-ledger.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-fence-owned-"));
 const home = join(dir, "home");
@@ -59,7 +60,7 @@ test("a test agent's archive deletes its own ~/scratch folders and keeps a real 
     writeFileSync(join(artifacts, `${id}-1`, "owned.json"), JSON.stringify({ paths: names.map(name => join(scratch, name)), units: [] }));
   }
   // After the records: a real job's ~/scratch/job-z, the test agent's own job-z inside its fence, and the real agent's job-r.
-  const own = join(walkDir, ".scratch");
+  const own = join(ownFolder(walkDir), ".scratch");
   for (const path of [join(scratch, "job-z"), join(own, "job-z"), join(scratch, "job-r")]) mkdirSync(join(path, "tree"), { recursive: true });
   writeFileSync(join(scratch, "job-z", "tree", "mark.txt"), "real job\n");
   writeFileSync(join(own, "job-z", "tree", "f.txt"), "own job\n");

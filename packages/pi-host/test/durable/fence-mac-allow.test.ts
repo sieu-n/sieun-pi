@@ -20,6 +20,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fenceOf, sandboxProfile } from "../../src/durable/fence.ts";
 import { allows } from "./sbpl.ts";
+import { ownFolder } from "../../src/durable/own-ledger.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-mac-allow-"));
 const home = join(dir, "home");
@@ -91,7 +92,7 @@ test("its own cache and state folders are named by the variables its tools read,
   const vars = fence.vars ?? {};
   for (const name of ["XDG_CACHE_HOME", "npm_config_cache", "PIP_CACHE_DIR", "XDG_STATE_HOME", "ASIDE_BROWSER_STATE"]) {
     const at = vars[name];
-    assert.ok(at && at.startsWith(`${agentDir}/`) && existsSync(at), `${name}=${at}`);
+    assert.ok(at && at.startsWith(`${ownFolder(agentDir)}/`) && existsSync(at), `${name}=${at}`);
     assert.ok(writes(join(at, "entry")), `${name} takes no write`);
   }
 });
@@ -101,7 +102,7 @@ test("aside_browser keeps its tab owners in the agent's own ~/.local/state folde
     encoding: "utf8", env: { ...process.env, ...fence.vars, HOME: home, PYTHONPATH: join(import.meta.dirname, "../../../../skills/aside-browser/src") },
   });
   const registry = run.stdout.trim();
-  assert.ok(registry.startsWith(`${join(agentDir, ".caches", ".local", "state")}/`), `${registry} ${run.stderr}`);
+  assert.ok(registry.startsWith(`${join(ownFolder(agentDir), ".caches", ".local", "state")}/`), `${registry} ${run.stderr}`);
   assert.ok(writes(registry), `${registry} takes no write under ${profile}`);
   for (const path of [join(home, ".local", "state", "aside-browser", "owners", "k.json"), SOCKET]) assert.ok(!writes(path) && !reads(path), path);
 });

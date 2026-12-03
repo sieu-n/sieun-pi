@@ -22,6 +22,7 @@ import { serve } from "../../server/http.ts";
 import { seedFixture } from "../../server/fixture/seed.ts";
 import { FakeRelay } from "./fake-relay.ts";
 import { until } from "./helpers.ts";
+import { ownFolder } from "../../../../packages/pi-host/src/durable/own-ledger.ts";
 
 const TOKEN = "test-token";
 const ledger = (ids: string[]): string => JSON.stringify({ corrections: ids.map(id => ({ id, rule: `Rule ${id}.` })) });
@@ -73,7 +74,7 @@ describe("a test agent on another box reads its own corrections copy", () => {
     assert.equal(record.host, "mac");
     const fenced = { [FENCE_AGENT_HEADER]: made.id };
     assert.deepEqual(await ids(fenced), [], "no copy on its box yet reads as an empty ledger, never as the owner's");
-    relay.files.set(join(record.agentsDir!, record.slug, "corrections.json"), ledger(["c1", "c4"]));
+    relay.files.set(join(ownFolder(join(record.agentsDir!, record.slug)), "corrections.json"), ledger(["c1", "c4"]));
     assert.deepEqual(await ids(fenced), ["c1", "c4"]);
     assert.deepEqual(await ids({}), ["c1", "c2", "c3"]);
   });

@@ -33,6 +33,7 @@ import { overlaidCwd } from "../../src/durable/prime-prompt.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { call, cell, lastText, results, rlmOptions, say, until } from "./rlm-rig.ts";
 import { PLATFORM } from "./platform-fixture.ts";
+import { ownFolder } from "../../src/durable/own-ledger.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-test-fence-"));
 const home = join(dir, "home");
@@ -496,7 +497,7 @@ test("a test agent makes any folder under ~/scratch in its own place, sees no ot
   const id = (await threads.create({ name: "own scratch walk job", cwd: scratch })).id;
   await threads.docPut(id, "agent.ref", { agent: "ag_scratch-walk", dir: folder("scratch-walk"), role: "job", test: true });
   const own = join(home, "scratch", `${id}-1`);
-  const mine = (name: string) => join(folder("scratch-walk"), ".scratch", name);
+  const mine = (name: string) => join(ownFolder(folder("scratch-walk")), ".scratch", name);
   const other = `${ids.walk}-1`;
   mkdirSync(join(home, "scratch", other), { recursive: true });
 

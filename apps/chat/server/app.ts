@@ -18,7 +18,7 @@ import type {
 import type { AllowedModel } from "../../../config/allowed-models.ts";
 import type { FeedRow } from "../../../components/prime-relay/agents/protocol.ts";
 import { AgentFolders, agentFolderDir, diskFiles, type BoxFiles } from "./agent-folder.ts";
-import { ownLedgerPath } from "../../../packages/pi-host/src/durable/own-ledger.ts";
+import { ownFolder, ownLedgerPath } from "../../../packages/pi-host/src/durable/own-ledger.ts";
 import { COPY_STATE_FILE, FolderCopies } from "./folder-copy.ts";
 import { BoxPrivateTools } from "./box-private-tools.ts";
 import { AgentStore, type AgentRecord, type MemberChange, type RoomDelivery, type RoomId, type RoomPost, type WakeOn } from "./agent-store.ts";
@@ -1521,14 +1521,14 @@ export class App {
   }
 
   /**
-   * The real path of the folder a test agent on this box sees at /tmp, by its agent id or one of its thread ids (pi-host fence.ts `OWN_TMP`,
+   * The real path of the folder a test agent on this box sees at /tmp, beside its agent folder, by its agent id or one of its thread ids (pi-host fence.ts `OWN_TMP`,
    * which its fence makes on Linux alone); undefined for every other agent and thread, whose /tmp is this box's.
    */
   private ownTmp(author: string): string | undefined {
     const record = this.agents.record(author) ?? this.agents.ofWorkThread(author) ?? this.agents.ofComm(author)?.record;
     if (!record?.test || record.host !== this.config.box) return undefined;
     try {
-      return realpathSync(join(this.agents.folderDirOn(record), OWN_TMP));
+      return realpathSync(join(ownFolder(this.agents.folderDirOn(record)), OWN_TMP));
     } catch {
       return undefined;
     }

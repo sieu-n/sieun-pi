@@ -8,7 +8,7 @@ import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, readlink
 import { readdir, readFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
-import { ownLedger, ownerLedgerPath } from "./own-ledger.ts";
+import { ownFolder, ownGlobalHarness, ownLedger, ownerLedgerPath } from "./own-ledger.ts";
 
 /**
  * The ways out of a fenced command (`fence-net.ts`): the chat proxy for the chat server's port and the egress proxy. On Linux each is a
@@ -57,7 +57,7 @@ export interface Fence {
   caches?: readonly OwnCache[];
   /** The corrections ledger a driver named for the agent, shown in place of the owner's (`ledgerOf`). */
   ledger?: NamedLedger;
-  /** On macOS, variables that point its tools at its own cache and state folders (`MAC_OWN`). */
+  /** Variables that point its tools at its own folders: on macOS its cache and state folders (`MAC_OWN`), on Linux its global harness copy. */
   vars?: Readonly<Record<string, string>>;
   /** On Linux, its data roots and, away from sieun-pi, the trees that hold pi-host's source, which read as absent (`Absent`). */
   absent?: Absent;
@@ -131,7 +131,7 @@ export function overlaid(fence: Pick<Fence, "overlays" | "scratch" | "writable" 
 }
 
 /**
- * A test agent's own ~/scratch: `dir`, a folder in its agent folder, is shown at `at`, the real ~/scratch, so `mkdir -p ~/scratch/<job>` works
+ * A test agent's own ~/scratch: `dir`, a folder beside its agent folder (own-ledger.ts `ownFolder`), is shown at `at`, the real ~/scratch, so `mkdir -p ~/scratch/<job>` works
  * there as for a real job, as the app repo's rules ask. Its thread folders `<thread>-<conversation>` are made in `dir`, so each of its
  * threads and jobs sees them all, and a home under ~/scratch is bound in again at its real path. No other agent's folder, no real job's
  * folder and no checkout copy under ~/scratch shows. The archive of a
@@ -139,7 +139,7 @@ export function overlaid(fence: Pick<Fence, "overlays" | "scratch" | "writable" 
  */
 export interface PrivateScratch { at: string; dir: string }
 
-/** The name of a test agent's own ~/scratch folder in its agent folder (`PrivateScratch`), which `ownedInOwnScratch` maps records to too. */
+/** The name of a test agent's own ~/scratch folder in the folder beside its agent folder (`PrivateScratch`), which `ownedInOwnScratch` maps records to too. */
 export const OWN_SCRATCH = ".scratch";
 
 /** The path in the agent's own ~/scratch for `path` held by pi-host's own process, or undefined when `path` is outside it or bound as is. */
@@ -151,13 +151,13 @@ export function scratched(fence: Pick<Fence, "scratch" | "writable">, path: stri
 }
 
 /**
- * A test agent's own cache folder: `dir`, in its agent folder, is shown at `at`, one of his caches (`CACHES`), and each folder in `shared` is
+ * A test agent's own cache folder: `dir`, beside its agent folder, is shown at `at`, one of his caches (`CACHES`), and each folder in `shared` is
  * his own, read-only. Before, the fence bound his caches writable, and a write there changed code his own agents run: uv's cache holds hard
  * links into pi-host's kernel venv, and every box Chrome on a host reads one HTTP cache of script files (p551, 12-03).
  */
 export interface OwnCache { at: string; dir: string; shared: readonly string[] }
 
-/** The name of a test agent's folder of own caches in its agent folder (`OwnCache`). */
+/** The name of a test agent's folder of own caches beside its agent folder (`OwnCache`). */
 export const OWN_CACHES = ".caches";
 
 /**
@@ -179,7 +179,7 @@ export function cached(fence: Pick<Fence, "caches">, path: string): string | und
 }
 
 /**
- * The name of a test agent's own /tmp folder in its agent folder, shown at /tmp in its fence on Linux and removed with the folder at its
+ * The name of a test agent's own /tmp folder beside its agent folder, shown at /tmp in its fence on Linux and removed with the folder at its
  * archive. The Prime chat's tmp sweep reads /tmp alone, so it never deletes it. On 12-03 a fenced command on us-metal02 connected to 53
  * sockets in /tmp: 42 rule judges, pi-pool's hook daemon, five multiprocessing managers and four Chrome SingletonSockets, through which a
  * command can make a live Chrome open a URL past the egress proxy (p551). Its kernel's rule judge starts in this folder (sieun-rules
@@ -267,7 +267,7 @@ export function copyRefusal(copy: string, home = homedir(), roots: readonly stri
 /** Caches under his home a kernel, uv, npm and node write to. */
 const CACHES = [".cache", ".npm", join("Library", "Caches")];
 /**
- * On macOS a test agent's own cache and state folders in its agent folder (`OWN_CACHES`), by the variable that points its tools there: no
+ * On macOS a test agent's own cache and state folders beside its agent folder (`OWN_CACHES`), by the variable that points its tools there: no
  * mount shows them at his paths, and his caches read as absent, as his ~/.local/state, which holds the sockets of pi-host and pi-history, does.
  * aside_browser keeps its tab owners in the last one.
  */
@@ -469,6 +469,19 @@ function releaseOf(path: string, trees: readonly string[]): string | undefined {
 /** Skills of sieun-pi's own tooling, whose text tells how a walk is run: neither the prompt nor the fence shows them to a test agent away from sieun-pi. */
 export const SOURCE_SKILLS = ["sw-factory"];
 /**
+ * The commands of ~/.local/bin a test agent's PATH shows, each with a reader: git is the app repo's git shim, which runs the git of
+ * agent-git-shim; node, npm, npx, corepack, bun, uv and python lead into the toolchains shown; rg and fd are the search tools the rules name;
+ * heavy runs a big check; betterleaks runs at each app repo commit; sqlite3, psql and redis-cli are the `LOCAL_TOOLS` the app repo's scripts
+ * run. A link is shown with its target, and one whose target is gone on the box is left out. Before, the fence showed the whole folder, 171
+ * entries on us-metal02 on 12-03, with gh, aws, gcloud, gsutil, bq, kubectl, ngrok and docker-credential-gcloud leading to folders it
+ * leaves out. The app repo's gh shim stays out too: it runs a rule file the fence leaves out, falls back to /usr/bin/gh, and that gh has no
+ * login inside the fence (p551).
+ */
+const LOCAL_BIN = [
+  "git", "node", "npm", "npx", "corepack", "bun", "bunx", "uv", "uvx", "python", "python3", "python3.9", "python3.11", "python3.12", "python3.13",
+  "python3.14", "rg", "fd", "heavy", "betterleaks", "sqlite3", "psql", "redis-cli",
+];
+/**
  * A test agent's home is an allow list: on Linux an empty folder in which the fence shows these paths read-only, and on macOS a folder its
  * profile closes but for them (`macAllowed`). Each is skipped when it is missing, and `absentOf` keeps more paths for every fence: its
  * kernel's code, fence-bin, the skill and rule links' targets, PATH, its home or checkout, its own folders and its ledger. The list holds
@@ -477,10 +490,10 @@ export const SOURCE_SKILLS = ["sw-factory"];
  * folders: on 12-03 a survey found keys in ~/scratch-proj-f, ~/tmp-lim, ~/backups and loose files in his home's root (p551).
  */
 export const HOME_ALLOW: readonly string[] = [
-  // ~/.local/bin is on the kernel's PATH, and its links into the folders left out lead nowhere: no cloud or vendor CLI shows. ~/.local/node
+  // ~/.local/bin is on the kernel's PATH and shows only the `LOCAL_BIN`: no cloud or vendor CLI shows. ~/.local/node
   // is the node on the kernel's PATH, shown with the node-v<version> folder it links to. uv's Pythons back every venv, the kernel's too.
   // The app repo installs with pnpm, Chrome reads ~/.local/share/fonts, and the git shim runs the git its agent-git-shim/real-git names.
-  ".nvm", ".bun", join(".local", "bin"), join(".local", "node"), ...["uv/python", "pnpm", "fonts", "agent-git-shim"].map(path => join(".local", "share", path)),
+  ".nvm", ".bun", ...LOCAL_BIN.map(name => join(".local", "bin", name)), join(".local", "node"), ...["uv/python", "pnpm", "fonts", "agent-git-shim"].map(path => join(".local", "share", path)),
   ".gitconfig", ".bashrc", ".profile", join(".config", "uv"), join(".config", "pnpm"), join(".config", "matplotlib"),
   ...["AGENTS.md", "pstack-models.json", "skills", "settings.json", "models.json", "models-store.json", "models", "mcp", "bin", "kernel-venv", "rlm"]
     .map(name => join(PRIME_AGENT, name)),
@@ -895,12 +908,15 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   const covered = platform === "linux" ? roots.filter(isDir).map(real) : [];
   const readOnly = [home, ...data].filter(existsSync).map(real);
   const scratch = scope.thread ? `${scope.thread}-${scope.conversation ?? 1}` : undefined;
+  // Its own files sit in the folder beside its agent folder (own-ledger.ts `ownFolder`), so its agent folder lists what a real agent's does.
+  // On macOS that folder is writable at its own path; on Linux each of its folders shows at the path its readers use.
+  const mine = ownFolder(agent.dir);
   // On Linux its own ~/scratch (`PrivateScratch`), made before the fence as the folders below are.
-  const own = platform === "linux" ? join(agent.dir, OWN_SCRATCH) : undefined;
+  const own = platform === "linux" ? join(mine, OWN_SCRATCH) : undefined;
   // On Linux its thread folder sits in its own ~/scratch, which every thread and job of the agent shows whole, so a work thread reads the
   // files of its job's folder, also one made after its kernel started. Before, each scope bound only its own folder at the real path, and
   // the work thread of birch-iris-759 found its job's screenshot missing there at 06:40Z 12-03 and rebuilt it from a wiki page cut at 64 KiB.
-  const made = [agent.dir, ...scratch && !own ? [join(home, "scratch", scratch)] : []];
+  const made = [agent.dir, ...platform === "linux" ? [] : [mine], ...scratch && !own ? [join(home, "scratch", scratch)] : []];
   for (const dir of [...made, ...scratch && own ? [join(own, scratch)] : []]) mkdirSync(dir, { recursive: true });
   // A rig's data folder under a data root's scratch, which the job makes before it starts the rig, as its brief says.
   if (scratch) made.push(...data.map(root => join(root, "scratch", scratch)).filter(existsSync));
@@ -909,21 +925,25 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   // On Linux its own cache folders (`OwnCache`), made before the fence as well, with the mount points of the shared folders in them.
   const ownCaches = platform === "linux" ? CACHES.map(dir => join(home, dir)).filter(isDir).map(at => {
     const shared = basename(at) === ".cache" ? CACHES_SHARED.map(name => join(at, name)).filter(isDir).map(real) : [];
-    const dir = join(agent.dir, OWN_CACHES, relative(home, at));
+    const dir = join(mine, OWN_CACHES, relative(home, at));
     for (const path of [dir, ...shared.map(path => join(dir, relative(real(at), path)))]) mkdirSync(path, { recursive: true });
     return { at: real(at), dir: real(dir), shared };
   }) : [];
   if (platform === "linux") {
-    const dir = join(agent.dir, OWN_CACHES, OWN_STATE);
+    const dir = join(mine, OWN_CACHES, OWN_STATE);
     mkdirSync(dir, { recursive: true });
     ownCaches.push({ at: join(real(home), OWN_STATE), dir: real(dir), shared: [] });
+    // Its copy of the global harness store at his store's path, which its kernel reads and writes there (`vars`).
+    const harness = ownGlobalHarness(agent.dir);
+    mkdirSync(harness, { recursive: true });
+    ownCaches.push({ at: join(real(home), GLOBAL_HARNESS), dir: real(harness), shared: [] });
   }
   // On macOS its own cache and state folders (`MAC_OWN`), made before the fence too.
   const vars = platform === "darwin" ? Object.fromEntries(Object.entries(MAC_OWN).map(([name, path]) => {
-    const dir = join(agent.dir, OWN_CACHES, path);
+    const dir = join(mine, OWN_CACHES, path);
     mkdirSync(dir, { recursive: true });
     return [name, real(dir)];
-  })) : undefined;
+  })) : platform === "linux" ? { RLM_GLOBAL_HARNESS_STATE_DIR: join(real(home), GLOBAL_HARNESS) } : undefined;
   const cwd = scope.cwd && realOf(resolve(scope.cwd));
   const writable = [
     ...made, ...scope.sessionDir && existsSync(scope.sessionDir) ? [scope.sessionDir] : [],
@@ -954,9 +974,9 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   const hidden = [...shut, ...shut.flatMap(path => overlays.flatMap(o => inside(path, o.real) && !keyFiles.has(path) ? [join(o.copy, relative(o.real, path))] : [])).filter(existsSync)];
   // On Linux its own /tmp (`OWN_TMP`), and other test agents' own /tmp, ~/scratch and cache folders hidden, as a socket in one shows there.
   // An agent folder in ~/.pi/agent/agents needs none of these mounts, as his home's allow list leaves them all out (`HOME_ALLOW`).
-  const ownTmpDir = platform === "linux" ? join(agent.dir, OWN_TMP) : undefined;
+  const ownTmpDir = platform === "linux" ? join(mine, OWN_TMP) : undefined;
   if (ownTmpDir) mkdirSync(ownTmpDir, { recursive: true, mode: 0o700 });
-  const others = ownTmpDir ? readdirSync(dirname(agent.dir)).map(name => join(dirname(agent.dir), name)).filter(dir => dir !== agent.dir)
+  const others = ownTmpDir ? readdirSync(dirname(agent.dir)).map(name => join(dirname(agent.dir), name)).filter(dir => dir !== agent.dir && dir !== mine)
     .flatMap(dir => [OWN_TMP, OWN_SCRATCH, OWN_CACHES].map(name => join(dir, name))).filter(isDir).map(real) : [];
   // On macOS a connect into his home, the Prime daemon's folder or pi-rlm's folder of kernel sockets is refused.
   const uid = process.getuid?.() ?? "user";
@@ -1233,7 +1253,7 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       ...fence.writable.flatMap(path => ["--bind", path, path]),
       // Its own cache folders at his caches' paths, his shared cache folders in them read-only, then its own folders' paths empty and closed.
       ...(fence.caches ?? []).flatMap(c => ["--bind", c.dir, c.at, ...c.shared.flatMap(path => ["--ro-bind", path, path])]),
-      ...(fence.caches ?? []).flatMap(c => ["--perms", "0555", "--tmpfs", c.dir]),
+      ...(fence.caches ?? []).filter(c => !absentAt(fence, c.dir)).flatMap(c => ["--perms", "0555", "--tmpfs", c.dir]),
       // No cover inside an overlaid checkout or its copy before the copy's bind: the bind hides the real checkout's files, and each cover
       // under it would still show as a line of the mount table.
       ...fence.hidden.filter(path => !(fence.overlays ?? []).some(o => inside(path, o.real) || inside(path, o.copy)))
@@ -1275,9 +1295,9 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
         ...fence.writable.filter(path => inside(path, fence.scratch!.at)).flatMap(path => [
           "--bind", path, path, ...fence.hidden.filter(file => inside(file, path)).flatMap(file => isDir(file) ? ["--tmpfs", file] : ["--ro-bind", empty, file]),
         ]),
-        "--perms", "0555", "--tmpfs", fence.scratch.dir,
+        ...absentAt(fence, fence.scratch.dir) ? [] : ["--perms", "0555", "--tmpfs", fence.scratch.dir],
       ] : [],
-      ...fence.tmp ? ["--perms", "0555", "--tmpfs", fence.tmp.dir] : [],
+      ...fence.tmp && !absentAt(fence, fence.tmp.dir) ? ["--perms", "0555", "--tmpfs", fence.tmp.dir] : [],
       ...fence.absent?.home ? ["--remount-ro", fence.absent.home] : [],
       // The root last, so it takes no new top-level file once every mount point is made.
       "--remount-ro", "/",
@@ -1288,6 +1308,7 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       "--ro-bind", PYTHON, INIT, "--ro-bind", NET_INIT(), INIT_NET, "--as-pid-1",
       ...net ? ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].flatMap(name => ["--setenv", name, proxy]) : [],
       ...net ? ["--setenv", "NO_PROXY", "127.0.0.1,localhost,::1", "--setenv", "no_proxy", "127.0.0.1,localhost,::1", "--setenv", "NODE_USE_ENV_PROXY", "1"] : [],
+      ...Object.entries(fence.vars ?? {}).flatMap(([name, value]) => ["--setenv", name, value]),
       ...fence.unset.flatMap(name => ["--unsetenv", name]),
       "--",
       ...own ? [INIT, INIT_NET, SVC("chat.sock"), String(own.chatPort), SVC("proxy.sock"), String(PROXY_PORT), "--"] : [INIT, INIT_NET, "--"],
@@ -1387,6 +1408,8 @@ export function refusal(fence: Fence, path: string, platform = process.platform)
   const hidden = fence.hidden.some(root => inside(target, root));
   const writable = [...fence.writable, ...(fence.overlays ?? []).map(o => o.copy)];
   if (!hidden && fence.scratch && inside(target, fence.scratch.at)) return undefined;
+  // Its own folders beside its agent folder, where pi-host's file tools write a path in its ~/scratch, /tmp or caches (`overlaid`).
+  if (!hidden && [fence.scratch?.dir, fence.tmp?.dir, ...(fence.caches ?? []).map(c => c.dir)].some(dir => dir && inside(target, dir))) return undefined;
   if (!hidden && cached(fence, target) !== undefined) return undefined;
   if (!hidden && (!fence.readOnly.some(root => inside(target, root)) || writable.some(root => inside(target, root)))) return undefined;
   return platform === "darwin" ? `EPERM: operation not permitted, open '${path}'` : `EROFS: read-only file system, open '${path}'`;

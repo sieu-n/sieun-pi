@@ -2,7 +2,7 @@
  * A test agent's ownership records at its job's end. Inside its fence ~/scratch is its own folder (fence.ts `PrivateScratch`), so the
  * kernel's owner record (sieun-rules kernel-own.py) and `board.own` name a folder it made there as ~/scratch/<name>. The job's end runs
  * outside the fence (`DurableRlm.endJob`), where that path is the real ~/scratch/<name>, which may be another job's folder of the same
- * name. So before the sweep each such path is moved to the agent's own folder, which the sweep never deletes, since it is not under
+ * name. So before the sweep each such path is moved to the agent's own folder beside its agent folder (own-ledger.ts `ownFolder`), which the sweep never deletes, since it is not under
  * ~/scratch, ~/work or /tmp. After the sweep `removeOwnScratch` deletes those paths there, and the job's own `<thread>-<conversation>`
  * folder there, the empty mount point of the real one, as a real job's end deletes its ~/scratch folders. Before, both stayed until the
  * agent's archive, and a test agent read that board.own's "Its end deletes these paths" did not hold (p551, 12-03). A real agent's records
@@ -13,6 +13,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, normalize, relative } from "node:path";
 import { inside, OWN_SCRATCH, realOf } from "./fence.ts";
+import { ownFolder } from "./own-ledger.ts";
 
 /** A pi-host session's own ~/scratch folder, `<thread>-<conversation>`, which the fence binds at its real path. */
 const SESSION_FOLDER = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-\d+)?$/;
@@ -23,7 +24,7 @@ const SESSION_FOLDER = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
  */
 export async function ownedInOwnScratch(files: readonly string[], agentDir: string, home = homedir()): Promise<string[]> {
   const roots = [...new Set([join(home, "scratch"), realOf(join(home, "scratch"))])];
-  const own = join(realOf(agentDir), OWN_SCRATCH);
+  const own = join(ownFolder(realOf(agentDir)), OWN_SCRATCH);
   const mine: string[] = [];
   for (const file of files) {
     let record: { paths?: unknown } | null;
@@ -57,7 +58,7 @@ export async function ownedInOwnScratch(files: readonly string[], agentDir: stri
  * link: a link in it that points outside is never followed, and the real ~/scratch is never reached. It never throws.
  */
 export async function removeOwnScratch(paths: readonly string[], agentDir: string, folders: readonly string[]): Promise<string[]> {
-  const named = join(realOf(agentDir), OWN_SCRATCH);
+  const named = join(ownFolder(realOf(agentDir)), OWN_SCRATCH);
   let own: string;
   try {
     own = realpathSync(named);
