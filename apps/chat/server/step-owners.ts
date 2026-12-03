@@ -30,8 +30,8 @@ function ownerNotice(steps: readonly PlanItem[], reads: AppsOwnerReads, windowMs
     `You are told again every ${Math.round(windowMs / 60_000)} min while they stay this way. Give each one an owner this turn. ` +
     "For work, start a job and put its name in the step's job field. For a wait on another chat, a release or a box, set a board.wake on the thing " +
     "it waits for (check=, run= or at=) with the step id in its note, such as note=\"p12: release owner ships 1159418d29\". When another chat's open " +
-    "step carries the wait, write it as \"<chat name>'s p123\" in waitFor. Link a wait on the owner to its open For you todo, or close the step " +
-    "with its evidence.";
+    "step carries the wait, write it as \"<chat name>'s p123\" in waitFor. Link a wait on the owner to its open For you todo, and when that todo " +
+    "is on another chat's board, start waitFor with \"<chat name>'s t8\". Otherwise close the step with its evidence.";
 }
 
 /** One read of what the stuck rule shares between boards (`StepOwners.shared`). */
