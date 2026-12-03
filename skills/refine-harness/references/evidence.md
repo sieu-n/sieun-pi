@@ -10,4 +10,4 @@ On 11-20 a move deleted seo's copied-cookies incident and search-product-misc's 
 ## Rules that break something come first in a file
 
 This is step 1 of "Editing a skill".
-A fresh agent reads a long file only through its first 6,000 to 9,000 characters: in the p432 blind runs of 11-29 agents piped a 45,000 character skill through `head -c 6000`, the agent of run 7 never reached a landing page rule deep in it, and the agent of run 8 reached it only after the first paragraph named its section (`~/work/p432-ui-section-rule/runs.json`).
+A fresh agent reads a long file only through its first 6,000 to 9,000 characters: in the p432 fresh-session runs of 11-29 agents piped a 45,000 character skill through `head -c 6000`, the agent of run 7 never reached a landing page rule deep in it, and the agent of run 8 reached it only after the first paragraph named its section (`~/work/p432-ui-section-rule/runs.json`).

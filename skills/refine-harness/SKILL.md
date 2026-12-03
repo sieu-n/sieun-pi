@@ -1,6 +1,6 @@
 ---
 name: refine-harness
-description: "Use before you write, edit, remove or install any skill or SKILL.md, also one for another repo or an ask such as \"turn this into a skill\", and when the owner gives feedback, a correction or a decision that should outlast the turn, when you call refine.run, rlm.harness or correction_add, or when a [skill-route] notice arrives. Says what a SKILL.md holds, where each lesson goes (agent memory and its wiki page, a skill, an AGENTS rule, the corrections ledger or nowhere), how to add or remove a skill with the sw skills commands, and the blind check that ends the change."
+description: "Use before you write, edit, remove or install any skill or SKILL.md, also one for another repo or an ask such as \"turn this into a skill\", and when the owner gives feedback, a correction or a decision that should outlast the turn, when you call refine.run, rlm.harness or correction_add, or when a [skill-route] notice arrives. Says what a SKILL.md holds, where each lesson goes (agent memory and its wiki page, a skill, an AGENTS rule, the corrections ledger or nowhere), how to add or remove a skill with the sw skills commands, and the fresh-session check that ends the change."
 ---
 
 # Refine the harness
@@ -62,13 +62,13 @@ A skill goes bad as later edits add to it, so hold every edit to these lines.
 
 1. Find the skill that owns the area and read it in full, so the rule lands in its section.
    In a skill, an AGENTS.md, a CLAUDE.md or a brief, put the rules that break something when missed first, then the map of the area, then pointers to other files, and when a rule must sit past the first 6,000 characters, name its section in the file's first paragraph.
-   `references/evidence.md` has the p432 blind runs behind this order.
+   `references/evidence.md` has the p432 fresh-session runs behind this order.
 2. Make the smallest change, usually one numbered line with the owner's words and the post or correction id. Never make a new skill for one rule (c99).
 3. Change code defaults and tool text first when they carry the behavior, and the skill second (c130).
 4. Commit only your file with `git commit -m "<what agents now do>" -- skills/<name>/SKILL.md` in the one checkout, then push to `main`.
-   Batch edits to `config/AGENTS.md` into one commit, because each version of the file is resent whole to every context that began before pi-host's section updates (13 versions in 14 days, 546 resends). A trim that keeps or moves every instruction needs no before-and-after blind arm, and a draft that drops or changes an instruction goes to the owning agent line by line first.
+   Batch edits to `config/AGENTS.md` into one commit, because each version of the file is resent whole to every context that began before pi-host's section updates (13 versions in 14 days, 546 resends). A trim that keeps or moves every instruction needs no before-and-after run of fresh sessions, and a draft that drops or changes an instruction goes to the owning agent line by line first.
 5. Only a work thread or a job edits and commits. A comm thread has no edit tool, so it hands the rule to its work thread, and a rule about how agents write in a room goes to agent factory.
-6. The change is done when a blind fresh session, given the owner's real kind of ask with no steering, follows the rule (c84). Run the same ask before the change too, because in the p447 runs of 11-30 24 of 24 fresh agents already passed with no rule, and a pass after the change alone shows nothing. The sw-factory skill has the scripts for room behavior.
+6. The change is done when a fresh session, given the owner's real kind of ask with no steering, follows the rule (c84). Run the same ask before the change too, because in the p447 runs of 11-30 24 of 24 fresh agents already passed with no rule, and a pass after the change alone shows nothing. The sw-factory skill has the scripts for room behavior.
 
 ## Adding or removing a skill
 
@@ -86,6 +86,5 @@ Nobody writes a skill's verdict by hand, because the chat server's hourly scan r
 ## How refine routes a general standard
 
 In a pi-host thread, the refine planner returns a general standard as a `skillRoutes` item with its target file instead of a memory or a prompt note. pi-host then hands the thread's root a `[skill-route]` input, also for an auto-refine and for a job's refine, and that thread makes the edit as above.
-A walk's test agent (`POST /api/agents {test: true}`) gets no route, its refine writes only its own store, and its kernel's `global_=True` writes land in a copy of the global store in its folder, because on 11-21 a blind run's test agent took a route and pushed d87524e0, a config/AGENTS.md change for every agent.
 
 Prime's own `refine.run` is upstream. Its planner cannot edit a file or return a route, so in a Prime chat make the skill edit yourself in the turn that taught it, and call `refine.run` only for a fact or a local decision.
