@@ -32,6 +32,8 @@ enabled controllers refuse a process, and the start fails with EBUSY. The unit's
 Type=forking unit with KillMode=process whose main process sat in a system scope reloaded, restarted after its main process died, and started
 again, and a Type=simple one with KillMode=mixed stopped with its child in the unit killed and its scope gone.
 """
+import errno
+import json
 import os
 import pwd
 import subprocess
@@ -48,6 +50,11 @@ AGENTS = "agents.slice"
 # measured: from 19:15 to 19:46Z on 11-02 the passes used 8.6 s of CPU in 31.5 min, 0.46% of one core, so a new process runs at most 2 s in the
 # unit before it moves.
 INTERVAL_S = 2
+# The status file a duty reads: the Whole system duty (d7) of the AI harness chat names each refused scope start or move in its detail lines.
+STATUS = os.environ.get("CPU_PROTECT_STATUS", "/run/cpu-protect/status.json")
+# How far back refused_10min counts, and how often one repeated refusal is logged again.
+RECENT_S = 600
+LOG_AGAIN_S = 60
 
 Procs = dict[int, tuple[int, list[str]]]
 
@@ -187,24 +194,80 @@ def main_pids() -> dict[str, int | None]:
     return parse_mains(out, units)
 
 
-def start_scope(name: str, pid: int, user: bool) -> None:
-    """Starts a scope with pid as its first process: the tools scope in the user's app.slice, a core scope in the system's agents.slice."""
+class Health:
+    """Counts the scope starts and moves the kernel or systemd refused, logs each to the journal and writes them to STATUS every pass.
+
+    From 04:01Z on 11-26 to 12-03 systemd --user held prime-agent-tools.scope as failed ("No PIDs left to attach to the scope's control group,
+    refusing"), refused every start under that name, and every move into the missing cgroup failed, every 2 s with no line anywhere, so the
+    Prime kernels and their commands ran in agents.slice at weight 10000 for 7 days."""
+
+    def __init__(self, path: str, clock=time.time):
+        self.path, self.clock = path, clock
+        self.since = clock()
+        self.totals = {"start": 0, "move": 0}
+        self.recent: list[float] = []
+        self.last: dict | None = None
+        self.logged: dict[str, float] = {}
+
+    def refused(self, kind: str, what: str, error: str) -> None:
+        now = self.clock()
+        self.totals[kind] += 1
+        self.recent.append(now)
+        self.last = {"at": now, "kind": kind, "what": what, "error": error}
+        key = f"{kind} {what.split(' ')[-1]} {error}"
+        if now - self.logged.get(key, -LOG_AGAIN_S) >= LOG_AGAIN_S:
+            self.logged[key] = now
+            print(f"cpu-protect: {kind} refused: {what}: {error} ({self.totals[kind]} {kind} refusals since start)", file=sys.stderr, flush=True)
+
+    def status(self) -> dict:
+        now = self.clock()
+        self.recent = [at for at in self.recent if at > now - RECENT_S]
+        return {"at": now, "since": self.since, "refused_10min": len(self.recent), "start_refused": self.totals["start"],
+                "move_refused": self.totals["move"], "last_refusal": self.last}
+
+    def write(self) -> None:
+        try:
+            os.makedirs(os.path.dirname(self.path), mode=0o755, exist_ok=True)
+            tmp = f"{self.path}.tmp"
+            with open(tmp, "w") as f:
+                json.dump(self.status(), f)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, self.path)
+        except OSError as error:
+            print(f"cpu-protect: cannot write {self.path}: {error}", file=sys.stderr, flush=True)
+
+
+HEALTH = Health(STATUS)
+
+
+def start_scope(name: str, pid: int, user: bool) -> bool:
+    """Starts a scope with pid as its first process: the tools scope in the user's app.slice, a core scope in the system's agents.slice. A scope
+    that failed keeps its name loaded and systemd refuses a start under it ("was already loaded or has a fragment file"), so a failed one is
+    reset first; for a name that is not loaded the reset answers "not loaded", which changes nothing."""
     slice_, about = ("app.slice", "Commands the Prime workers start") if user else (AGENTS, "The agents' control loop")
-    call = ["busctl", *(["--user"] if user else []), "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
-            "StartTransientUnit", "ssa(sv)a(sa(sv))", name, "fail", "5", "PIDs", "au", "1", str(pid), "Delegate", "b", "true", "OOMPolicy", "s", "continue",
-            "Slice", "s", slice_, "Description", "s", f"{about}, CPU layer 2 of sieun-pi deploy/linux/README.md", "0"]
-    subprocess.run(as_user(call) if user else call, capture_output=True, text=True)
+    manager = ["busctl", *(["--user"] if user else []), "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager"]
+    start = [*manager, "StartTransientUnit", "ssa(sv)a(sa(sv))", name, "fail", "5", "PIDs", "au", "1", str(pid), "Delegate", "b", "true",
+             "OOMPolicy", "s", "continue", "Slice", "s", slice_, "Description", "s", f"{about}, CPU layer 2 of sieun-pi deploy/linux/README.md", "0"]
+    for call in ([*manager, "ResetFailedUnit", "s", name], start):
+        done = subprocess.run(as_user(call) if user else call, capture_output=True, text=True)
+    if done.returncode != 0:
+        HEALTH.refused("start", name, (done.stderr or done.stdout).strip() or f"busctl exit {done.returncode}")
+        return False
+    return True
 
 
 def move(pid: int, cgroup: str, source: str) -> bool:
-    """Writes pid into cgroup when it still lies in source, so a process that a handoff moved meanwhile stays where it went."""
+    """Writes pid into cgroup when it still lies in source, so a process that a handoff moved meanwhile stays where it went. A process that
+    exited meanwhile (ESRCH) is no refusal; any other error is."""
     if (read(f"/proc/{pid}/cgroup") or "").strip() != f"0::{source.removeprefix('/sys/fs/cgroup')}":
         return False
     try:
         with open(f"{cgroup}/cgroup.procs", "w") as f:
             f.write(str(pid))
         return True
-    except OSError:
+    except OSError as error:
+        if error.errno != errno.ESRCH:
+            HEALTH.refused("move", f"pid {pid} to {cgroup}", f"{errno.errorcode.get(error.errno, error.errno)} {error.strerror}")
         return False
 
 
@@ -236,8 +299,8 @@ def run_once(paths: dict[str, str], known: tuple[dict[str, int | None], frozense
         pids = [pid for pid in pids if not (read(f"/proc/{pid}/comm") or "").startswith("(")]
         if not pids:
             continue
-        if to.endswith(".scope") and not os.path.isdir(paths[to]):
-            start_scope(to, pids[0], user=to == TOOLS)
+        if to.endswith(".scope") and not os.path.isdir(paths[to]) and not start_scope(to, pids[0], user=to == TOOLS):
+            continue
         for pid in pids:
             source = next(paths[name] for name, found in groups.items() if pid in found)
             if move(pid, paths[to], source) and to == TOOLS:
@@ -254,6 +317,7 @@ if __name__ == "__main__":
     while True:
         manager = int((read(f"{user}/init.scope/cgroup.procs") or "0").split()[0])
         known = run_once(paths, known, manager, f"/tmp/prime-agent-{uid}")
+        HEALTH.write()
         if "--once" in sys.argv:
             break
         time.sleep(INTERVAL_S)

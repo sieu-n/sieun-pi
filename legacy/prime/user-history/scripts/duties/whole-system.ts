@@ -608,6 +608,54 @@ export function sideOf(lines: readonly WatchLine[]): (line: WatchLine, view: Hos
 
 export const WINDOW_MS = 30 * 60_000;
 const MINUTE = 60_000;
+
+/**
+ * cpu-protect.py's status file (sieun-pi deploy/linux/cpu): each 2 s pass writes how many scope starts and moves systemd or the kernel refused.
+ * From 04:01Z on 11-26 to 12-03 systemd --user held prime-agent-tools.scope as failed and refused every start, and the Prime kernels ran in
+ * agents.slice at weight 10000 for 7 days with no line anywhere. A detail line, not a metric: this duty keeps one headline and 3 more (c75).
+ */
+export const CPU_PROTECT_STATUS = "/run/cpu-protect/status.json";
+/** cpu-protect writes the file every 2 s, so one older than this names a stopped service. */
+const CPU_PROTECT_STALE_MS = 5 * 60_000;
+
+interface CpuProtectStatus { at: number; since: number; refused_10min: number; start_refused: number; move_refused: number;
+  last_refusal: { at: number; kind: string; what: string; error: string } | null }
+
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : undefined;
+
+/** The status file's fields, or none when the file is no JSON object with each count a number. */
+function parseCpuProtect(text: string): CpuProtectStatus | undefined {
+  let fields: Record<string, unknown> | undefined;
+  try {
+    fields = record(JSON.parse(text));
+  } catch {
+    return undefined;
+  }
+  const { at, since, refused_10min, start_refused, move_refused } = fields ?? {};
+  if (typeof at !== "number" || typeof since !== "number" || typeof refused_10min !== "number" || typeof start_refused !== "number" ||
+    typeof move_refused !== "number") return undefined;
+  const last = record(fields?.last_refusal);
+  return { at, since, refused_10min, start_refused, move_refused, last_refusal: last && typeof last.at === "number"
+    ? { at: last.at, kind: String(last.kind), what: String(last.what), error: String(last.error) } : null };
+}
+
+/** The cpu_protect detail line, or none when the status file is fresh and names no refusal in its last 10 minutes. */
+export function cpuProtectSlice(text: string | null, now: number): FlaggedSlice | undefined {
+  const fix = "journalctl -u cpu-protect, sieun-pi deploy/linux/cpu/README";
+  if (text === null) return { kind: "cpu_protect", excerpt: `${CPU_PROTECT_STATUS} is missing, so cpu-protect.service is stopped or runs code from before 12-03, ` +
+    `and nothing shows whether the Prime kernels reach prime-agent-tools.scope (${fix})` };
+  const status = parseCpuProtect(text);
+  if (!status) return { kind: "cpu_protect", excerpt: `${CPU_PROTECT_STATUS} does not hold cpu-protect's status fields (${fix})` };
+  const age = now - status.at * 1000;
+  if (age > CPU_PROTECT_STALE_MS) return { kind: "cpu_protect", excerpt: `cpu-protect last wrote ${CPU_PROTECT_STATUS} ${Math.round(age / 60_000)} min ago, ` +
+    `so the service is stopped or stuck (${fix})` };
+  if (!status.refused_10min) return undefined;
+  const last = status.last_refusal;
+  return { kind: "cpu_protect", excerpt: `cpu-protect had ${status.refused_10min} scope starts or moves refused in the last 10 min ` +
+    `(${status.start_refused} starts and ${status.move_refused} moves since ${clock(status.since * 1000)})` +
+    (last ? `; the last, at ${clock(last.at * 1000)}: ${last.kind} ${last.what}: ${last.error}` : "") + ` (${fix})` };
+}
 const HOUR = 60 * MINUTE;
 /** How many of a Mac minute's largest memory holders its dirty line names (`holderWords`). */
 const HOLDERS = 3;
@@ -2870,6 +2918,10 @@ async function main(): Promise<void> {
     if (effort.off.length) result.flagged.push({ kind: "gap", excerpt: `${effort.off.length} live session${effort.off.length === 1 ? "" : "s"} not on ${want.model}/${want.thinking}: ` +
       effort.off.slice(0, 8).map(offLine).join("; ") });
     if (effort.unread.length) result.flagged.push({ kind: "gap", excerpt: `sessions_off_high reads only ${effort.read.join(" and ") || "no box"}: ${effort.unread.join(" and ")} is offline or its catalog copy is unreadable, so its sessions are unread, not 0` });
+  }
+  if (process.platform === "linux") {
+    const slice = cpuProtectSlice(await readFile(CPU_PROTECT_STATUS, "utf8").catch(() => null), now);
+    if (slice) (result.flagged ??= []).push(slice);
   }
   // The Chat system duty (d9, chat-system.ts) has counted stuck steps and stuck duties since 10-19, so this duty's job gets neither.
   delete result.metrics.stuck_steps_all;

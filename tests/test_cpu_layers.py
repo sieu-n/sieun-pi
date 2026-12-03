@@ -1,5 +1,9 @@
+import errno
 import importlib.util
+import json
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -119,6 +123,80 @@ class CpuProtectPlan(unittest.TestCase):
         text = (CPU / "cpu-protect.py").read_text()
         self.assertNotIn('"CPUWeight"', text)
         self.assertIn('"OOMPolicy", "s", "continue"', text)
+
+
+class CpuProtectRefusals(unittest.TestCase):
+    """From 04:01Z on 11-26 to 12-03 systemd --user held prime-agent-tools.scope as failed, refused each start every 2 s, and start_scope()
+    dropped the answer while move() hid the OSError, so the Prime kernels ran in agents.slice at weight 10000 with no line anywhere."""
+
+    ALREADY = "Call failed: Unit prime-agent-tools.scope was already loaded or has a fragment file."
+
+    def setUp(self):
+        self.saved = cpu.subprocess.run, cpu.as_user, cpu.HEALTH
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = [1000.0]
+        cpu.as_user = lambda argv: argv
+        cpu.HEALTH = cpu.Health(f"{self.tmp.name}/status.json", clock=lambda: self.clock[0])
+
+    def tearDown(self):
+        cpu.subprocess.run, cpu.as_user, cpu.HEALTH = self.saved
+        self.tmp.cleanup()
+
+    def systemd(self, failed: bool) -> list[str]:
+        """A fake busctl on a systemd that holds the scope as failed until a ResetFailedUnit, as on 11-26."""
+        calls, state = [], {"failed": failed}
+
+        def run(argv, **_):
+            method = argv[argv.index("org.freedesktop.systemd1.Manager") + 1]
+            calls.append(method)
+            if method == "ResetFailedUnit":
+                state["failed"] = False
+            refused = method == "StartTransientUnit" and state["failed"]
+            return subprocess.CompletedProcess(argv, 1 if refused else 0, "", self.ALREADY if refused else "")
+        cpu.subprocess.run = run
+        return calls
+
+    def test_a_failed_scope_is_reset_before_its_start(self):
+        calls = self.systemd(failed=True)
+        self.assertTrue(cpu.start_scope(cpu.TOOLS, 20, user=True))
+        self.assertEqual(calls, ["ResetFailedUnit", "StartTransientUnit"])
+        self.assertEqual(cpu.HEALTH.status()["refused_10min"], 0)
+
+    def test_a_refused_start_is_counted_in_the_status_file_and_its_moves_are_skipped(self):
+        cpu.subprocess.run = lambda argv, **_: subprocess.CompletedProcess(argv, 1, "", self.ALREADY)
+        moved = []
+        saved = cpu.main_pids, cpu.procs, cpu.move
+        cpu.main_pids = lambda: {cpu.DAEMON: 10}
+        rlm = ["/home/sieun/.prime/agent/kernel-venv/bin/python", "-m", "rlm.repl"]
+        cpu.procs = lambda path, only_comm=None: {20: (11, rlm)} if path == "unit" else {}
+        cpu.move = lambda pid, cgroup, source: moved.append(pid) or True
+        try:
+            cpu.run_once({cpu.DAEMON: "unit", cpu.TOOLS: f"{self.tmp.name}/missing-scope"}, ({}, frozenset({("", 0)})), 2, PUBLIC)
+        finally:
+            cpu.main_pids, cpu.procs, cpu.move = saved
+        self.assertEqual(moved, [])
+        cpu.HEALTH.write()
+        status = json.loads(Path(f"{self.tmp.name}/status.json").read_text())
+        self.assertEqual((status["refused_10min"], status["start_refused"], status["move_refused"]), (1, 1, 0))
+        self.assertEqual(status["last_refusal"]["error"], self.ALREADY)
+        self.clock[0] += cpu.RECENT_S + 1
+        self.assertEqual(cpu.HEALTH.status()["refused_10min"], 0)
+
+    def test_a_refused_move_is_counted_and_a_process_that_exited_is_not(self):
+        saved = cpu.read
+        cpu.read = lambda path: "0::/src\n" if path.endswith("/cgroup") else None
+        try:
+            self.assertFalse(cpu.move(20, f"{self.tmp.name}/missing-scope", "/sys/fs/cgroup/src"))
+            self.assertEqual(cpu.HEALTH.status()["move_refused"], 1)
+
+            def gone(*_args, **_kwargs):
+                raise ProcessLookupError(errno.ESRCH, "No such process")
+            cpu.open = gone
+            self.assertFalse(cpu.move(21, self.tmp.name, "/sys/fs/cgroup/src"))
+        finally:
+            cpu.read = saved
+            del cpu.open
+        self.assertEqual(cpu.HEALTH.status()["move_refused"], 1)
 
 
 class Setup(unittest.TestCase):
