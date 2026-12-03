@@ -62,6 +62,23 @@ export interface OwnListDeps {
   roomRows(ids: readonly string[]): Listed[];
 }
 
+/**
+ * The reads under its own agent, its own threads and the rooms its search reaches, as route patterns whose `:id` `fenceRefusal` checks.
+ * Every other route under those prefixes is refused, so a route added later stays closed until it is placed here. GET
+ * /api/threads/:id/post-image stays out: it answers any upload of the chat by file name, whatever room holds it, and only pi-host's
+ * own call on another box needs it. /api/c/:id/workspace is the wiki workspace route (wiki/workspaces.ts). fence-routes.test.ts walks the
+ * server's route table against this list.
+ */
+export const OWN_READS = [
+  "/api/agents/:id/area-input", "/api/agents/:id/config", "/api/agents/:id/folder", "/api/agents/:id/folder-copy", "/api/agents/:id/for-me",
+  "/api/agents/:id/jobs", "/api/agents/:id/memory", "/api/agents/:id/prompt", "/api/agents/:id/prompt/outline",
+  ...["agents", "threads"].flatMap(scope => ["agents", "board", "board/notes", "board/notes/:step", "check-in", "duties", "duties/:duty", "steps"].map(rest => `/api/${scope}/:id/${rest}`)),
+  "/api/threads/:id/jobs", "/api/threads/:id/later", "/api/threads/:id/post", "/api/threads/:id/wakes",
+  "/api/c/:id", "/api/c/:id/items", "/api/c/:id/open-threads", "/api/c/:id/output/:entry", "/api/c/:id/replies/:root", "/api/c/:id/workspace",
+] as const;
+
+const OWN_READ_PATTERNS = OWN_READS.map(route => new RegExp(`^${route.replace(/:\w+/g, "[^/]+")}$`));
+
 /** Whether a fenced read of `path` gets `ownList` in place of the route's answer. */
 export const isOwnList = (path: string): boolean => OWN_LISTS.has(path);
 
@@ -120,6 +137,7 @@ export function fenceRefusal(deps: FenceGuardDeps, agent: string, method: string
   if (READS.has(method)) {
     // The pages and the wiki, whose routes keep their own reach (wiki/routes.ts), and the reads above.
     if (!path.startsWith("/api/") || OPEN_READS.has(path) || OWN_LISTS.has(path)) return undefined;
+    if (!OWN_READ_PATTERNS.some(pattern => pattern.test(path))) return `${path} is not open to this agent`;
     // A room's posts, replies and outputs.
     const room = /^\/api\/c\/([^/]+)(?:\/|$)/.exec(path)?.[1];
     if (room !== undefined) {
