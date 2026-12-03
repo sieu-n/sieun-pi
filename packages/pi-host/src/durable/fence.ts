@@ -392,10 +392,10 @@ const SOURCE_TREES = [
  * files, its log of test agents' requests (`fence-log.ts`) and their setup records, and the session logs, transcripts, leases, artifacts
  * and boards. A test agent sees only the entries of it that its kernel and tools read, and in pi-host's folder only the kernel's Python and
  * the link to Prime's skills (skill-lists.ts `PRIME_SKILLS_LINK`). On 12-03 a fenced command on release-ee6f2a2 read host.log, 17.6 MB that
- * named the fence, the p551 jobs and other agents.
+ * named the fence, the p551 jobs and other agents. auth.json holds live keys, so it reads as absent too, and websearch gets no key.
  */
 const PRIME_AGENT = join(".prime", "agent");
-const PRIME_AGENT_SHOWN = ["AGENTS.md", "pstack-models.json", "skills", "settings.json", "models.json", "models-store.json", "models", "mcp", "bin", "kernel-venv", "rlm", "harness", "auth.json"];
+const PRIME_AGENT_SHOWN = ["AGENTS.md", "pstack-models.json", "skills", "settings.json", "models.json", "models-store.json", "models", "mcp", "bin", "kernel-venv", "rlm", "harness"];
 const PI_HOST_KEPT = [join("durable", "rlm", "kernel-venv"), "prime-skills"].map(path => join(PRIME_AGENT, "pi-host", path));
 /** The entries of Prime's agent folder that read as absent, each a tree: all but the shown ones and the links, which lead out of it. */
 function agentTrees(home: string): string[] {

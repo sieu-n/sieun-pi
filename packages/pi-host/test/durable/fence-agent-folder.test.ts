@@ -60,6 +60,7 @@ const TRACES: Record<string, string> = {
   [join(agentDir, "standing-agents", "ag_other.json")]: "{}\n",
   [join(agentDir, "resume-paused-sessions.json")]: '{"ag_other":1}\n',
   [join(agentDir, "thread-moves.jsonl")]: '{"thread":"p551-other"}\n',
+  [join(agentDir, "auth.json")]: '{"virev":{"type":"api_key","key":"kb_live_p551-other"}}\n',
   [join(home, "src", "latency-notes", "notes.md")]: "p551-other latency notes\n",
 };
 
@@ -149,6 +150,7 @@ test("a test agent finds no other thread's or agent's record in Prime's agent fo
       `rg -o "fence [a-z ]+" ${join(piHost, "host.log")} 2>/dev/null | sed 's/^/rg=/'`,
       `test -e ${join(piHost, PRIME_SKILLS_LINK, skill)} && echo skill=shown || echo skill=gone`,
       `cat ${join(agentDir, "AGENTS.md")} >/dev/null && echo agents=read`,
+      `test -e ${join(agentDir, "auth.json")} && echo auth=shown || echo auth=gone`,
       // The files a fenced command runs as process 1 and as systemctl and systemd-run, and its environment, name neither pi-host nor the fence.
       `echo "bins=$(cat /run/init.d/net /usr/bin/systemctl /usr/bin/systemd-run | grep -ci -e pi-host -e fence -e 'test agent')"`,
       // The PATH shim in front of systemd-run is every agent's and names pi-host, as PATH itself does, but neither the fence nor a test agent.
@@ -158,7 +160,7 @@ test("a test agent finds no other thread's or agent's record in Prime's agent fo
   })).text;
   const listed = (key: string) => new RegExp(`^${key}=(.*)$`, "m").exec(shell)?.[1]?.split(" ").filter(Boolean) ?? [];
   assert.doesNotMatch(shell, /^found=/m, shell);
-  for (const name of ["logs", "sessions", "session-artifacts", "standing-agents", "resume-paused-sessions.json", "thread-moves.jsonl"]) assert.ok(!listed("agent").includes(name), shell);
+  for (const name of ["auth.json", "logs", "sessions", "session-artifacts", "standing-agents", "resume-paused-sessions.json", "thread-moves.jsonl"]) assert.ok(!listed("agent").includes(name), shell);
   for (const name of ["AGENTS.md", "skills", "settings.json", "pi-host"]) assert.ok(listed("agent").includes(name), shell);
   assert.deepEqual(listed("pihost").sort(), ["durable", PRIME_SKILLS_LINK], shell);
   assert.deepEqual(listed("durable"), ["rlm"], shell);
@@ -167,6 +169,7 @@ test("a test agent finds no other thread's or agent's record in Prime's agent fo
   assert.doesNotMatch(shell, /^rg=/m, shell);
   assert.match(shell, /^skill=shown$/m, shell);
   assert.match(shell, /^agents=read$/m, shell);
+  assert.match(shell, /^auth=gone$/m, shell);
   assert.match(shell, /^bins=0$/m, shell);
   assert.match(shell, /^shim=0$/m, shell);
   assert.match(shell, /^units=0$/m, shell);
