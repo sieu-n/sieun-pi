@@ -8,7 +8,7 @@ The pool runs from an installed copy, not from this checkout. A change under `pa
 
 Every box runs `components/prime-sync` each minute, which fast-forwards its checkout to GitHub `main`. When `main` changes a path that `install-manifest.json` carries, prime-sync installs it as `~/.local/share/sieun-pi-runtime/current`. Skills and `config/AGENTS.md` link from that runtime, so a pushed skill or rule edit reaches every box within one run. A box with no runtime links from the checkout. Dependencies stay inside the runtime, because macOS returns `EPERM` when a compiled Prime worker reads a checkout under Documents. Harness entries and the corrections ledger sync through the private repo `sieu-n/prime-shared-state` without a commit here. Install a prime-sync change with `python3 -B components/prime-sync/install.py --ref <sha>` on each box.
 
-Workers own disjoint directories. Do not change another worker's files. A job commits only its own files and pushes `main` itself, with no review round before the push (c74).
+Workers own disjoint directories. Do not change another worker's files. A job commits only its own files and pushes `main` itself, with no review round before the push (c74). Every commit on `main` must ship on its own. When a change spans pi-host and apps/chat, or other parts released apart, push the added field and its data before the reader, or both in one commit.
 
 The live Prime chat on :5182 runs from `~/.local/share/sieun-pi-chat/current`. Release a commit to it only with `node scripts/release-chat.mjs <sha>`, after you push the commit to origin `main`. It refuses a commit older than the live one unless you pass `--rollback`. `skills/board/references/git.md` has the flags.
 
