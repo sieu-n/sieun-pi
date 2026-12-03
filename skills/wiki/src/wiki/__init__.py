@@ -21,7 +21,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-__all__ = ["workspace", "write", "edit", "put", "log", "close", "publish", "search", "read", "supersede", "WikiError"]
+__all__ = ["Workspace", "workspace", "write", "edit", "put", "log", "close", "publish", "search", "read", "supersede", "WikiError"]
 
 SPACES = ("sessions", "agents", "apps", "domains", "projects", "experiments", "archive")
 # The wiki home page, which only a rooted name reaches: on 2026-11-14 at 23:40Z a job's write("index.html") meant its own
@@ -172,16 +172,56 @@ def _url(path: str) -> str:
     return f"{public_url()}/{path}"
 
 
+class Workspace(dict):
+    """What wiki.workspace() returns: the dict {kind, id, path, folder, url, local, ...}, and as a path (str, an f-string, os.fspath)
+    the folder on this box's disk, `local`. On 12-03 three jobs of three agents put the plain dict into a path and made folders named
+    "{'kind': 'session', ..." at the auto-sns-agent repo root."""
+
+    def _local(self) -> str:
+        if self.get("local"):
+            return self["local"]
+        raise ValueError(f"{self.get('folder')} is on the wiki box's disk, not on this box; save a file there with wiki.put(name, file) "
+                         "and a page with wiki.write(name, html).")
+
+    def __fspath__(self) -> str:
+        return self._local()
+
+    def __format__(self, spec: str) -> str:
+        return format(self._local(), spec)
+
+    def __str__(self) -> str:
+        return self["local"] if self.get("local") else dict.__repr__(self)
+
+    def __await__(self):
+        yield from ()
+        return self
+
+
+def _disk(folder: str) -> str | None:
+    """The workspace folder on this box's disk, from contentRoot and mounts in wiki.json; None on a box that holds no wiki content."""
+    config = Path(os.environ.get("SIEUN_PI_CONFIG_DIR", str(Path.home() / ".config" / "sieun-pi")))
+    try:
+        settings = json.loads((config / "wiki.json").read_text())
+    except (OSError, ValueError):
+        return None
+    space, _, rest = folder.strip("/").partition("/")
+    mounted = (settings.get("mounts") or {}).get(space)
+    root = mounted or settings.get("contentRoot")
+    if not root or not Path(root).is_dir():
+        return None
+    return str(Path(root, rest) if mounted else Path(root, space, rest))
+
+
 def workspace(goal: str | None = None, *, slug: str | None = None, title: str | None = None, apps: list[str] | None = None,
-              tags: list[str] | None = None, author: str | None = None) -> dict:
-    """This conversation's workspace folder, opened on the first call: {path, folder, url, ...}.
+              tags: list[str] | None = None, author: str | None = None) -> Workspace:
+    """This conversation's workspace folder, opened on the first call: {path, folder, url, local, ...}, and as a path its disk folder.
 
     In a pi-host job it is `agents/<slug>/jobs/YYYY/MM/DD/hhmm-<job>/` (or `sessions/...` for a thread with no agent), and an agent's work
     thread gets its notebook `agents/<slug>/work/`. A Prime session opens `sessions/YYYY/MM/DD/hhmm-<slug>/` and needs `goal` the first time.
     """
     state = _state()
     if state.get("workspace") and not any((goal, slug, title, apps, tags)):
-        return state["workspace"]
+        return Workspace(state["workspace"], local=_disk(state["workspace"]["folder"]))
     extra = {key: value for key, value in {"goal": goal, "slug": slug, "title": title, "apps": apps, "tags": tags}.items() if value}
     if conversation():
         got = _call("POST", f"/api/c/{urllib.parse.quote(conversation())}/workspace", extra)  # type: ignore[arg-type]
@@ -192,14 +232,14 @@ def workspace(goal: str | None = None, *, slug: str | None = None, title: str | 
             raise ValueError("A Prime session has no pi-host conversation, so its first wiki.workspace() call names the goal: "
                              "wiki.workspace('what this job does', author='<who writes>').")
         if state.get("workspace"):
-            return state["workspace"]
+            return Workspace(state["workspace"], local=_disk(state["workspace"]["folder"]))
         got = _call("POST", "/wiki/api/agent/sessions", {"slug": slug or _slug(goal or "job"), "goal": goal, "agent": _author(author),
                                                          **{k: v for k, v in extra.items() if k not in ("goal", "slug")}})
         got["path"] = f"{got['id']}/index.html" if "id" in got else got.get("path")
     path = got.get("path") or ""
     folder = path if path.endswith("/") else path.rsplit("/", 1)[0] + "/"
-    record = {"kind": got.get("kind", "session"), "id": got.get("id"), "path": path, "folder": folder, "url": _url(path),
-              **({"conversation": got["conversation"]} if got.get("conversation") else {})}
+    record = Workspace(kind=got.get("kind", "session"), id=got.get("id"), path=path, folder=folder, url=_url(path), local=_disk(folder),
+                       **({"conversation": got["conversation"]} if got.get("conversation") else {}))
     state["workspace"] = record
     _save(state)
     return record
@@ -436,6 +476,8 @@ def _awaitable(call):
     @functools.wraps(call)
     def wrapped(*args, **kwargs):
         got = call(*args, **kwargs)
+        if isinstance(got, Workspace):
+            return got
         kind = _Dict if isinstance(got, dict) else _List if isinstance(got, list) else _Str if isinstance(got, str) else None
         return kind(got) if kind else got
     return wrapped

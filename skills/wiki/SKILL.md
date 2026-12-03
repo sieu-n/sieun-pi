@@ -41,11 +41,12 @@ This list is the single source for these rules.
 Call the pre-imported `wiki` module in the Python REPL with no `await`, because its calls are sync.
 
 ```python
-ws = wiki.workspace("what this job does")    # opens the folder on the first call; later calls return it
-wiki.write("plan.html", html)                # a page in the workspace; a full path such as apps/x/index.html also works, and the home page is "/index.html"
+ws = wiki.workspace("what this job does")    # opens the folder once, then returns it
+open(f"{ws}/run.log", "w").write(log)        # as a path, ws is that folder on us-metal02's disk, for a non-page file
+wiki.write("plan.html", html)                # a page in the workspace, or at a full path such as apps/x/index.html
 wiki.write("notes.html", md, markdown=True)  # markdown in, stored as HTML (pi-host threads)
 wiki.edit("plan.html", [(old, new)])         # exact-string edits against the stored HTML
-wiki.put("data/run.log", "/path/run.log")    # any file that is not a page; a .md or .html answers 400, so write it with wiki.write
+wiki.put("data/run.log", "/path/run.log")    # a file that is not a page; a .md or .html answers 400
 wiki.log("ran the bench, 3 of 4 green")      # an event on the workspace log
 wiki.read("apps/search/index.html")          # markdown made from the stored HTML; html=True gives the HTML
 wiki.search("crawler frontier", agent="vent")
@@ -58,7 +59,7 @@ wiki.close("what changed", no_durable_knowledge=True)  # or graduated_to=[...] o
 A bare or relative name such as `check.html` or `notes/check.html` is a page in your workspace folder.
 A name that starts with `sessions/`, `agents/`, `apps/`, `domains/`, `projects/`, `experiments/`, `archive/` or `@code/` is that page at the content root, and a leading `/` also starts at the root, so the home page is `/index.html`.
 
-1. A pi-host thread's calls carry its conversation, so the server stamps your agent on every write. A Prime session has no pi-host conversation, so it passes `author=` once or sets `WIKI_AUTHOR`, and its first `wiki.workspace(goal, author=...)` call names the goal.
+1. A pi-host thread's calls carry its conversation, so the server stamps your agent on every write. A Prime session passes `author=` once or sets `WIKI_AUTHOR`, and its first `wiki.workspace(goal, author=...)` call names the goal.
 2. A pi-host job's folder is `agents/<slug>/jobs/YYYY/MM/DD/hhmm-<job>/` (KST day), an agent's work thread gets its standing notebook `agents/<slug>/work/`, which never closes, and a Prime session's folder is `sessions/YYYY/MM/DD/hhmm-<slug>/`.
 3. A refused write raises `wiki.WikiError` with the server's status and its reason. A 422 is a prose-lint error, a duplicate page, or a `source_refs` entry or `<code>` path that HEAD of the code checkout lacks, so commit the code first and add the cite after it lands.
 4. A 409 is a stale `base_version`, so read the page again and redo your change, and a 403 is a closed folder, which stays closed, so write the page in the new folder that `wiki.workspace(goal)` opens.

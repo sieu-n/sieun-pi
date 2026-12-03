@@ -160,6 +160,66 @@ class WikiSkillTests(unittest.TestCase):
                 wiki.write("apps/llm-wiki/content/apps/x.html", "<h1>x</h1>")
 
 
+class WorkspacePathTests(unittest.TestCase):
+    """On 12-03 three jobs put wiki.workspace()'s dict into a path and made folders named "{'kind': 'session', ..." in a repo root."""
+
+    def setUp(self):
+        FakeChat.calls = []
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeChat)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "config").mkdir()
+        (self.root / "config/wiki.json").write_text(json.dumps({"contentRoot": str(self.root / "content"), "mounts": {"agents": str(self.root / "agents")}}))
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def env(self, session: Path, **extra):
+        clean = {k: v for k, v in os.environ.items() if k not in ("PI_HOST_THREAD", "PI_HOST_CONVERSATION", "WIKI_AUTHOR", "RLM_SESSION_DIR")}
+        return patch.dict(os.environ, {**clean, "PI_HOST_CHAT_URL": self.url, "RLM_SESSION_DIR": str(session),
+                                       "SIEUN_PI_CONFIG_DIR": str(self.root / "config"), **extra}, clear=True)
+
+    def test_a_job_folder_works_as_a_path_and_stays_the_dict(self):
+        folder = self.root / "agents/vent/jobs/2026/11/03/1250-x"
+        folder.mkdir(parents=True)
+        session = self.root / ".prime/agent/pi-host/durable/session-artifacts" / f"{THREAD}-7"
+        session.mkdir(parents=True)
+        with self.env(session):
+            wiki = load_wiki()
+            for ws in (wiki.workspace(), wiki.workspace()):
+                self.assertFalse(f"{ws}".startswith("{"))
+                self.assertEqual(f"{ws}/report.md", f"{folder}/report.md")
+                self.assertEqual(os.path.join(ws, "x"), str(folder / "x"))
+                self.assertEqual((str(ws), os.fspath(ws), ws["local"]), (str(folder),) * 3)
+                with open(Path(ws) / "report.md", "w") as out:
+                    out.write("ok")
+                self.assertEqual(ws["folder"], "agents/vent/jobs/2026/11/03/1250-x/")
+                self.assertEqual(json.loads(json.dumps(ws))["folder"], ws["folder"])
+                self.assertTrue(repr(ws).startswith("{'kind': 'session'"))
+        self.assertEqual((folder / "report.md").read_text(), "ok")
+
+    def test_a_prime_session_folder_sits_under_the_content_root(self):
+        (self.root / "content").mkdir()
+        with self.env(self.root / "session", WIKI_AUTHOR="prime job check"):
+            ws = load_wiki().workspace("Check the path")
+        self.assertEqual(f"{ws}", str(self.root / "content/sessions/2026/11/03/1250-x"))
+
+    def test_a_box_without_the_wiki_content_refuses_the_path_and_names_put(self):
+        session = self.root / ".prime/agent/pi-host/durable/session-artifacts" / f"{THREAD}-7"
+        session.mkdir(parents=True)
+        with self.env(session):
+            ws = load_wiki().workspace()
+        self.assertIsNone(ws["local"])
+        for use in (lambda: f"{ws}/report.md", lambda: os.fspath(ws), lambda: Path(ws)):
+            with self.assertRaisesRegex(ValueError, "wiki.put"):
+                use()
+        self.assertEqual(ws["folder"], "agents/vent/jobs/2026/11/03/1250-x/")
+
+
 class VersionedChat(BaseHTTPRequestHandler):
     """One page with a revision log, answering like the :5184 /wiki routes and the engine's stale-base 409."""
 
