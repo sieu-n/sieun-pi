@@ -105,6 +105,20 @@ export class ChatApp {
   }
 
   /**
+   * A test agent's work and comm threads, from apps/chat's list of test agents (`GET /api/agents?test=1`), and its job threads
+   * (`GET /api/agents/:id/jobs`, whose child jobs sit in one of those threads); none for an agent the list does not hold.
+   */
+  async agentThreads(agent: string, signal?: AbortSignal): Promise<string[]> {
+    const rows = await this.call<unknown>("GET", "/api/agents?test=1", undefined, signal);
+    const found = Array.isArray(rows) ? (rows as { id?: unknown; thread?: unknown; comm?: unknown }[]).find(row => row.id === agent) : undefined;
+    if (!found) return [];
+    const comm = Array.isArray(found.comm) ? (found.comm as { thread?: unknown }[]).map(row => row?.thread) : [];
+    const jobs = await this.call<{ jobs?: unknown }>("GET", `/api/agents/${encodeURIComponent(agent)}/jobs`, undefined, signal);
+    const jobIds = Array.isArray(jobs?.jobs) ? (jobs.jobs as { id?: unknown }[]).map(job => (typeof job?.id === "string" ? job.id.split(":")[0] : undefined)) : [];
+    return [...new Set([found.thread, ...comm, ...jobIds].filter((id): id is string => typeof id === "string" && id !== ""))];
+  }
+
+  /**
    * The agent whose record holds the platform role, from apps/chat's agent list (`GET /api/agents`); throws the line that says why not, as
    * a `ChatNoAnswer` when the chat server gave no HTTP answer at all.
    */

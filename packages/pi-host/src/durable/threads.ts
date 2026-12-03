@@ -114,6 +114,8 @@ export interface DurableThreadsOptions {
   pool?: Pick<PoolLabels, "agent" | "submitted" | "closed">;
   /** An agent's work thread by agent id, which hears of a run that failed with no answer (`turn-failed.ts`); pi-host asks apps/chat. */
   agentWork?: (agent: string) => Promise<string | undefined>;
+  /** A test agent's work, comm and job threads by agent id, the only roots its `agent_observe` and `agent_message` list; pi-host asks apps/chat. */
+  agentThreads?: (agent: string) => Promise<string[]>;
   /**
    * The agent whose apps/chat record holds the platform role (`PlatformAgent`), which a comm or work thread's role text names and which
    * hears of a failed run that is not a job's; pi-host asks apps/chat (`ChatApp.platformAgent`). It throws the line that says why not, as a
@@ -763,6 +765,13 @@ export class DurableThreads {
       submit: input => this.submit(id, { conversation: input.conversation, text: input.text, requestId: input.requestId, whenBusy: input.whenBusy, entry: input.entry }),
       roots: async () => {
         const threads: RootRow[] = this.list().map(row => ({ kind: "pi", id: row.id, name: row.name, cwd: row.cwd, status: row.status }));
+        // A test agent's roster holds its own agent's threads alone. On 12-03 three blind runs' agent_observe.list_agents named every
+        // root on the box, among them "agent factory · #blind-reactions-11281928400b" (threads 8a70cf2b entry 45, 4f7f176e entry 90).
+        const own = await threadAgent((await this.thread(id)).harness, context);
+        if (own?.test) {
+          const mine = await this.ownThreads(own.agent);
+          return { rows: threads.filter(row => mine.has(row.id)) };
+        }
         if (!this.primeRoots) return { rows: threads };
         const prime = await this.primeRoots.list();
         return { rows: [...threads, ...prime.roots], ...(prime.missing ? { missing: prime.missing } : {}) };
@@ -795,6 +804,16 @@ export class DurableThreads {
       },
       log: line => this.log(`${id} ${line}`),
     };
+  }
+
+  /** A test agent's threads as apps/chat files them (`options.agentThreads`), or none when it gives no answer. */
+  private async ownThreads(agent: string): Promise<Set<string>> {
+    try {
+      return new Set(await this.options.agentThreads?.(agent) ?? []);
+    } catch (error) {
+      this.log(`${agent}'s threads were not read: ${error instanceof Error ? error.message : String(error)}`);
+      return new Set();
+    }
   }
 
   /** What a thread's comm extension reaches: the other threads' inputs, waits, answers, names and aborts. */
