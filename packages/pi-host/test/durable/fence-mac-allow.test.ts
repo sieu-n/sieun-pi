@@ -43,7 +43,9 @@ symlinkSync("rel-1", join(home, ".local", "share", "sieun-pi-runtime", "current"
 mkdirSync(join(home, ".prime", "agent", "skills"), { recursive: true });
 symlinkSync(join(home, ".local", "share", "sieun-pi-runtime", "current", "skills", "board"), join(home, ".prime", "agent", "skills", "board"));
 const NODE = file(join(home, ".nvm", "versions", "node", "v24.1.0", "bin", "node"));
-const TOOL = file(join(home, ".local", "bin", "hello-tool"));
+const TOOL = file(join(home, ".local", "bin", "rg"));
+/** A command of ~/.local/bin the allow list leaves out, though ~/.local/bin is on PATH (fence.ts `LOCAL_BIN`). */
+const GH = file(join(home, ".local", "bin", "gh"));
 const GITCONFIG = file(join(home, ".gitconfig"));
 const BROWSER = file(join(home, "Library", "Caches", "ms-playwright", "chromium-1200", "chrome"));
 const app = join(home, "Documents", "Github", "app");
@@ -78,6 +80,7 @@ test("a macOS test agent reads nothing of his home outside the allow list, and h
 test("its toolchains, settings, skills, browsers and home checkout read, and its own folders take writes", () => {
   for (const path of [NODE, TOOL, GITCONFIG, SKILL, BROWSER, APP_FILE, join(session, "out.txt")]) assert.ok(reads(path), `${path} does not read`);
   for (const path of [NODE, GITCONFIG, SKILL, BROWSER]) assert.ok(!writes(path), `${path} takes a write`);
+  assert.ok(!reads(GH), `${GH} reads`);
   for (const path of [join(agentDir, "notes.md"), join(session, "out.txt")]) assert.ok(writes(path), `${path} takes no write`);
 });
 

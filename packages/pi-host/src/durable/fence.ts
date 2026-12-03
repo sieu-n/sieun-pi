@@ -600,7 +600,12 @@ function absentOf(home: string, at: string | undefined, overlays: readonly Overl
 function wantedOf(home: string, trees: readonly string[], at: string | undefined, writable: readonly string[], ledger: NamedLedger | undefined, agent?: string): string[] {
   const linked = LINK_DIRS.map(dir => join(home, dir)).filter(isDir).flatMap(dir => readdirSync(dir, { withFileTypes: true })
     .filter(entry => entry.isSymbolicLink() && !SOURCE_SKILLS.includes(entry.name)).map(entry => join(dir, entry.name)));
-  const paths = [process.env.PATH, process.env.PYTHONPATH].flatMap(list => list ? list.split(":") : []).filter(path => isAbsolute(path));
+  // A PATH folder in which the allow list names entries, such as ~/.local/bin (`LOCAL_BIN`), shows those entries alone. Before, pi-host's
+  // PATH kept ~/.local/bin whole: on 12-03 a test agent's fence listed its 171 entries there, 49 of them links into folders it leaves out,
+  // and `command -v gh` found the app repo's gh shim (p551).
+  const named = HOME_ALLOW.map(path => join(home, path));
+  const paths = [process.env.PATH, process.env.PYTHONPATH].flatMap(list => list ? list.split(":") : [])
+    .filter(path => isAbsolute(path) && !named.some(name => name !== resolve(path) && inside(name, resolve(path))));
   const releases = new Set(linked.filter(existsSync).map(path => releaseOf(realpathSync.native(path), trees)).filter(dir => dir !== undefined));
   const reads = [...releases].flatMap(dir => RELEASE_READS.map(path => join(dir, path)));
   return [...kernelCode, ...binDir ? [binDir] : [], ...linked, ...reads, ...paths, ...at ? [at] : [], ...writable, ...ledger ? ledger.at.length ? ledger.at : [ledger.file] : [],
