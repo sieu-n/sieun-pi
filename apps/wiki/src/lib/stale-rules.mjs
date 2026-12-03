@@ -197,7 +197,8 @@ export function linesTouch(lines, { tokens, paths }) {
  * whole rechecks, and adds none. One of the 2 changed only `last_verified`, and the other added a fact about the
  * `sieun-pi-apps-chat.socket` unit of 441a0866, whose only `routes` change was `/api/ready` adding `pid`, a route the page never
  * names. Without the count rule it dropped 19 flags and 9 whole rechecks, 3 of which updated a route count such as
- * function-calls.html's `77 more /api routes` (~/work/wiki-stale-call-routes/).
+ * function-calls.html's `77 more /api routes` (~/work/wiki-stale-call-routes/). A page whose table names a key and has a
+ * cell for the rows it does not list, such as `every other integration`, keys none and follows every row (`statesOtherRows`).
  * @param {string} source
  * @param {string} definition
  * @returns {string[]}
@@ -223,7 +224,37 @@ export function entryKeys(source, definition) {
 			else if ((quoted || (route && methodRows(definition, key) !== null)) && entry(definition, key) !== null) keys.add(key);
 		});
 	}
-	return [...keys];
+	return statesOtherRows(source, keys) ? [] : [...keys];
+}
+
+/** A table cell with no `<code>` that opens with words for the rows the table does not list, such as `every other integration` or `the other 32 callers`. */
+const OTHER_ROWS = /^\s*(?:(?:every|all|any)\s+other\b|the\s+other\s+(?:\d[\d,]*\s+)?[a-z][\w-]*s\b|the\s+rest\b)/i;
+
+/**
+ * Whether a table of the page names one of `keys` in `<code>` and has a cell for the rows it does not list (`OTHER_ROWS`), so
+ * that a row added to or changed in the code table changes what the page states. On 2026-12-02 auto-sns-agent 1fd7b692e0 added
+ * `"customer-mail"` with `acts_for_member=True` to `INTEGRATIONS` in apps/vent/src/vent/tables/integrations.py, which made the
+ * row "every other integration, not billed, all calls need no actor" of domains/architecture/outside-calls/attribution.html
+ * wrong, and page-changes.mjs listed the ref as touching nothing the page states, because the page names only `crawler`,
+ * `gemini` and three other keys and the rule followed only their entries. Of the 291 table refs that the 18,883 pages keyed on
+ * 2026-12-03 this follows 2 whole, that `INTEGRATIONS` ref and `MODES` of apps/crawler-v3/architecture/docker-and-containers/index.html
+ * with its `every other mode` row, and on the 7 days of commits before it adds 6 flags, all on the attribution page. Matching the
+ * words anywhere in a paragraph, list or table followed 27 refs and added 56 flags, mostly for prose such as "every other fill
+ * starts at once", and a cell with `<code>` or the words `each other` matched app-intake.html's "each other event" row
+ * (~/work/page-changes-other-rows/).
+ * @param {string} source
+ * @param {ReadonlySet<string>} keys
+ * @returns {boolean}
+ */
+function statesOtherRows(source, keys) {
+	if (!keys.size) return false;
+	return [...pageBody(source).matchAll(/<table\b[\s\S]*?<\/table>/g)].some(
+		([table]) =>
+			[...table.matchAll(/<(td|th)\b[^>]*>([\s\S]*?)<\/\1>/g)].some(
+				([, , cell]) => !cell.includes('<code') && OTHER_ROWS.test(cell.replace(/<[^>]+>/g, ' ')),
+			) &&
+			codeSpans(table).some((span) => [...keys].some((key) => span.includes(key))),
+	);
 }
 
 /** A count of two or more routes in page text, such as `104 HTTP routes` or `108 more /api routes`, a fact about every row of a table. */

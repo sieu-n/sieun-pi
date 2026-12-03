@@ -45,3 +45,35 @@ test('a writer gets the commits and the scoped diff behind its page, and none fo
 	assert.match(behind, /Read at 2026-11-30T12:00:00Z: stamp last_verified with this time/);
 	assert.match(behind, new RegExp(`auto-sns-agent HEAD [0-9a-f]{40}`));
 });
+
+// 2026-12-02: auto-sns-agent 1fd7b692e0 added `"customer-mail"` to `INTEGRATIONS` in apps/vent/src/vent/tables/integrations.py,
+// which made the row "every other integration, not billed" of domains/architecture/outside-calls/attribution.html wrong, and
+// page-changes.mjs listed the ref as touching nothing the page states, since the page names other keys and the rule followed
+// only their entries.
+const table = (rows) => `export const INTEGRATIONS = {\n${rows.map((row) => `  '${row}': { billed: ${row === 'gemini-llm'} },`).join('\n')}\n};\n`;
+const tablePage = (others) =>
+	`<!--wiki ${JSON.stringify({ title: 't', last_verified: '2026-11-30T10:05:00Z', source_refs: ['src/table.ts::INTEGRATIONS'] })}-->\n` +
+	'<h1>t</h1>\n<table>\n<tr><td><code>gemini-llm</code></td><td>billed</td></tr>\n' +
+	(others ? '<tr><td>every other integration</td><td>not billed</td></tr>\n' : '') +
+	'</table>\n';
+
+test('a row added to a table the page names a key of is behind only when the page states a fact about the other rows', (t) => {
+	const code_ = pageRepo(t, 'page-changes-table-');
+	code_.init();
+	code_.write('src/table.ts', table(['gemini-llm', 'cold-mail']));
+	code_.commit('2026-11-30T10:00:00Z', 'table');
+	code_.write('src/table.ts', table(['gemini-llm', 'cold-mail', 'customer-mail']));
+	const sha = code_.commit('2026-11-30T10:20:00Z', 'add customer-mail').slice(0, 10);
+	const input = (others) => ({
+		page: 'apps/t.html',
+		html: tablePage(others),
+		repos: new Map([['auto-sns-agent', code_.dir]]),
+		codeRepo: 'auto-sns-agent',
+		now: new Date('2026-11-30T12:00:00Z'),
+	});
+
+	const behind = pageChanges(input(true));
+	assert.match(behind, new RegExp(`1 of 1 refs changed what the page states\\. Name these shas in the write summary: ${sha}\\.`));
+	assert.match(behind, /\+  'customer-mail': \{ billed: false \},/);
+	assert.match(pageChanges(input(false)), /Commits touched these refs and nothing the page states: src\/table\.ts::INTEGRATIONS/);
+});
