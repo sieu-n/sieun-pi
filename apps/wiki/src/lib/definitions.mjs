@@ -31,22 +31,55 @@ const closes = (line) => {
 };
 
 /**
- * Whether the method head at `lines[start]`, whose `name(` the method pattern matched, opens a body: its own line ends in
- * `{`, or its parameter list closes on a later line followed by at most a return type and `{`, as in
- * `private async besideBusyJob(chat: string, ..., record: DutyRunRecord,` with `run: { ... }): Promise<{ ... }> {` on the
- * next line in apps/chat/server/boards.ts. Until 2026-11-28 only a one-line head counted, so that ref read as missing and
- * two dream writers swapped it for other refs. Quoted text counts no bracket.
+ * Whether the method head at `lines[start]`, whose `name(` the method pattern matched, opens a body: its parameter list
+ * closes, on its own line or a later one, and then at most a return type comes before a `{` that ends a line. The list may
+ * span lines, as in `private async besideBusyJob(chat: string, ..., record: DutyRunRecord,` with `run: { ... }): Promise<{
+ * ... }> {` on the next line in apps/chat/server/boards.ts, and the return type may start a line of its own, as in
+ * `async agentMessage(thread: string, input: { to: string; ... }, signal?: AbortSignal, waitMs = AGENT_MESSAGE_WAIT_MS):`
+ * with `Promise<{ ... } | { missing: string }> {` on the next line in packages/pi-host/src/durable/chat-app.ts. Until
+ * 2026-11-28 only a one-line head counted, so the first ref read as missing and two dream writers swapped it for other refs,
+ * and until 2026-12-03 a head whose list closed on its first line had to end that line in `{`, so wiki.edit refused a page
+ * that cited the second. A call such as `pick(ids).then(...)` or `run(a);` puts no `:` or `{` after its list, and an
+ * overload or interface member ends its return type in `;`, so neither counts. Quoted text counts no bracket.
  * @param {readonly string[]} lines
  * @param {number} start
  */
 function opensBody(lines, start) {
 	if (/\{\s*$/.test(lines[start])) return true;
+	const code = (/** @type {string} */ line) => line.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '');
 	let depth = 0;
 	for (let at = start; at < lines.length; at += 1) {
-		const code = lines[at].replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '');
-		for (let i = at === start ? code.indexOf('(') : 0; i < code.length; i += 1) {
-			if (code[i] === '(') depth += 1;
-			else if (code[i] === ')' && --depth === 0) return at > start && /^\s*(?::.*)?\{\s*$/.test(code.slice(i + 1));
+		const line = code(lines[at]);
+		for (let i = at === start ? line.indexOf('(') : 0; i < line.length; i += 1) {
+			if (line[i] === '(') depth += 1;
+			else if (line[i] === ')' && --depth === 0) return returnTypeThenBody(lines.slice(at).map(code), 0, i + 1);
+		}
+	}
+	return false;
+}
+
+/**
+ * Whether the code from `lines[at]` column `from`, just past a parameter list, is an optional `: ReturnType` and then a `{`
+ * that ends its line. Brackets inside the return type, such as the `{` of `Promise<{ a: string }>`, nest, and a `;` outside
+ * them ends the head with no body.
+ * @param {readonly string[]} lines lines with their quoted text cut
+ * @param {number} at
+ * @param {number} from
+ */
+function returnTypeThenBody(lines, at, from) {
+	let typed = false;
+	let depth = 0;
+	for (let row = at; row < lines.length; row += 1) {
+		const line = lines[row];
+		for (let i = row === at ? from : 0; i < line.length; i += 1) {
+			const char = line[i];
+			if (/\s/.test(char)) continue;
+			const ends = !line.slice(i + 1).trim();
+			if (!typed && char === ':') typed = true;
+			else if (char === '{' && depth === 0 && ends) return true;
+			else if (!typed || (depth === 0 && char === ';')) return false;
+			else if ('([{'.includes(char)) depth += 1;
+			else if (')]}'.includes(char)) depth -= 1;
 		}
 	}
 	return false;

@@ -320,6 +320,33 @@ test('a path::name method ref resolves when its signature spans lines with objec
 	assert.equal(definitionText('  besideBusyJob(a,\n    b).then(() => {\n  });\n', 'besideBusyJob'), null, 'a call whose chain opens a callback is no method');
 });
 
+// 2026-12-03: agentMessage in packages/pi-host/src/durable/chat-app.ts closes its parameter list on its first line, with an
+// inline object type and a default value, and puts its return type on the next line, so wiki.edit refused a page citing
+// sieun-pi:packages/pi-host/src/durable/chat-app.ts::agentMessage as a ref git does not have.
+test('a path::name method ref resolves when its return type starts the line after a one-line parameter list', () => {
+	const cls = [
+		'export class ChatApp {',
+		'  async agentMessage(thread: string, input: { to: string; text: string; whenBusy: "steer" | "followUp" }, signal?: AbortSignal, waitMs = WAIT_MS):',
+		'    Promise<{ thread: string; submission: number } | { missing: string }> {',
+		'    return { missing: thread };',
+		'  }',
+		'',
+		'  send(to: string): Promise<{',
+		'    ok: boolean;',
+		'  }> {',
+		'    return this.agentMessage(to, { to, text: "", whenBusy: "steer" });',
+		'  }',
+		'}',
+		'',
+	];
+	const text = cls.join('\n');
+	assert.equal(definitionText(text, 'agentMessage'), cls.slice(1, 5).join('\n'));
+	assert.equal(definitionText(text, 'send'), cls.slice(6, 11).join('\n'), 'a return type that spans lines counts too');
+	const iface = 'interface Chat {\n  agentMessage(thread: string, input: { to: string }):\n    Promise<{ missing: string }>;\n}\n';
+	assert.equal(definitionText(iface, 'agentMessage'), null, 'a member whose return type ends in ; opens no body');
+	assert.equal(definitionText('  agentMessage(a, { b: 1 })\n    .then(() => {\n  });\n', 'agentMessage'), null, 'a call opens no body');
+});
+
 // 2026-11-22: auto-sns-agent 7e8408aa08 added the search, api-portal and admin services to apps/infra/metal/compose.yml,
 // each with its own networks: block, and box-and-networks.html read as behind code on compose.yml::networks.
 test('a path::name key with a top-level block follows that block, not the nested blocks of the same key', (t) => {
