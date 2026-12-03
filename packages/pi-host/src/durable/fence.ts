@@ -4,7 +4,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
@@ -475,6 +475,58 @@ const isDir = (path: string): boolean => {
     return false;
   }
 };
+
+/**
+ * The first process of a fence on Linux, started with bwrap's link (`bwrapLink`) and its option file: it opens the file for bwrap's `--args`
+ * and drops each variable the options unset, which a fence's own process table showed in /proc/1/environ before.
+ */
+const LAUNCH = [
+  "import os, sys",
+  "link, path = sys.argv[1:3]",
+  'words = open(path, "rb").read().split(b"\\0")',
+  'unset = {words[n + 1].decode() for n, word in enumerate(words[:-1]) if word == b"--unsetenv"}',
+  "fd = os.open(path, os.O_RDONLY)",
+  "os.set_inheritable(fd, True)",
+  'os.execve(link, ["init", "--args", str(fd), *sys.argv[3:]], {k: v for k, v in os.environ.items() if k not in unset})',
+].join("\n");
+
+/** A link named init to bwrap, so `ps` and /proc/1/comm in a fence with its own process table name init (`fenceCommand`). */
+function bwrapLink(): string {
+  const link = join(fenceDir(), "bin", "init");
+  try {
+    if (readlinkSync(link) === BWRAP) return link;
+  } catch {
+    // No link yet.
+  }
+  mkdirSync(dirname(link), { recursive: true, mode: 0o700 });
+  const part = `${link}.${process.pid}`;
+  rmSync(part, { force: true });
+  symlinkSync(BWRAP, part);
+  renameSync(part, link);
+  return link;
+}
+
+/**
+ * The argv a fenced command is spawned with; `fenceArgv` is the same fence as one plain list. On Linux bwrap reads its options from a file
+ * in the fence folder, which /run's tmpfs covers inside, so no /proc/<pid>/cmdline in the fence names a checkout's copy. On
+ * release-2d2bc79 a builder's `ps aux` printed bwrap's whole line, the copy's `--bind` included (p551, 12-03).
+ */
+export function fenceCommand(fence: Fence, platform = process.platform): string[] {
+  const argv = fenceArgv(fence, platform);
+  if (platform !== "linux") return argv;
+  const end = argv.indexOf("--");
+  const dir = join(fenceDir(), "args");
+  const options = [...argv.slice(1, end), ...inside(dir, RUN) ? [] : ["--tmpfs", dir]];
+  const text = options.map(arg => `${arg}\0`).join("");
+  const file = join(dir, createHash("sha256").update(text).digest("hex").slice(0, 32));
+  if (!existsSync(file)) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const part = `${file}.${process.pid}`;
+    writeFileSync(part, text, { mode: 0o600 });
+    renameSync(part, file);
+  }
+  return ["/usr/bin/python3", "-I", "-c", LAUNCH, bwrapLink(), file, ...argv.slice(end)];
+}
 
 /** The argv prefix a fenced command runs under. A box with no such tool throws, so a test agent's kernel fails to start instead. */
 export function fenceArgv(fence: Fence, platform = process.platform): string[] {

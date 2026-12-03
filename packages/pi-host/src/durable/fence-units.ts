@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fenceArgv, fenceDir, type Fence, type FenceScope } from "./fence.ts";
+import { fenceCommand, fenceDir, type Fence, type FenceScope } from "./fence.ts";
 
 const SYSTEMD_RUN = "/usr/bin/systemd-run";
 const SYSTEMCTL = "/usr/bin/systemctl";
@@ -140,7 +140,7 @@ export async function brokerRun(request: Request, agent: string, fenceFor: (scop
   if (parsed.local) return { local: parsed.command, cwd };
   const fence = fenceFor(scopeOf(request.env, cwd));
   const options = parsed.options.filter(option => option.flag !== "--user").flatMap(option => option.words);
-  const argv = ["--user", ...options, `--setenv=${AGENT_ENV}=${agent}`, "--", ...fenceArgv(fence, "linux"), ...parsed.command];
+  const argv = ["--user", ...options, `--setenv=${AGENT_ENV}=${agent}`, "--", ...fenceCommand(fence, "linux"), ...parsed.command];
   return run(SYSTEMD_RUN, argv, { cwd: existsSync(request.cwd) ? request.cwd : tmpdir(), env: managerEnv(request.env, fence) });
 }
 

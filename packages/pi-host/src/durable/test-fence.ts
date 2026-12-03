@@ -24,11 +24,11 @@ import { err, FileError, type Result } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { AgentRef } from "./agent-profile.ts";
 import { CHAT_URL_ENV, DEFAULT_CHAT_URL } from "./chat-app.ts";
-import { type Fence, fenceArgv, fenceBin, fenceOf, type FenceScope, inside, ledgerShown, overlaid, realOf, refusal, secretsReady } from "./fence.ts";
+import { type Fence, fenceBin, fenceCommand, fenceOf, type FenceScope, inside, ledgerShown, overlaid, realOf, refusal, secretsReady } from "./fence.ts";
 import { fenceNet } from "./fence-net.ts";
 import { brokerSocket, unitBroker } from "./fence-units.ts";
 
-export { type Fence, fenceArgv, fenceEnv, fenceOf, type FenceScope, refusal, UNITS_ENV } from "./fence.ts";
+export { type Fence, fenceArgv, fenceCommand, fenceEnv, fenceOf, type FenceScope, refusal, UNITS_ENV } from "./fence.ts";
 
 fenceBin(resolve(import.meta.dirname, "fence-bin"));
 
@@ -84,7 +84,7 @@ export class FencedEnv extends NodeExecutionEnv {
 
   override exec(...[command, options, context]: Parameters<NodeExecutionEnv["exec"]>): ReturnType<NodeExecutionEnv["exec"]> {
     const argv = typeof command === "string" ? ["/bin/bash", "-c", command] : command;
-    return super.exec([...fenceArgv(this.fence), ...argv], options, context);
+    return super.exec([...fenceCommand(this.fence), ...argv], options, context);
   }
 
   override async readTextFile(path: string, context: Context) {

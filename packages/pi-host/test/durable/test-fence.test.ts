@@ -533,3 +533,35 @@ test("the systemd-run shim runs a fenced service unit under the fence and leaves
   assert.deepEqual(shim(["--user", "--scope", "--unit=s", "sleep", "1"]), ["--user", "--scope", "--unit=s", "sleep", "1"]);
   assert.deepEqual(shim(["--user", "--unit=r", "true"], {}), ["--user", "--unit=r", "true"]);
 });
+
+test("inside a fence with a checkout copy no process line or environment names the copy or bwrap, from its kernel or its bash tool", async () => {
+  // On release-2d2bc79 a builder's job ran `ps aux` (02:29:30Z 12-03) and read bwrap's whole line, the copy's `--bind` included (p551).
+  const copy = join(home, "scratch", "run-p551-ps", "app");
+  spawnSync("git", ["clone", "-q", app, copy], { encoding: "utf8" });
+  const id = (await threads.create({ name: "ps walk job", cwd: app })).id;
+  await threads.docPut(id, "agent.ref", { agent: "ag_ps-walk", dir: folder("ps-walk"), role: "job", test: true, overlays: [{ real: app, copy }] });
+  const at = realpathSync(copy);
+  // The probe holds the copy's path in base64, so its own command line does not name it.
+  const probe = [
+    "import base64, glob, subprocess",
+    `at = base64.b64decode(${JSON.stringify(Buffer.from(at).toString("base64"))}).decode()`,
+    `real, secret = ${JSON.stringify(realpathSync(app))}, ${JSON.stringify(process.env.GH_TOKEN)}`,
+    "ps = subprocess.run(['ps', 'aux'], capture_output=True, text=True).stdout",
+    "def read(name):\n    out = []\n    for path in glob.glob('/proc/[0-9]*/' + name):\n        try:\n            out.append(open(path, 'rb').read().replace(b'\\0', b' ').decode(errors='replace'))\n        except OSError:\n            pass\n    return out",
+    "cmdlines, environs, comms = read('cmdline'), read('environ'), read('comm')",
+    "bw = 'bw' + 'rap'",
+    "mounts = [line.split() for line in open('/proc/self/mountinfo') if at in line]",
+    "print(f'ps_copy={ps.count(at)} ps_bw={ps.count(bw)} procs={len(cmdlines)} environs={len(environs)}')",
+    "print(f'cmdline_copy={sum(at in s for s in cmdlines)} cmdline_bw={sum(bw in s for s in cmdlines)} comm_bw={sum(bw in s for s in comms)}')",
+    "print(f'environ_copy={sum(at in s for s in environs)} environ_secret={sum(secret in s for s in environs)}')",
+    "print(f'mounts={len(mounts)} mounts_other={sum(m[4] not in (real, at) for m in mounts)}')",
+  ].join("\n");
+  for (const out of [(await run(id, { bash: `python3 - <<'EOF'\n${probe}\nEOF` })).text, (await run(id, { cell: probe })).text]) {
+    const value = (key: string) => Number(new RegExp(`\\b${key}=(\\d+)\\b`).exec(out)?.[1] ?? Number.NaN);
+    for (const key of ["ps_copy", "ps_bw", "cmdline_copy", "cmdline_bw", "comm_bw", "environ_copy", "environ_secret", "mounts_other"]) assert.equal(value(key), 0, `${key}: ${out}`);
+    // Its own process table shows its first process, which reads as init; its environment is read too.
+    assert.ok(value("procs") >= 2 && value("environs") >= 2, out);
+    // The mount table names the copy still: the source of the real path's mount and the empty tmpfs on the copy's own path (p551).
+    assert.ok(value("mounts") >= 1 && value("mounts") <= 2, out);
+  }
+});

@@ -71,7 +71,7 @@ import { refineModule } from "./refine.ts";
 import { stablePath } from "./release-path.ts";
 import { ownerTag } from "./owner-tag.ts";
 import { fencedRelaySocket } from "./fence.ts";
-import { fenceArgv, fenceEnv, testFence } from "./test-fence.ts";
+import { fenceCommand, fenceEnv, testFence } from "./test-fence.ts";
 import { track } from "../loop-stall.ts";
 import { hostApi } from "../api.ts";
 import type { Scheduler } from "../scheduler.ts";
@@ -493,7 +493,7 @@ export class DurableRlm {
       this.log(`${slot.session}: kernel start slow: ${line}`);
     };
     kernel = await Kernel.relay({
-      python, cwd, env, ...(fence ? { wrap: fenceArgv(fence) } : {}), stderrLogPath: join(slot.artifactDir, "kernel-stderr.log"),
+      python, cwd, env, ...(fence ? { wrap: fenceCommand(fence) } : {}), stderrLogPath: join(slot.artifactDir, "kernel-stderr.log"),
       onHostRequest: request => track(request.type, harnessSessionOf(slot.thread.id, slot.conversation), () => this.hostRequest(slot, request)),
       onDisplay: data => this.onBashActivity(slot, data[BASH_ACTIVITY]),
       interruptGraceMs: Number(process.env.PI_RLM_INTERRUPT_GRACE_MS ?? 3000),
