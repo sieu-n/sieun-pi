@@ -3,8 +3,8 @@
 
 usage: python3 -B components/prime-sync/install.py --ref <commit> [--host <name>] [--state-repo <url>] [--for-you-agent <agent id>]
 
-Copies sync.py from <commit> to ~/.local/share/prime-sync, writes ~/.config/prime-sync/sync.json and the 0600 github-token
-file from `gh auth token` (so the timer never needs the gh keyring helper), clones the state repo,
+Copies sync.py from <commit> to ~/.local/share/prime-sync, writes ~/.config/prime-sync/sync.json, makes the two 0600 deploy keys
+deploy-sieun-pi and deploy-prime-shared-state and a known_hosts file with GitHub's ed25519 host key there, clones the state repo,
 installs the launchd job com.sieun.prime-sync on macOS and runs one sync. --for-you-agent writes sync.json's forYouAgent, the sw factory
 agent whose board gets the todo when the checkout stops following main; a box with none gets no todo, and each install says so.
 On Linux (us-metal02) the Komodo Procedure m02-prime-sync runs ~/.local/share/prime-sync/sync.py every minute in the job service
@@ -28,7 +28,10 @@ REPO = Path(__file__).resolve().parents[2]
 HOME = Path.home()
 SHARE = HOME / ".local/share/prime-sync"
 CONFIG = HOME / ".config/prime-sync/sync.json"
-STATE_REPO = "https://github.com/sieu-n/prime-shared-state.git"
+STATE_REPO = "git@github.com:sieu-n/prime-shared-state.git"
+CHECKOUT_REPO = "git@github.com:sieu-n/sieun-pi.git"
+# GitHub's published ed25519 host key, SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU (https://api.github.com/meta, 12-03).
+GITHUB_HOST_KEY = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 MAC_PYTHON = "/opt/homebrew/bin/python3"
 PYTHON = MAC_PYTHON if platform.system() == "Darwin" and os.path.exists(MAC_PYTHON) else sys.executable
 LABEL = "com.sieun.prime-sync"
@@ -41,6 +44,24 @@ def write(path: Path, text: str, mode: int) -> None:
     temporary.write_text(text)
     os.chmod(temporary, mode)
     os.replace(temporary, path)
+
+
+def deploy_key(url: str, host: str) -> Path:
+    """The key pair ~/.config/prime-sync/deploy-<repo>, made once. GitHub must list its .pub as a deploy key of that repo (README)."""
+    key = CONFIG.parent / f"deploy-{url.rsplit('/', 1)[1].removesuffix('.git')}"
+    if not key.exists():
+        key.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"prime-sync {host} {url}", "-f", str(key)], check=True)
+    os.chmod(key, 0o600)
+    print(f"{url} deploy key: {key.with_suffix('.pub').read_text().strip()}")
+    return key
+
+
+def ssh_env(key: Path | None) -> dict[str, str]:
+    if key is None:
+        return GIT_ENV
+    return {**GIT_ENV, "GIT_SSH_COMMAND": f"ssh -F /dev/null -i '{key}' -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes "
+                                          f"-o StrictHostKeyChecking=yes -o UserKnownHostsFile='{CONFIG.parent / 'known_hosts'}'"}
 
 
 def git(*args: str) -> str:
@@ -80,18 +101,20 @@ def main() -> int:
     config = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
     config.update({"checkout": str(REPO), "agentDir": config.get("agentDir", "~/.prime/agent"),
                    "stateDir": config.get("stateDir", str(SHARE / "state")),
-                   "stateRepo": args.state_repo or config.get("stateRepo", STATE_REPO)})
+                   "stateRepo": args.state_repo or STATE_REPO, "checkoutRepo": CHECKOUT_REPO})
     if args.host:
         config["host"] = args.host
     if args.for_you_agent:
         config["forYouAgent"] = args.for_you_agent
     write(CONFIG, json.dumps(config, indent=2) + "\n", 0o600)
-    token = subprocess.run(["gh", "auth", "token", "--hostname", "github.com"], capture_output=True, text=True)
-    if token.returncode == 0 and token.stdout.strip():
-        write(CONFIG.parent / "github-token", token.stdout.strip() + "\n", 0o600)
+    (CONFIG.parent / "github-token").unlink(missing_ok=True)
+    write(CONFIG.parent / "known_hosts", GITHUB_HOST_KEY + "\n", 0o600)
+    host = config.get("host") or platform.node().split(".")[0]
+    keys = {url: deploy_key(url, host) for url in (CHECKOUT_REPO, config["stateRepo"]) if url.startswith("git@github.com:")}
     state = Path(os.path.expanduser(config["stateDir"]))
     if not (state / ".git").exists():
-        subprocess.run(["git", "clone", "--quiet", config["stateRepo"], str(state)], env=GIT_ENV, check=True)
+        subprocess.run(["git", "clone", "--quiet", config["stateRepo"], str(state)], env=ssh_env(keys.get(config["stateRepo"])), check=True)
+    subprocess.run(["git", "-C", str(state), "remote", "set-url", "origin", config["stateRepo"]], env=GIT_ENV, check=True)
 
     first = subprocess.run([PYTHON, "-B", str(script)], env=GIT_ENV, capture_output=True, text=True)
     sys.stdout.write(first.stdout + first.stderr)

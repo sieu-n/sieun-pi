@@ -45,21 +45,36 @@ CONFIG = Path(os.environ.get("PRIME_SYNC_CONFIG", HOME / ".config/prime-sync/syn
 SHARE = Path(os.environ.get("PRIME_SYNC_HOME", HOME / ".local/share/prime-sync"))
 BASE_REF = "refs/prime-sync/base"
 SETTLE_SECONDS = float(os.environ.get("PRIME_SYNC_SETTLE", "2"))
-TOKEN_FILE = HOME / ".config/prime-sync/github-token"
+KEY_DIR = HOME / ".config/prime-sync"
 
 
 def git_env() -> dict[str, str]:
-    """The process env without GIT_* keys. With a token file, git reads GitHub credentials from it instead of the gh helper,
-    because a launchd job on the Mac cannot open the login keyring ("could not read Username ... Device not configured", 10-18 03:10Z)."""
+    """The process env without GIT_* keys and with every https credential helper blanked, so no git call of a run can reach GitHub
+    with the owner's gh login. On 12-03 a test agent read the copy of the gh token that prime-sync then kept in ~/.config/prime-sync
+    and used it on auto-sns-agent; GitHub now sees only the per-repo deploy keys of remote_env()."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    if TOKEN_FILE.exists():
-        helper = f"!f() {{ test \"$1\" = get && printf 'username=x-access-token\\npassword=%s\\n' \"$(cat '{TOKEN_FILE}')\"; }}; f"
-        env.update({"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "credential.https://github.com.helper", "GIT_CONFIG_VALUE_0": "",
-                    "GIT_CONFIG_KEY_1": "credential.https://github.com.helper", "GIT_CONFIG_VALUE_1": helper, "GIT_TERMINAL_PROMPT": "0"})
+    env.update({"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
+                "GIT_CONFIG_KEY_1": "credential.https://github.com.helper", "GIT_CONFIG_VALUE_1": "", "GIT_TERMINAL_PROMPT": "0"})
     return env
 
 
 GIT_ENV = git_env()
+
+
+def deploy_key(url: str) -> Path | None:
+    """~/.config/prime-sync/deploy-<repo> for git@github.com:<owner>/<repo>.git, which GitHub accepts for that one repo only."""
+    match = re.fullmatch(r"git@github\.com:[\w.-]+/([\w.-]+?)(?:\.git)?", url)
+    return KEY_DIR / f"deploy-{match.group(1)}" if match else None
+
+
+def remote_env(url: str) -> dict[str, str]:
+    """GIT_ENV plus an ssh command that offers only the repo's deploy key and ignores ~/.ssh/config, the ssh agent and other keys."""
+    key = deploy_key(url)
+    if key is None:
+        return GIT_ENV
+    ssh = (f"ssh -F /dev/null -i '{key}' -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o ConnectTimeout=30 "
+           f"-o StrictHostKeyChecking=yes -o UserKnownHostsFile='{KEY_DIR / 'known_hosts'}'")
+    return {**GIT_ENV, "GIT_SSH_COMMAND": ssh}
 
 
 class Skip(Exception):
@@ -78,8 +93,8 @@ MAX_DROP_SHARE = 0.05
 DECLARED = re.compile(r"^Deletes: (\d+) files? on purpose\.?\s*$", re.M)
 
 
-def git(repo: Path, *args: str, check: bool = True, input: bytes | None = None, timeout: int = 120) -> str:
-    result = subprocess.run(["git", "-C", str(repo), *args], input=input, capture_output=True, env=GIT_ENV, timeout=timeout)
+def git(repo: Path, *args: str, check: bool = True, input: bytes | None = None, timeout: int = 120, env: dict | None = None) -> str:
+    result = subprocess.run(["git", "-C", str(repo), *args], input=input, capture_output=True, env=env or GIT_ENV, timeout=timeout)
     if check and result.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {result.stderr.decode(errors='replace').strip()}")
     return result.stdout.decode(errors="replace").strip() if result.returncode == 0 else ""
@@ -133,14 +148,18 @@ def host_name() -> str:
 # 1. Code
 
 
-def pull_checkout(checkout: Path) -> str:
+def pull_checkout(checkout: Path, url: str | None = None) -> str:
     """Move a checkout on main to GitHub main. Local commits are replayed on top of it and never pushed, and dirty files ride along.
-    Anything that does not apply cleanly leaves the checkout as it was, and the next run tries again."""
+    Anything that does not apply cleanly leaves the checkout as it was, and the next run tries again. url is sync.json's checkoutRepo,
+    fetched with its read-only deploy key into origin/main; with none the run fetches the checkout's origin remote."""
     git(checkout, "rev-parse", "--git-dir")
     branch = git(checkout, "symbolic-ref", "--short", "-q", "HEAD", check=False)
     if branch != "main":
         return f"checkout is on {branch or 'a detached HEAD'}, not main"
-    git(checkout, "fetch", "--quiet", "origin", "main")
+    if url:
+        git(checkout, "fetch", "--quiet", url, "+refs/heads/main:refs/remotes/origin/main", env=remote_env(url))
+    else:
+        git(checkout, "fetch", "--quiet", "origin", "main")
     head, remote = rev(checkout, "HEAD"), rev(checkout, "origin/main")
     if head == remote:
         return f"at {head[:7]}"
@@ -921,7 +940,8 @@ def sync_state(config: dict) -> list[str]:
     repo, agent_dir, host = config["stateDir"], config["agentDir"], config["host"]
     harness_path = agent_dir / "harness/harness_state.json"
     ledger_path = agent_dir / "browser-chat/corrections.json"
-    git(repo, "fetch", "--quiet", "origin")
+    url = config.get("stateRepo") or "origin"
+    git(repo, "fetch", "--quiet", url, "+refs/heads/*:refs/remotes/origin/*", env=remote_env(url))
     remote_head = rev(repo, "origin/main")
     remote = read_tree(repo, remote_head) if remote_head else {}
     base_head = rev(repo, BASE_REF)
@@ -965,7 +985,7 @@ def sync_state(config: dict) -> list[str]:
 
     if merged != remote:
         commit = commit_tree(repo, merged, remote_head, host)
-        pushed = subprocess.run(["git", "-C", str(repo), "push", "--quiet", "origin", f"{commit}:refs/heads/main"], capture_output=True, env=GIT_ENV, timeout=120)
+        pushed = subprocess.run(["git", "-C", str(repo), "push", "--quiet", url, f"{commit}:refs/heads/main"], capture_output=True, env=remote_env(url), timeout=120)
         if pushed.returncode != 0:
             raise Skip(f"push lost a race: {pushed.stderr.decode(errors='replace').strip()[:200]}")
         git(repo, "update-ref", "refs/remotes/origin/main", commit)
@@ -1268,7 +1288,7 @@ def run() -> dict:
             return report
         steps = [("journal", lambda: mark_journal(config["checkout"])),
                  ("index", lambda: heal_index(config["checkout"])),
-                 ("code", lambda: pull_checkout(config["checkout"])),
+                 ("code", lambda: pull_checkout(config["checkout"], config.get("checkoutRepo"))),
                  ("pending", lambda: retry_pending(config["checkout"], config["host"])),
                  ("runtime", lambda: follow_runtime(config["checkout"], HOME, config["agentDir"], config.get("runtimeInstaller"))),
                  ("links", lambda: link_manifest(config["checkout"], HOME, config["agentDir"])),
