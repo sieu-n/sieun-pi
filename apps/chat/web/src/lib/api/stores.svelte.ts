@@ -1260,11 +1260,27 @@ const panelQueues = new Map<string, ReadAhead<KeptAhead>>();
 export function panelsAhead(screen: string, list: PanelAhead[]): void {
   let queue = panelQueues.get(screen);
   if (!queue) {
-    queue = new ReadAhead<KeptAhead>(({ read }) => kept(read).ahead());
+    queue = new ReadAhead<KeptAhead>(({ read }) => kept(read).ahead(), () => false, path => readOnce(path));
     panelQueues.set(screen, queue);
   }
-  queue.want(list.flatMap(({ reads, ...panel }) => reads.map(read => ({ ...panel, id: read.path, read }))));
+  queue.want(list.flatMap(({ reads, ...panel }) => reads.map(read => {
+    panelReads.set(read.path, read);
+    return { ...panel, id: read.path, read };
+  })));
 }
+/** Each panel read a queue was given, by path, for `readOnce`. */
+const panelReads = new Map<string, Read<unknown>>();
+/**
+ * A panel read no event keeps current is read ahead once a page, and again only when its panel opens (kept.svelte.ts `Kept.open`) or the
+ * socket came back (`Kept.missed`). Until 12-03 each was read again `READ_AGAIN_MS` after its agent's newest activity moved: on live
+ * release-4d8b1ea a page re-read the check-in and jobs panels of the 7 agents at rest every 99 to 101 s, 597 of its 832 calls in 27 min,
+ * and contact finder's check-in came back the same 581 bytes 47 times (~/work/p466-mac-memory/webkit/ahead/alloc2/read-ahead-by-room.md).
+ * A `live` read (the board and the duties) stays current from the socket's events, and `Kept.ahead` reads nothing while it is.
+ */
+const readOnce = (path: string): boolean => {
+  const read = panelReads.get(path);
+  return !!read && !read.live && kept(read).readThisPage;
+};
 
 /**
  * What a chat's board shows when it opens: the board and the duties, which every room of the chat also reads for its board id chips, then
@@ -1283,12 +1299,22 @@ function sawHeader(header: ConversationHeader): void {
   boardsAhead();
 }
 
-/** Every registered agent's board panel and each channel's home chat's, the agent that worked last first. */
+/** The chats whose boards `boardsAhead` last asked for, as a sorted list. */
+let boardsAsked = "";
+/**
+ * Every registered agent's board panel and each channel's home chat's, the agent that worked last first. The list goes to the queue only
+ * when its chats change: an agent's activity alone reads nothing again (`readOnce`), and on 12-02 a page that rebuilt it at each agent's
+ * status made 195 copies of it a minute.
+ */
 function boardsAhead(agents: readonly AgentSummary[] = global.agents): void {
   const chats = agents.filter(agent => agent.kind === "chat" && !agent.archived).sort((a, b) => b.updatedAt - a.updatedAt)
     .map(agent => ({ id: agent.id, at: agent.updatedAt, status: agent.status }));
   const homes = [...homeChats].filter(chat => !chats.some(agent => agent.id === chat)).map((chat): Ahead => ({ id: chat, at: 0, status: "idle" }));
-  panelsAhead("boards", [...chats, ...homes].slice(0, BOARDS_AHEAD).map(chat => ({ ...chat, reads: boardReads(chat.id) })));
+  const wanted = [...chats, ...homes].slice(0, BOARDS_AHEAD);
+  const asked = wanted.map(chat => chat.id).sort().join(" ");
+  if (asked === boardsAsked) return;
+  boardsAsked = asked;
+  panelsAhead("boards", wanted.map(chat => ({ ...chat, reads: boardReads(chat.id) })));
 }
 
 /**

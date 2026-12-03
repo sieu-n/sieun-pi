@@ -67,6 +67,11 @@ export class Kept<T> {
     return !this.views && !this.flight;
   }
 
+  /** Whether a read of this page brought the kept answer since the socket last came back (`missed`). */
+  get readThisPage(): boolean {
+    return this.sent > -Infinity;
+  }
+
   /**
    * Reads the answer for a panel that shows this one. A read ahead that is on its way serves it too, and from then on counts as what the
    * panel waits on, or as a refresh behind it when the panel already shows an answer.
