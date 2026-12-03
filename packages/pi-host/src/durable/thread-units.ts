@@ -29,6 +29,13 @@ export interface UnitFile { id: string; text: string }
 
 const valuesOf = (text: string, key: string): string[] => text.split("\n").filter(line => line.startsWith(`${key}=`)).map(line => line.slice(key.length + 1));
 const kernelScope = (id: string, thread: string): boolean => id.endsWith(".scope") && id.startsWith(`pi-rlm-kernel-${thread.slice(0, 8)}-`);
+/**
+ * Whether a kernel scope's command names a relay socket of the thread: `kernel-<thread>-<conversation>.sock` (pi-rlm `relayPaths`), or
+ * `<thread>-<conversation>.sock` in the fence folder of a test agent's kernel (fence.ts). Until 12-03 only the first matched, so an archive
+ * left a test agent's kernel scope running with whatever a cell started in a session of its own (p551).
+ */
+const namesSocket = (command: string, thread: string, conversation?: number): boolean =>
+  new RegExp(`(?:/|kernel-)${thread}-${conversation ?? "\\d+"}\\.sock(?:\\s|$)`).test(command);
 
 /**
  * The thread's units among `files`. A kernel scope is the thread's when its command names the thread's relay socket, since two threads may
@@ -38,7 +45,7 @@ const kernelScope = (id: string, thread: string): boolean => id.endsWith(".scope
 export function unitsOf(files: readonly UnitFile[], thread: string): string[] {
   const tag = new RegExp(`(^|[\\s"])LC_PRIME_SESSION=${thread}@`);
   return files.filter(({ id, text }) => kernelScope(id, thread)
-    ? valuesOf(text, "Description").some(command => command.includes(`kernel-${thread}-`))
+    ? valuesOf(text, "Description").some(command => namesSocket(command, thread))
     : id.endsWith(".service") && valuesOf(text, "Environment").some(value => tag.test(value))).map(file => file.id);
 }
 
@@ -65,7 +72,7 @@ export function jobUnitsOf(files: readonly UnitFile[], thread: string, conversat
   const tag = /(?:^|[\s"])LC_PRIME_JOB=([^\s"]+)/;
   const outlives = /(?:^|[\s"])UNIT_OUTLIVES_JOB=[^\s"]/;
   return files.filter(({ id, text }) => {
-    if (kernelScope(id, thread)) return removed.some(gone => valuesOf(text, "Description").some(command => command.includes(`kernel-${thread}-${gone}.sock`)));
+    if (kernelScope(id, thread)) return removed.some(gone => valuesOf(text, "Description").some(command => namesSocket(command, thread, gone)));
     if (!id.endsWith(".service")) return false;
     const environment = valuesOf(text, "Environment");
     const found = environment.map(value => tag.exec(value)?.[1]).find(Boolean);

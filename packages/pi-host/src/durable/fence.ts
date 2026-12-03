@@ -738,10 +738,11 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       ...(existsSync(SSH_CONFIG_D) ? ["--tmpfs", SSH_CONFIG_D] : []),
       "--tmpfs", RUN,
       ...fence.binds.flatMap(path => ["--bind", path, path]),
-      // The copy at the real checkout's path, with the copy's hidden files bound above (`fenceOf`). Its own process table, so no
-      // /proc/<pid>/cwd of a process outside opens the real checkout.
+      // The copy at the real checkout's path, with the copy's hidden files bound above (`fenceOf`).
       ...(fence.overlays ?? []).flatMap(o => ["--bind", o.copy, o.real]),
-      ...fence.overlays?.length ? ["--unshare-pid", "--proc", "/proc"] : [],
+      // Its own process table, so no /proc/<pid>/cwd of a process outside opens a real checkout, and `ps` lists no other agent. On
+      // release-ee6f2a2 a test agent with no checkout copy listed 2,568 host processes, other agents' ids and their fences' lines (p551).
+      "--unshare-pid", "--proc", "/proc",
       // Each kept path of the real checkout over the copy's, read-only, and the hidden files in it hidden again, which its bind uncovered.
       ...(fence.overlays ?? []).flatMap(o => (o.keep ?? []).map(path => join(o.real, path)).flatMap(path => [
         "--ro-bind", path, path, ...fence.hidden.filter(file => inside(file, path)).flatMap(file => isDir(file) ? ["--tmpfs", file] : ["--ro-bind", empty, file]),

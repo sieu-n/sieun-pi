@@ -407,7 +407,8 @@ test("a test agent with a checkout copy finds no copy by listing or inode search
   assert.ok(bind >= 0 && cover > bind, argv.join(" "));
   const plain = fenceArgv(fenceOf({ agent: "ag_plain", dir: folder("plain") }, {}, home, "linux"), "linux");
   // A plain fence still makes its data root and ~/work read-only after showing them empty (fence.ts `Absent`), and no copy path.
-  for (const flag of ["--unshare-pid", "--proc"]) assert.ok(!plain.includes(flag), `${flag} in ${plain.join(" ")}`);
+  // Every fence has its own process table, with a copy or not (fence-pids.test.ts).
+  for (const flag of ["--unshare-pid", "--proc"]) assert.ok(plain.includes(flag), `${flag} not in ${plain.join(" ")}`);
   assert.ok(!plain.some(arg => inside(arg, at)), plain.join(" "));
 });
 
