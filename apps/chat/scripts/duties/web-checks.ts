@@ -222,10 +222,13 @@ export function startSpecRun(script = join(LIVE_RELEASE(), "apps/chat/scripts/du
 
 /**
  * One test file that fails when it runs alone on a release, with its failing tests. `since` is "range" when the file passes on the release
- * before, "before" when it was red there too, and "unknown" when the file does not say. `commit` is the last commit of the release's
- * range that changed the test file, null when none did.
+ * before, "before" when it was red there too, and "unknown" when the file does not say. `testLastChangedBy` is the last commit of the
+ * release's range that changed the test file, null when none did, which need not be the commit that broke it, and `importsChangedBy` the
+ * newest 5 commits of the range that changed a file the test imports, the likely causes.
  */
-export interface RedFile { file: string; tests: string[]; since: "range" | "before" | "unknown"; commit: string | null; subject: string | null }
+export interface RedFile {
+  file: string; tests: string[]; since: "range" | "before" | "unknown"; testLastChangedBy: string | null; testLastSubject: string | null; importsChangedBy: string[];
+}
 /** A test file that failed alone once on a release and passed its second alone run, with the box's 1-minute load at both runs, null where unread. */
 export interface Flake { file: string; test: string; load: (number | null)[] }
 /**
@@ -237,12 +240,15 @@ export interface TestReds { sha: string; base: string; range: string; ran: numbe
 export interface StillRed { red: RedFile; sha: string; base: string; range: string }
 
 const SINCE_ORDER = ["before", "unknown", "range"] as const;
+const stringOrNull = (value: unknown): string | null => (typeof value === "string" ? value : null);
 
 /**
- * Reads the text of a release's test-reds.json, `{ sha, base, range, ran, failedAlone: [{ file, test, commit, subject, since? }],
+ * Reads the text of a release's test-reds.json, `{ sha, base, range, ran, failedAlone: [{ file, test, testLastChangedBy, testLastSubject,
+ * importsChangedBy?, since? }],
  * flaked?: [{ file, test, load }], done }` (scripts/release-checks.mjs `recordTestReds`). The release writes it with `done: false` and
  * empty lists when its tests start, so that state and any other shape is not measured. A file with several failing tests is one red
- * file: "range" when one of its entries says so, else "unknown" when one names no `since`. A file with no `flaked` list has no flake.
+ * file: "range" when one of its entries says so, else "unknown" when one names no `since`. A file with no `flaked` list has no flake. A file
+ * written before 12-03 names the test file's last commit as `commit` and `subject`.
  */
 export function parseTestReds(text: string, file: string): Measured<TestReds> {
   let data: unknown;
@@ -263,8 +269,9 @@ export function parseTestReds(text: string, file: string): Measured<TestReds> {
     red.set(entry.file, {
       file: entry.file, tests: [...seen?.tests ?? [], entry.test],
       since: seen && SINCE_ORDER.indexOf(seen.since) > SINCE_ORDER.indexOf(since) ? seen.since : since,
-      commit: seen?.commit ?? (typeof entry.commit === "string" ? entry.commit : null),
-      subject: seen?.subject ?? (typeof entry.subject === "string" ? entry.subject : null),
+      testLastChangedBy: seen?.testLastChangedBy ?? stringOrNull(entry.testLastChangedBy ?? entry.commit),
+      testLastSubject: seen?.testLastSubject ?? stringOrNull(entry.testLastSubject ?? entry.subject),
+      importsChangedBy: seen?.importsChangedBy ?? (Array.isArray(entry.importsChangedBy) ? entry.importsChangedBy.filter((each): each is string => typeof each === "string") : []),
     });
   }
   if (!Array.isArray(flaked)) return { notMeasured: `${file}: flaked is no list` };
@@ -366,7 +373,8 @@ export function testRedsReview(agentId: string, release: TestedRelease, reds: Me
     excerpt: cut((sha === reds.sha ? `${red.file} fails when it runs alone on the live ${name} release ${sha}` : `${red.file} failed alone on the ${name} release ${sha}, and no release since ran it`) +
       `${red.since === "before" ? `, and it was red before ${sha === reds.sha ? "this" : "that"} release, on ${base}` : red.since === "range" ? `, and it passes on ${base}, the release before` : ""}. ` +
       `Its failing ${red.tests.length === 1 ? "test" : "tests"}: ${red.tests.map(test => `"${cut(test, 200)}"`).join(", ")}. ` +
-      (red.commit ? `The last commit of ${range} that changed the file is ${red.commit}${red.subject ? ` "${cut(red.subject, 160)}"` : ""}.` : `No commit of ${range} changed the file itself.`), 900),
+      (red.testLastChangedBy ? `The last commit of ${range} that changed the test file is ${red.testLastChangedBy}${red.testLastSubject ? ` "${cut(red.testLastSubject, 160)}"` : ""}.` : `No commit of ${range} changed the test file itself.`) +
+      (red.importsChangedBy.length ? ` Commits of ${range} that changed a file it imports: ${red.importsChangedBy.join(", ")}.` : ""), 900),
   });
   return {
     metrics: { [`${keys}test_files_red`]: counted.length + before.length, [`${keys}test_files_red_before`]: before.length, [`${keys}test_files_flaked`]: flakes.length, [`${keys}test_files_run`]: reds.ran, ...past.metrics },

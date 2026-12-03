@@ -5,7 +5,7 @@
  * the released range that last changed it (owner rule c261: fail loudly and name the file).
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { testsFor } from "./release-chat-scope.mjs";
 
@@ -146,9 +146,11 @@ export function check({ name, command, args, cwd, env, parse, tree, repo, range,
  * and read as red before the range. A file the release before does not hold, and any file that fails alone when there is no `baseline`,
  * counts as broken by the range after its one alone run.
  *
- * Returns { ran, files, failedAlone: [{ file, test, commit, subject, since, load }], passedAlone: [file], passedAloneRuns: { [file]: { run: 1, load } },
- * flaked: [{ file, test, load, before }] }, `files` the test files it ran, each file as a path of the repo, `commit` and `subject` the commit of `range` that last changed
- * the file or null, `load` the box's 1-minute load at each alone run in the new folder, in order, and `before` "failed" or "passed" for
+ * Returns { ran, files, failedAlone: [{ file, test, testLastChangedBy, testLastSubject, importsChangedBy, since, load }], passedAlone: [file],
+ * passedAloneRuns: { [file]: { run: 1, load } }, flaked: [{ file, test, load, before }] }, `files` the test files it ran, each file as a path of
+ * the repo, `testLastChangedBy` and `testLastSubject` the commit of `range` that last changed the test file itself or null, which need not be
+ * the commit that broke it, `importsChangedBy` the newest 5 commits of `range` that changed a file the test imports (`importsOf`), the likely
+ * causes, `load` the box's 1-minute load at each alone run in the new folder, in order, and `before` "failed" or "passed" for
  * what the release before did with a file that flaked.
  */
 export async function testReds({ tests, name, baseline, secondRunAfterMs = SECOND_RUN_AFTER_MS, ...rest }) {
@@ -167,7 +169,9 @@ export async function testReds({ tests, name, baseline, secondRunAfterMs = SECON
   if (!failure) return reds;
   const red = (file, failed, since, load) => {
     const [commit, subject] = git(rest.repo, ["log", "-1", "--format=%h%x09%s", rest.range, "--", inRepo(file)]).split("\t");
-    reds.failedAlone.push({ file: inRepo(file), test: failed.tests.get(file) ?? "its run failed and named no test", commit: commit || null, subject: subject ?? null, since, load });
+    const imported = importsOf(rest.tree, resolve(rest.cwd, file));
+    const importsChangedBy = imported.length ? git(rest.repo, ["log", "-n", "5", "--format=%h", rest.range, "--", ...imported]).split("\n").filter(Boolean) : [];
+    reds.failedAlone.push({ file: inRepo(file), test: failed.tests.get(file) ?? "its run failed and named no test", testLastChangedBy: commit || null, testLastSubject: subject ?? null, importsChangedBy, since, load });
   };
   const again = [];
   for (const file of failure.failing.length ? failure.failing : tests) {
@@ -192,6 +196,24 @@ export async function testReds({ tests, name, baseline, secondRunAfterMs = SECON
 }
 
 /**
+ * The repo paths of the files the test file `test` imports by relative path, `import type` lines left out. On 12-03 a pi-host release named
+ * 0e150c3b4, the last commit that changed fence-egress-log.test.ts, for its red, while d60c6f1e1 had changed test-fence.ts, which the test
+ * imports, and broke it; the commits of the range that changed these files are the likely causes.
+ */
+function importsOf(tree, test) {
+  let text = "";
+  try { text = readFileSync(test, "utf8").replace(/^import type [^;]*;/gm, ""); } catch { return []; }
+  const found = new Set();
+  for (const [, , spec] of text.matchAll(/(?:\bfrom|\bimport\(?)\s*(["'])(\.{1,2}\/[^"']+)\1/g)) {
+    const base = resolve(dirname(test), spec.split(/[?#]/)[0]);
+    const hit = [base, base.replace(/\.m?js$/, ".ts"), `${base}.ts`, `${base}.mjs`, `${base}/index.ts`].find(path => existsSync(path) && statSync(path).isFile());
+    const path = hit && relative(tree, hit);
+    if (path && !path.startsWith("..")) found.add(path);
+  }
+  return [...found];
+}
+
+/**
  * How long after a file's first alone run its second one starts: 3 min. On 11-29 search-boxes.test.ts failed beside the others and alone
  * within 90 s of the 19:44Z hand-over at a load of 250 to 280, and passed alone 3 of 3 at a load of 178 minutes later. The 1-minute load
  * decays with a time constant of 60 s, so after 3 min it holds 5% of what the first run saw, and the new server's first minute is over.
@@ -206,8 +228,10 @@ export function redsLines({ name, range, scope, repo, baseline }, reds) {
   const before = reds.failedAlone.filter(red => red.since === "before");
   const lines = [`${name}: ${reds.ran} test file(s) ran for ${range}: ${broken.length} broken by the range, ${before.length} red before it, ${reds.flaked.length} flaked, ${reds.passedAlone.length} passed alone.`];
   if (broken.length) lines.push(`${broken.length} test file(s) broken by ${range}${baseline ? `: each fails alone, and ${baseline.sha.slice(0, 7)}, the release before, passes it or does not hold it` : ""}:`,
-    ...broken.flatMap(red => [`  ${red.file}, red from this range: ${red.test}${loads(red.load)}`, `    ${red.commit ? `last changed by ${red.commit} ${red.subject}` : `not changed in ${range}, so a file it reads changed`}`]));
-  if (broken.some(red => !red.commit)) lines.push(`Commits of ${range} under ${scope.join(", ")}:`, ...git(repo, ["log", "--format=%h %s", range, "--", ...scope]).split("\n").map(line => `  ${line}`));
+    ...broken.flatMap(red => [`  ${red.file}, red from this range: ${red.test}${loads(red.load)}`,
+      `    ${red.testLastChangedBy ? `the test file was last changed by ${red.testLastChangedBy} ${red.testLastSubject}` : `the test file did not change in ${range}`}`,
+      ...(red.importsChangedBy?.length ? [`    files it imports changed in ${range} by ${red.importsChangedBy.join(", ")}${red.importsChangedBy.length === 5 ? " and maybe more" : ""}`] : [])]));
+  if (broken.some(red => !red.testLastChangedBy && !red.importsChangedBy?.length)) lines.push(`Commits of ${range} under ${scope.join(", ")}:`, ...git(repo, ["log", "--format=%h %s", range, "--", ...scope]).split("\n").map(line => `  ${line}`));
   if (before.length) lines.push(`${before.length} test file(s) red before this release, on ${baseline.sha.slice(0, 7)} too:`, ...before.map(red => `  ${red.file}, red before this range: ${red.test}${loads(red.load)}`));
   if (reds.flaked.length) lines.push(`${reds.flaked.length} test file(s) flaked: failed alone once and passed alone on a second run:`,
     ...reds.flaked.map(flake => `  ${flake.file} ${flake.test}: failed alone at load ${flake.load[0] ?? "unknown"}, passed alone at load ${flake.load[1] ?? "unknown"}${flake.before === "failed" ? ", and failed once on the release before too" : ""}`));

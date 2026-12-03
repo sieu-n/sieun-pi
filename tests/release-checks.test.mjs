@@ -103,9 +103,9 @@ test("the reds split into files the range broke, files red on the release before
   assert.deepEqual(withoutLoad(reds), { ran: 7, files: tests.map(test => `app/${test}`), passedAlone: ["app/test/once.test.mjs"], passedAloneRuns: { "app/test/once.test.mjs": 1 },
     flaked: [{ file: "app/test/late.test.mjs", test: "fails on its first two runs here", before: "failed" },
       { file: "app/test/twice.test.mjs", test: "fails on its first two runs", before: "passed" }], failedAlone: [
-      { file: "app/test/added.test.mjs", test: "fails", commit: null, subject: null, since: "range" },
-      { file: "app/test/broken.test.mjs", test: "fails", commit: null, subject: null, since: "range" },
-      { file: "app/test/red.test.mjs", test: "fails", commit: null, subject: null, since: "before" },
+      { file: "app/test/added.test.mjs", test: "fails", testLastChangedBy: null, testLastSubject: null, importsChangedBy: [], since: "range" },
+      { file: "app/test/broken.test.mjs", test: "fails", testLastChangedBy: null, testLastSubject: null, importsChangedBy: [], since: "range" },
+      { file: "app/test/red.test.mjs", test: "fails", testLastChangedBy: null, testLastSubject: null, importsChangedBy: [], since: "before" },
     ] });
   const loadCounts = Object.fromEntries([...reds.failedAlone, ...reds.flaked].map(red => [red.file, red.load.length]).concat(Object.entries(reds.passedAloneRuns).map(([file, { load }]) => [file, load.length])));
   assert.deepEqual(loadCounts, { "app/test/added.test.mjs": 1, "app/test/broken.test.mjs": 2, "app/test/red.test.mjs": 2, "app/test/once.test.mjs": 1, "app/test/twice.test.mjs": 2, "app/test/late.test.mjs": 2 });
@@ -113,15 +113,15 @@ test("the reds split into files the range broke, files red on the release before
   const fixed = { ran: 6, passedAlone: ["app/test/once.test.mjs"], passedAloneRuns: { "app/test/once.test.mjs": { run: 1, load: [120] } },
     flaked: [{ file: "app/test/twice.test.mjs", test: "fails on its first two runs", load: [283, 190], before: "passed" },
       { file: "app/test/late.test.mjs", test: "fails on its first two runs here", load: [194, 72], before: "failed" }], failedAlone: [
-      { file: "app/test/added.test.mjs", test: "fails", commit: null, subject: null, since: "range", load: [200] },
-      { file: "app/test/broken.test.mjs", test: "fails", commit: null, subject: null, since: "range", load: [280, 250] },
-      { file: "app/test/red.test.mjs", test: "fails", commit: null, subject: null, since: "before", load: [null, null] },
+      { file: "app/test/added.test.mjs", test: "fails", testLastChangedBy: null, testLastSubject: null, importsChangedBy: [], since: "range", load: [200] },
+      { file: "app/test/broken.test.mjs", test: "fails", testLastChangedBy: null, testLastSubject: null, importsChangedBy: [], since: "range", load: [280, 250] },
+      { file: "app/test/red.test.mjs", test: "fails", testLastChangedBy: null, testLastSubject: null, importsChangedBy: [], since: "before", load: [null, null] },
     ] };
   assert.deepEqual(redsLines(suite, fixed), [
     `suite: 6 test file(s) ran for ${range}: 2 broken by the range, 1 red before it, 2 flaked, 1 passed alone.`,
     `2 test file(s) broken by ${range}: each fails alone, and ${before}, the release before, passes it or does not hold it:`,
-    "  app/test/added.test.mjs, red from this range: fails (box load 200)", `    not changed in ${range}, so a file it reads changed`,
-    "  app/test/broken.test.mjs, red from this range: fails (box load 280, then 250)", `    not changed in ${range}, so a file it reads changed`,
+    "  app/test/added.test.mjs, red from this range: fails (box load 200)", `    the test file did not change in ${range}`,
+    "  app/test/broken.test.mjs, red from this range: fails (box load 280, then 250)", `    the test file did not change in ${range}`,
     `Commits of ${range} under app:`, `  ${second.slice(0, 7)} a becomes a string`,
     `1 test file(s) red before this release, on ${before} too:`, "  app/test/red.test.mjs, red before this range: fails",
     "2 test file(s) flaked: failed alone once and passed alone on a second run:",
@@ -137,15 +137,15 @@ test("the reds split into files the range broke, files red on the release before
 test("a failing file names the commit of the range that last changed it, and with no release before it counts as broken by the range", async () => {
   const { repo, first, second } = repoWithTwoCommits();
   symlinkSync(join(import.meta.dirname, "../node_modules"), join(repo, "node_modules"));
-  writeFileSync(join(repo, "app/test/a.test.ts"), 'import { test } from "node:test";\ntest("a is a number", () => { throw new Error("no"); });\n');
+  writeFileSync(join(repo, "app/test/a.test.ts"), 'import { test } from "node:test";\nimport { a } from "../src/a.ts";\nimport type { B } from "../src/b.ts";\ntest("a is a number", () => { throw new Error(String(a)); });\n');
   const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" }).trim();
   git("commit", "-qam", "the a test fails");
   const third = git("rev-parse", "HEAD");
   const suite = { name: "suite", cwd: join(repo, "app"), env: process.env, tree: repo, repo, range: rangeOf(first, third), scope: ["app"], tests: ["test/a.test.ts"] };
-  assert.deepEqual(withoutLoad(await testReds(suite)).failedAlone, [{ file: "app/test/a.test.ts", test: "a is a number", commit: third.slice(0, 7), subject: "the a test fails", since: "range" }]);
+  assert.deepEqual(withoutLoad(await testReds(suite)).failedAlone, [{ file: "app/test/a.test.ts", test: "a is a number", testLastChangedBy: third.slice(0, 7), testLastSubject: "the a test fails", importsChangedBy: [second.slice(0, 7)], since: "range" }]);
   await assert.rejects(checkTests(suite), error => {
     assert.ok(error instanceof CheckFailed);
-    assert.match(error.message, new RegExp(`1 test file\\(s\\) broken by ${suite.range}:\n  app/test/a\\.test\\.ts, red from this range: a is a number \\(box load \\d+\\)\n    last changed by ${third.slice(0, 7)} the a test fails$`));
+    assert.match(error.message, new RegExp(`1 test file\\(s\\) broken by ${suite.range}:\n  app/test/a\\.test\\.ts, red from this range: a is a number \\(box load \\d+\\)\n    the test file was last changed by ${third.slice(0, 7)} the a test fails\n    files it imports changed in ${suite.range} by ${second.slice(0, 7)}$`));
     return true;
   });
   assert.notEqual(second, third);
@@ -171,7 +171,7 @@ test("a live release's reds go to test-reds.json, not done while the tests run, 
   const written = JSON.parse(readFileSync(file, "utf8"));
   assert.deepEqual(Object.keys(written), ["sha", "base", "range", "at", "ran", "files", "failedAlone", "passedAlone", "passedAloneRuns", "flaked", "done"]);
   assert.deepEqual({ ...written, at: "", failedAlone: withoutLoad(written).failedAlone }, { sha: second, base: first, range, at: "", ran: 3, files: ["app/test/red.test.mjs", "app/test/ok.test.mjs", "app/test/reads.test.mjs"], passedAlone: [], passedAloneRuns: {}, flaked: [], done: true,
-    failedAlone: [{ file: "app/test/red.test.mjs", test: "fails", commit: null, subject: null, since: "before" }] });
+    failedAlone: [{ file: "app/test/red.test.mjs", test: "fails", testLastChangedBy: null, testLastSubject: null, importsChangedBy: [], since: "before" }] });
   assert.equal(written.failedAlone[0].load.length, 2);
   assert.deepEqual(reds.failedAlone, written.failedAlone);
   const lines = readFileSync(journal, "utf8").trim().split("\n").map(line => JSON.parse(line));

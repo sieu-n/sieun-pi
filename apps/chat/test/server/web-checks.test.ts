@@ -154,7 +154,7 @@ const PI_HOST_LABEL = "test files red on the live pi-host release";
 
 test("two test files this release broke and one red before it read red as 3, and each item names the file, its failing test and the commit", () => {
   const review = testRedsReview("ag_agent-factory", CHAT_APP, parseTestReds(reds([
-    { file: "apps/chat/test/server/x.test.ts", test: "a send lands once", commit: "1a2b3c4", subject: "feat(apps/chat): sends", since: "range" },
+    { file: "apps/chat/test/server/x.test.ts", test: "a send lands once", testLastChangedBy: "1a2b3c4", testLastSubject: "feat(apps/chat): sends", importsChangedBy: ["5d6e7f8", "1a2b3c4"], since: "range" },
     { file: "apps/chat/test/server/y.test.ts", test: "a room opens", commit: null, subject: null },
     { file: "apps/chat/test/server/x.test.ts", test: "a retry lands once", commit: "1a2b3c4", subject: "feat(apps/chat): sends", since: "before" },
     { file: "apps/chat/test/server/old.test.ts", test: "an old case", commit: null, subject: null, since: "before" },
@@ -167,8 +167,9 @@ test("two test files this release broke and one red before it read red as 3, and
     ["test_file_red_before", "ag_agent-factory:test_file_red:abc1234:apps/chat/test/server/old.test.ts"],
   ]);
   assert.equal(review.flagged[0]!.excerpt, 'apps/chat/test/server/x.test.ts fails when it runs alone on the live chat app release abc1234, and it passes on edb042f, the release before. ' +
-    'Its failing tests: "a send lands once", "a retry lands once". The last commit of edb042f..abc1234 that changed the file is 1a2b3c4 "feat(apps/chat): sends".');
-  assert.equal(review.flagged[1]!.excerpt, 'apps/chat/test/server/y.test.ts fails when it runs alone on the live chat app release abc1234. Its failing test: "a room opens". No commit of edb042f..abc1234 changed the file itself.');
+    'Its failing tests: "a send lands once", "a retry lands once". The last commit of edb042f..abc1234 that changed the test file is 1a2b3c4 "feat(apps/chat): sends". ' +
+    'Commits of edb042f..abc1234 that changed a file it imports: 5d6e7f8, 1a2b3c4.');
+  assert.equal(review.flagged[1]!.excerpt, 'apps/chat/test/server/y.test.ts fails when it runs alone on the live chat app release abc1234. Its failing test: "a room opens". No commit of edb042f..abc1234 changed the test file itself.');
   assert.match(review.flagged[2]!.excerpt, /^apps\/chat\/test\/server\/old\.test\.ts fails when it runs alone on the live chat app release abc1234, and it was red before this release, on edb042f\. /);
 });
 
@@ -276,7 +277,7 @@ test("pi-host's test-reds.json reads through the same reader into its own light 
   assert.deepEqual(live.flagged, [{
     kind: "test_file_red_before", sig: `ag_agent-factory:pi_host_test_file_red:e6e30a5:${CONTEXT_READS}`,
     excerpt: `${CONTEXT_READS} fails when it runs alone on the live pi-host release e6e30a5, and it was red before this release, on 41ce503. ` +
-      'Its failing test: "a context read of 72 MB gives the loop a turn between small reads, and every page is the page one read gives". No commit of 41ce503..e6e30a5 changed the file itself.',
+      'Its failing test: "a context read of 72 MB gives the loop a turn between small reads, and every page is the page one read gives". No commit of 41ce503..e6e30a5 changed the test file itself.',
   }]);
 
   const text = piHostReds([broken, JSON.parse(PI_HOST_E6E30A5).failedAlone[0]], { flaked: [{ file: "packages/pi-host/test/durable/wake.test.ts", test: "a wake fires once", load: [240, 150], before: "failed" }] });
@@ -294,7 +295,7 @@ test("pi-host's test-reds.json reads through the same reader into its own light 
     ["test_file_flaky", `ag_agent-factory:pi_host_test_file_flaky:${DIGEST}`],
   ]);
   assert.equal(review.flagged[0]!.excerpt, `${DIGEST} fails when it runs alone on the live pi-host release e6e30a5, and it passes on 41ce503, the release before. ` +
-    'Its failing test: "a digest of 400 entries leaves the loop free". The last commit of 41ce503..e6e30a5 that changed the file is 9f8e7d6 "perf(pi-host): digest".');
+    'Its failing test: "a digest of 400 entries leaves the loop free". The last commit of 41ce503..e6e30a5 that changed the test file is 9f8e7d6 "perf(pi-host): digest".');
   assert.equal(review.flagged[2]!.excerpt, 'packages/pi-host/test/durable/wake.test.ts flaked on the live pi-host release e6e30a5: "a wake fires once" failed when the file ran alone at box load 240, and the file passed its second alone run at box load 150.');
   assert.equal(review.flagged[3]!.excerpt, `${DIGEST} flaked in 1 of the last 2 pi-host releases: it failed alone once and passed its second alone run.`);
 });
@@ -386,7 +387,7 @@ test("a file red on release A that release B did not run reads red until release
   assert.deepEqual(onB.metrics, { test_files_red: 1, test_files_red_before: 1, test_files_flaked: 0, test_files_run: 1, test_files_flaked_recent: 0, test_releases_read: 2, test_release_lines_unread: 0 });
   assert.deepEqual(onB.flagged.map(flag => [flag.kind, flag.sig]), [["test_file_red_before", `ag_agent-factory:test_file_red:aaaaaaa:${OLD}`]]);
   assert.equal(onB.flagged[0]!.excerpt, `${OLD} failed alone on the chat app release aaaaaaa, and no release since ran it, and it was red before that release, on 0000000. ` +
-    'Its failing test: "API.md lists every live event". No commit of 0000000..aaaaaaa changed the file itself.');
+    'Its failing test: "API.md lists every live event". No commit of 0000000..aaaaaaa changed the test file itself.');
   const onBWithoutJournal = testRedsReview("ag_agent-factory", CHAT_APP, parseTestReds(b, "/r/test-reds.json"));
   assert.equal(onBWithoutJournal.lights[0]!.color, "green");
   const onC = testRedsReview("ag_agent-factory", CHAT_APP, parseTestReds(c, "/r/test-reds.json"), parseFlakeHistory([a, b, c].join("\n"), "/w/last.jsonl"));
