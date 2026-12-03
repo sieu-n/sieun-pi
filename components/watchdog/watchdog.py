@@ -139,8 +139,8 @@ def snapshot():
     """-> (now, one record per live session with its process evidence, session uuid -> lifecycle of every listed session).
 
     Only a live session gets a record, so only a live session's file is read: classify() reads any other one OK, and no recovery, notice or
-    re-arm touches it. On us-metal02 on 12-03 the list held 13,060 sessions and 229 were live, and tailing all of them cost 188.6 CPU-s
-    against 3.7 for the live ones (~/work/fable-waste-look-261203). The reader cuts each other row to its id and lifecycle, which took its print
+    re-arm touches it. On us-metal02 on 12-03 the list held 13,060 sessions and 229 were live, and a cycle that tailed all of them used 66 to
+    70 CPU-s against 20.4 for the first cycle that tailed only the live ones (journal Consumed lines, ~/work/fable-waste-look-261203). The reader cuts each other row to its id and lifecycle, which took its print
     from 116 MB to 2 MB and its peak from 1.4 GB to 0.84 GB, and gone_reason reads a tree root's lifecycle from those cut rows."""
     rows = json.loads(pa('list', '--all', '--json', '--live').stdout)['sessions']
     life = {s.get('sessionId'): s.get('lifecycle') for s in rows}

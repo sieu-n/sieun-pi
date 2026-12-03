@@ -1,5 +1,5 @@
 """On us-metal02 on 12-03 a cycle listed 13,060 sessions and tailed every session file, though 12,831 were archived or drafts and classify()
-reads each of those OK. Tailing all of them cost 188.6 CPU-s against 3.7 for the 229 live ones, and each run used 47 to 70 CPU-s
+reads each of those OK. Each such run used 47 to 70 CPU-s, and the first run that tailed only the 229 live ones used 20.4
 (~/work/fable-waste-look-261203). A cycle now opens only live session files, and a job whose tree root is archived still reads ARCHIVED
 from the reader's cut row, which holds only the root's sessionId and lifecycle.
 
