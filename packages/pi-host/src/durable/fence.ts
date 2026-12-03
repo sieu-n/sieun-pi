@@ -1012,7 +1012,9 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
     : [home, `/tmp/pi-rlm-${uid}`, join(tmpdir(), `prime-agent-${uid}`)].filter(existsSync).map(real);
   const binds = [...scope.binds ?? []];
   for (const dir of binds) mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const unset = [...new Set([...ALWAYS_UNSET, ...Object.keys(process.env).filter(name => SECRET_ENV.test(name))])];
+  // On Linux no TMPDIR, as pi-host.service has none: the caller's folder under /tmp shows read-only or not at all in the fence's own /tmp,
+  // where every mkdtemp then failed with EROFS (release-0e9a6c3's test stage, p551). The macOS sandbox sets its own (`fenceVars`).
+  const unset = [...new Set([...ALWAYS_UNSET, ...platform === "linux" ? ["TMPDIR"] : [], ...Object.keys(process.env).filter(name => SECRET_ENV.test(name))])];
   // The data roots, and away from sieun-pi the trees that hold pi-host's source, read as absent, and nothing is hidden in them again.
   const away = platform === "linux" || platform === "darwin"
     ? absentOf(home, scope.home ?? cwd, overlays, writable, named?.ledger, platform === "linux" ? [...new Set(data.filter(existsSync).map(real).map(diskOf))] : [], platform, agent.agent,
