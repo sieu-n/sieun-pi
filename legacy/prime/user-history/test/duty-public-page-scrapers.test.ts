@@ -72,6 +72,22 @@ test("KakaoBot counts as Daum from an IP on Kakao's list and as automated from a
   assert.deepEqual(classify(rows[1]!, 149, verify), { kind: "automated", why: "UA claims Daum from an IP outside its ranges" });
 });
 
+test("a reverse DNS query that fails leaves the IP unchecked, and only a missing name reads as outside the engine's ranges", async () => {
+  // 12-03 15:57Z: 15 real baiduspider-113-24-225-*.crawl.baidu.com IPs read as fake Baidu in the weekly run and verified on every rerun.
+  const baidu = "Mozilla/5.0 (compatible; Baiduspider/2.0; +http://www.baidu.com/search/spider.html)";
+  const fail = (code: string) => Promise.reject(Object.assign(new Error(code), { code }));
+  const resolver = {
+    reverse: (ip: string) => ip === "113.24.225.94" ? Promise.resolve(["baiduspider-113-24-225-94.crawl.baidu.com"]) : fail(ip === "113.24.225.95" ? "ETIMEOUT" : "ENOTFOUND"),
+    lookup: (name: string) => Promise.resolve([{ address: name === "baiduspider-113-24-225-94.crawl.baidu.com" ? "113.24.225.94" : "0.0.0.0" }]),
+  };
+  const rows = ["113.24.225.94", "113.24.225.95", "203.0.113.5"].map(ip => row({ route: "profile", ua: baidu, ip }));
+  const errors: string[] = [];
+  const verify = await verifier(rows, errors, AbortSignal.timeout(5000), resolver);
+  const engine = ENGINES.find(candidate => candidate.name === "Baidu")!;
+  assert.deepEqual(rows.map(one => verify.engine(engine, one.ip)), [true, null, false]);
+  assert.deepEqual(errors, ["Baidu reverse DNS: 1 of 3 IPs got no DNS answer, so they count as wanted unchecked"]);
+});
+
 test("published ranges match IPv4 and IPv6 addresses", () => {
   const list = rangeList([{ prefixes: [{ ipv4Prefix: "66.249.64.0/27" }, { ipv6Prefix: "2001:4860:4801:10::/64" }] }]);
   assert.equal(inRanges(list, "66.249.64.5"), true);

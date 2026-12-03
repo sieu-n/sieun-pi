@@ -379,8 +379,21 @@ export function rangeList(bodies: readonly unknown[]): BlockList {
 
 export const inRanges = (list: BlockList, ip: string): boolean => isIPv4(ip) ? list.check(ip, "ipv4") : isIPv6(ip) ? list.check(ip, "ipv6") : false;
 
-/** Checks each IP that claims a wanted engine: published ranges, or a reverse DNS name the engine owns that resolves back to the IP. */
-export async function verifier(rows: readonly Row[], errors: string[], signal: AbortSignal): Promise<Verify> {
+/** The DNS calls verifier() makes, so a test can answer them. */
+export interface Resolver { reverse(ip: string): Promise<string[]>; lookup(name: string): Promise<readonly { address: string }[]> }
+const SYSTEM_DNS: Resolver = { reverse: ip => dns.reverse(ip), lookup: name => dns.lookup(name, { all: true }) };
+/** The DNS answers that say a name does not exist. Any other failure, such as a timeout or SERVFAIL, says nothing about the IP. */
+const NO_SUCH_NAME = new Set(["ENOTFOUND", "ENODATA"]);
+/** A DNS answer as a verdict: the value for an answer, false for no such name, null (unchecked) for a failed query. */
+const answered = <T>(query: Promise<T>, verdict: (found: T) => boolean): Promise<boolean | null> =>
+  query.then(verdict, (error: NodeJS.ErrnoException) => NO_SUCH_NAME.has(error.code ?? "") ? false : null);
+
+/**
+ * Checks each IP that claims a wanted engine: published ranges, or a reverse DNS name the engine owns that resolves back to the IP. A reverse or
+ * forward query that fails leaves its IP unchecked (null) and adds an error, because on 12-03 15:57Z 15 real Baiduspider IPs
+ * (baiduspider-113-24-225-*.crawl.baidu.com) read as outside Baidu's ranges in the weekly run and verified on every rerun.
+ */
+export async function verifier(rows: readonly Row[], errors: string[], signal: AbortSignal, resolver: Resolver = SYSTEM_DNS): Promise<Verify> {
   const claims = new Map<Engine, Set<string>>();
   for (const row of rows) {
     const engine = ENGINES.find(candidate => candidate.ua.test(row.ua));
@@ -408,12 +421,17 @@ export async function verifier(rows: readonly Row[], errors: string[], signal: A
       }
       return;
     }
+    let failed = 0;
     await Promise.all([...ips].map(async ip => {
-      const names = await dns.reverse(ip).catch(() => [] as string[]);
+      let names: string[] = [];
+      const reverse = await answered(resolver.reverse(ip), found => { names = found; return true; });
       const owned = names.filter(name => engine.rdns!.test(name));
-      const back = await Promise.all(owned.map(name => dns.lookup(name, { all: true }).then(found => found.some(entry => entry.address === ip), () => false)));
-      answers.set(`${engine.name} ${ip}`, back.includes(true));
+      const back = await Promise.all(owned.map(name => answered(resolver.lookup(name), found => found.some(entry => entry.address === ip))));
+      const verdict = back.includes(true) ? true : reverse === null || back.includes(null) ? null : false;
+      if (verdict === null) failed += 1;
+      answers.set(`${engine.name} ${ip}`, verdict);
     }));
+    if (failed) errors.push(`${engine.name} reverse DNS: ${failed} of ${ips.size} IPs got no DNS answer, so they count as wanted unchecked`);
   }));
   return { engine: (engine, ip) => answers.get(`${engine.name} ${ip}`) ?? null };
 }
