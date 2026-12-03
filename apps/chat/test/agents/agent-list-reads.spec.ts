@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Response } from "@playwright/test";
 import { timingLines } from "../channel/helpers";
 import { agentPage, uniqueName } from "./helpers.ts";
 
@@ -24,24 +24,31 @@ function timingSamples(page: Page): Sample[] {
 
 test("a rename on an agent's page reads the agent list once", async ({ page, request }) => {
   const agent = (await (await request.post("/api/agents", { data: { name: uniqueName("spec list reads") } })).json()) as { id: string; name: string };
-  await page.goto(`/#/agents/${agent.id}`);
-  const header = agentPage(page).getByRole("heading", { level: 1 });
-  await expect(header).toHaveText(agent.name, { timeout: 20_000 });
-  await page.waitForLoadState("networkidle");
   const lists: string[] = [];
   page.on("request", (r) => {
     const url = new URL(r.url());
     if (r.method() === "GET" && url.pathname === "/api/agents") lists.push(url.search);
   });
+  // No wait for networkidle: the page posts its timings as keepalive fetches, whose end Playwright does not see. On 12-03 at box load
+  // 330 three such posts stayed open for 100 s after the header showed, so the wait never ended while the prompt outline took 13 s.
+  const listRead = (r: Response) => r.request().method() === "GET" && new URL(r.url()).pathname === "/api/agents";
+  const opened = page.waitForResponse(listRead);
+  await page.goto(`/#/agents/${agent.id}`);
+  const header = agentPage(page).getByRole("heading", { level: 1 });
+  await expect(header).toHaveText(agent.name, { timeout: 20_000 });
+  await opened;
+  expect(lists).toEqual(["?archived=1"]);
   await header.dblclick();
   const dialog = page.getByRole("dialog", { name: "Rename agent" });
   const renamed = uniqueName("Spec List Renamed");
   await dialog.getByRole("textbox").fill(renamed);
+  // The rename reads the list and the agent's config in one task, so once both answered, a second list read of that rename has started.
+  const reread = page.waitForResponse(listRead);
+  const config = page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).pathname === `/api/agents/${agent.id}/config`);
   await dialog.getByRole("button", { name: "Rename" }).click();
   await expect(header).toHaveText(renamed);
-  await expect.poll(() => lists.length).toBeGreaterThan(0);
-  await page.waitForLoadState("networkidle");
-  expect(lists).toEqual(["?archived=1"]);
+  await Promise.all([reread, config]);
+  expect(lists).toEqual(["?archived=1", "?archived=1"]);
   await request.patch(`/api/c/dm_${agent.id.slice(3)}`, { data: { archived: true } });
 });
 
