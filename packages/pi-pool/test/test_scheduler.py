@@ -1645,3 +1645,19 @@ class DisplacedWaiter(unittest.TestCase):
         self.assertIsInstance(d, sched.Admit)
         d = request(state, second, accounts, cell + 0.2)
         self.assertIsInstance(d, sched.Admit, "the displaced tree enters at its cell")
+
+    def test_a_rebooked_line_names_the_tree_whose_request_started_the_chain(self):
+        """12-02 (p545): 81 of e39b76ee's 86 rebooked lines named 01a23751, a low tree one place ahead, as taker. 79 of the
+        86 chains began at a high or normal tree that joined the line after a 429 or a full window."""
+        state = empty_state()
+        x = acct("x", five=100, five_reset_in=1640, tier="max 5x")
+        own = acct("own", five=40, tier="max 5x")
+        early, late = (put(state, tree_key(n), priority="low") for n in ("early", "late"))
+        lines = []
+        with unittest.mock.patch.object(base, "log", lambda event, **f: lines.append(dict(f, event=event))):
+            request(state, early, [x], NOW - 525)
+            request(state, late, [x], NOW)
+            high = put(state, tree_key("high"), on="own", at=NOW, priority="high")
+            limited(state, high, [x, own], NOW + 1, until=NOW + 5 * 3600)
+        moved = {l["session"]: (l["taker"], l["root"]) for l in lines if l["event"] == "rebooked"}
+        self.assertEqual(moved, {"early": ("high", "high"), "late": ("early", "high")})

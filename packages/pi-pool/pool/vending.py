@@ -845,8 +845,11 @@ def rebook_displaced(state, key, provider, account_id, at, accounts, cfg, now):
                 continue
             HookWriter(state).set_wait(other, provider, new_account, new_at, now)
             moved.append(k)
-            base.log("rebooked", provider=provider, session=k, taker=taker, account=by_id[new_account].label,
-                     slot_at=round(new_at, 1), was=round(old, 1))
+            # `taker` is the tree just ahead in this chain; `root` is the tree whose request started it. On 12-02 81 of
+            # e39b76ee's 86 rebooked lines named 01a23751, another low tree, while 79 of the 86 chains began at a high or
+            # normal tree that joined the line (p545).
+            base.log("rebooked", provider=provider, session=k, taker=taker, root=key.key if key else None,
+                     account=by_id[new_account].label, slot_at=round(new_at, 1), was=round(old, 1))
             if new_at < old:
                 _wakes.append(["--each", k])
             todo.append((new_account, new_at, k))
