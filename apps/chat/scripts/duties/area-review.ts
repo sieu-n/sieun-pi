@@ -40,6 +40,9 @@
  *   public_files_with_private_emails, for agent factory only, with a light of its own: the files at sieun-pi's origin/main, a public GitHub
  *     repo, that hold a Claude pool login or one of the owner's addresses (public-emails.ts). Job p526 found 60 on 12-02, and the cleanup of
  *     12-03 took it to 0. A count above 0 is one flagged item that names the files.
+ *   prime_429s_on_held_24h, for agent factory only, a light of its own: the Prime 429s of the last 24 h on accounts pi-pool already held as
+ *     limited more than 60 s earlier, from pi-pool's log on this box (pool-429s.ts). The target is 0; before p545 (12-03) such 429s were
+ *     2,268 of 2,751 Prime 429s in 7 days.
  *
  * Usage: OUTPUT_FILE=<file> node <apps/chat>/scripts/duties/area-review.ts --agent <agent id> [--db <chat.sqlite>] [--agents-dir <dir>]
  *   [--ledger <corrections.json>] [--ideal <ideal.json>] [--server http://127.0.0.1:5184] [--box <this box>]
@@ -61,6 +64,7 @@ import type { AgentRole } from "../../web/src/lib/api/types.ts";
 import { agentThreadModel, fableJobsReview, jobDefaultModel, readJobStarts, type JobStarts } from "./job-models.ts";
 import { kernelStartReview, readKernelStarts } from "./kernel-starts.ts";
 import { publicEmailReview, readPublicEmails } from "./public-emails.ts";
+import { pool429Review, readPool429s } from "./pool-429s.ts";
 import { light } from "./light.ts";
 import { DEFAULT_IDEAL, publicValuesOf, selfCheck, type SelfCheck } from "./memory-ideal.ts";
 import { holders, type RoleAgent } from "./role-holder.ts";
@@ -279,7 +283,13 @@ export const OWN_CHECKS: OwnChecks = {
     const kernels = kernelStartReview(agentId, readKernelStarts());
     const tests = liveTestsReview(agentId);
     const emails = publicEmailReview(agentId, readPublicEmails());
-    return { metrics: { ...web.metrics, ...specs.metrics, ...kernels.metrics, ...tests.metrics, ...emails.metrics }, flagged: [...web.flagged, ...specs.flagged, ...kernels.flagged, ...tests.flagged, ...emails.flagged], lights: [...specs.lights, ...tests.lights, ...emails.lights] };
+    // Prime 429s on accounts the pool held as limited (p545): pi-pool's log is on this box, where the platform agent's review runs.
+    const pool429s = pool429Review(agentId, await readPool429s());
+    return {
+      metrics: { ...web.metrics, ...specs.metrics, ...kernels.metrics, ...tests.metrics, ...emails.metrics, ...pool429s.metrics },
+      flagged: [...web.flagged, ...specs.flagged, ...kernels.flagged, ...tests.flagged, ...emails.flagged, ...pool429s.flagged],
+      lights: [...specs.lights, ...tests.lights, ...emails.lights, ...pool429s.lights],
+    };
   },
 };
 
