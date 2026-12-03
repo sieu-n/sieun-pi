@@ -14,9 +14,12 @@ test("outermost keeps the folders inside no other one, and a sibling that only s
 test("outermost on 6,000 deleted job folders ends well under the watch's 1 s stall line", () => {
   const base = "/home/u/.prime/agent/session-artifacts/01a1164b-4a2d-742d-b27a-82f086ed0200";
   const dirs = Array.from({ length: 6000 }, (_, i) => `${base}/sub-${(i * 2654435761 >>> 0).toString(16).padStart(8, "0")}${i % 3 ? `/sub-${i.toString(16).padStart(8, "0")}` : ""}`);
-  const started = performance.now();
+  // It times this thread's CPU, not the wall clock: at a box load near 210 on 12-03 one run took 146 ms of wall time and 32 ms of CPU, and
+  // the wall time failed the line with no change to outermost. The loop stays held for as long as the thread runs, so CPU is the hold.
+  const cpuMs = (): number => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1000; };
+  const started = cpuMs();
   const kept = outermost(dirs);
-  const ms = performance.now() - started;
+  const ms = cpuMs() - started;
   assert.equal(kept.length, 6000);
-  assert.ok(ms < SLOW_READ_MS / 10, `outermost took ${ms.toFixed(0)} ms; the pairwise check took 9.1 s on this input on us-metal02 on 10-24`);
+  assert.ok(ms < SLOW_READ_MS / 10, `outermost ran ${ms.toFixed(0)} ms on CPU; the pairwise check took 9.1 s on this input on us-metal02 on 10-24`);
 });

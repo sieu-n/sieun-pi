@@ -27,9 +27,12 @@ test("a job end reads 10,000 other ownership records without holding the loop 15
   writeFileSync(join(job, "owned.json"), JSON.stringify({ paths: [shared], units: [] }));
   const { endLeftovers, leftoverSource } = await import("../src/job-leftovers.ts");
   const source = { ...leftoverSource, strays: async () => [], stopServices: async () => [], inside: async () => [], stopContainers: async () => [], stopUnits: async () => [] };
+  // The longest loop turn is read in this thread's CPU time between two ticks, not in wall time: at a box load near 200 on 12-03, 6 of 24
+  // copies run at once failed this case with wall gaps of 154 to 855 ms while the kernel had the process off the CPU, with no change to the code.
+  const cpuMs = (): number => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1000; };
   let longest = 0;
-  let last = performance.now();
-  const timer = setInterval(() => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; }, 5);
+  let last = cpuMs();
+  const timer = setInterval(() => { const now = cpuMs(); longest = Math.max(longest, now - last); last = now; }, 5);
   try {
     const left = await endLeftovers(source, [job]);
     assert.deepEqual(left.owned, []);
@@ -38,5 +41,5 @@ test("a job end reads 10,000 other ownership records without holding the loop 15
   } finally {
     clearInterval(timer);
   }
-  assert.ok(longest < 150, `the longest loop turn took ${Math.round(longest)} ms`);
+  assert.ok(longest < 150, `the longest loop turn took ${Math.round(longest)} ms of CPU`);
 });
