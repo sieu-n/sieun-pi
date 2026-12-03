@@ -26,7 +26,6 @@ import { after, before, test } from "node:test";
 import { fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
 import { getCurrentTools, toToolDeclaration } from "@earendil-works/pi-ai/utils/transcript";
 import { LiveDoc, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
-import { testPython } from "@sieun-pi/pi-rlm/test-helpers";
 import { KERNEL_RESET } from "../../../pi-rlm/src/pi/index.ts";
 import { ChatDoc } from "../../src/durable/chat-doc.ts";
 import { artifactDirOf } from "../../src/durable/children.ts";
@@ -49,7 +48,9 @@ process.env.PI_TELEMETRY = "0";
 
 let rlm: DurableRlm;
 before(async () => {
-  await testPython();
+  // The kernel's Python in this file's own temp folder (rlmOptions' venvRoot), never pi-rlm's shared /tmp/pi-rlm-test venv: a test agent's
+  // fence shows only its home's /tmp folder of the real /tmp, so its kernel found no Python there after 48b76793e.
+  delete process.env.PI_RLM_PYTHON;
   rlm = await DurableRlm.load(rlmOptions(dir));
 });
 after(async () => {
