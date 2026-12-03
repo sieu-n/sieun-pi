@@ -122,7 +122,8 @@ function packageScript(name: string, args: string[], cwd: string): string | null
 	if (!script) return null;
 	try {
 		const scripts = (JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { scripts?: Record<string, unknown> }).scripts ?? {};
-		return typeof scripts[script] === "string" ? scripts[script] : null;
+		const body = scripts[script];
+		return typeof body === "string" ? body : null;
 	} catch {
 		return null;
 	}
