@@ -1,5 +1,5 @@
 {
-  "copied_from": "auto-sns-agent packages/sirocco/src/sirocco/hosts.json at 7fa0ab6d6 7fa0ab6d6f",
+  "copied_from": "auto-sns-agent packages/sirocco/src/sirocco/hosts.json at origin/staging 4c976b9ef1",
   "about": [
     "The one list of platform read hosts and media hosts (AGENTS rule 9, c229, c230; owner p63 mwto3ob0, p65 mwto4rot).",
     "Classify a lowercased host with no trailing dot in this order, as sirocco.egress.host_kind does.",
@@ -9,7 +9,7 @@
     "4. Else it is no platform read.",
     "A suffix entry covers the host itself and every name ending in '.' plus it; an exact entry covers only itself.",
     "A pattern entry has no host: it covers each host its 'pattern', a regular expression, fully matches.",
-    "Every media entry is suffix, because renders refuse media hosts by CDP URL pattern (sirocco wire/http/render.py).",
+    "Every media entry is suffix. A render reads no media entry: it refuses pictures and video by request kind and content type (sirocco wire/http/render.py).",
     "apps/crawler-v3/tests/unit/test_platform_hosts.py fails when a crawler surface names a host this file lacks."
   ],
   "code_label": "static|abs|fe-static|fe-(?:[a-z]+-)?s\\d+",
