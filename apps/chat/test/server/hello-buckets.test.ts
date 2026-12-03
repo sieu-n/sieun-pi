@@ -87,10 +87,14 @@ test("a hello reuses the last hello's timed lists and digests while the lists ho
   const first = await open(chat.base);
   const held = `?jobs=${digests(first.hello.jobs)}&conversations=${digests(first.hello.conversations)}`;
   first.close();
+  // Only a hello's list build stringifies a row in its timed form ("@t"); the other rows are the JSON the list read wrote (threads.ts
+  // `jsonOf`). Until 12-03 the case counted every stringify in the process, and on a loaded box a list read, a sidebar build or an event
+  // landed in either hello: release-c268f21's test stage read 54 calls against 56, then 168 against 56.
   const stringify = JSON.stringify;
   let calls = 0;
   t.mock.method(JSON, "stringify", function (this: unknown, ...args: Parameters<typeof JSON.stringify>) {
-    calls += 1;
+    const value = args[0] as Record<string, unknown> | null;
+    if (value && typeof value === "object" && "@t" in value) calls += 1;
     return stringify.apply(this, args);
   });
   const counted = async (): Promise<{ calls: number; hello: Hello }> => {
@@ -99,15 +103,22 @@ test("a hello reuses the last hello's timed lists and digests while the lists ho
     page.close();
     return { calls, hello: page.hello };
   };
-  // A new agent saves the records, which builds every thread's summaries again; a new room no longer does (summaries-kept.test.ts).
+  // A new agent saves the records, which builds every thread's summaries again as new objects with the same JSON; a new room no longer
+  // does (summaries-kept.test.ts). The list read that takes it ends before the counts: the first poll call waits out one begun before the
+  // post. The hello it compares with builds its lists with none kept from the hello before.
   assert.equal((await chat.send("POST", "/api/agents", { name: "hello reuse probe", test: true })).status, 200);
-  const built = await counted();
+  await chat.app.threads.poll();
+  await chat.app.threads.poll();
   const reused = await counted();
+  (chat.app as unknown as { hello: { base?: unknown } }).hello.base = undefined;
+  const built = await counted();
   t.mock.restoreAll();
-  const items = first.hello.jobs.length + first.hello.conversations.length;
   assert.deepEqual(reused.hello.partial, built.hello.partial);
   assert.deepEqual([reused.hello.jobs, reused.hello.conversations, reused.hello.times], [built.hello.jobs, built.hello.conversations, built.hello.times]);
-  assert.ok(built.calls - reused.calls >= items / 2, `the second hello stringified ${reused.calls} values and the first ${built.calls}, for ${items} items`);
+  const timedRows = [...first.hello.jobs, ...first.hello.conversations].filter(row => "@t" in row).length;
+  assert.ok(timedRows > 0, "the fixture has rows at their thread's time");
+  assert.equal(built.calls, timedRows, "the hello that kept nothing stringifies each timed row");
+  assert.equal(reused.calls, 0, "the hello that kept the lists stringifies no row");
 });
 
 test("a held list redigests only the buckets a partial hello changed, and its digests equal the whole hello's", async () => {
