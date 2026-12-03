@@ -5,13 +5,13 @@ import { test } from "node:test";
 import { connectCohort, funnelMetrics, readConnects, type ConnectRead, type FunnelReport, type WindowReport } from "../scripts/duties/slack-green-funnel.ts";
 
 const NOW = Date.parse("2026-12-02T03:00:00Z"); // 12:00 KST
-const account = (id: string, email: string, createdAt: string) => ({ id, email, created_at: createdAt });
+const account = (id: string, createdAt: string, isTest = false) => ({ id, created_at: createdAt, isTest });
 const accounts = [
-  account("a", "a@x.com", "2026-11-04T00:00:00+09:00"), // first KST day of the window, connects on day 3
-  account("b", "b@x.com", "2026-11-20T10:00:00Z"), // no PostHog entry pageview at all; the old reading left it out
-  account("c", "c@x.com", "2026-11-25T10:00:00Z"), // never connects
-  account("q", "sg-qa-connect-1@slack.green", "2026-11-26T10:00:00Z"), // QA, connects
-  account("old", "o@x.com", "2026-11-03T23:59:00+09:00"), // the KST day before the window
+  account("a", "2026-11-04T00:00:00+09:00"), // first KST day of the window, connects on day 3
+  account("b", "2026-11-20T10:00:00Z"), // no PostHog entry pageview at all; the old reading left it out
+  account("c", "2026-11-25T10:00:00Z"), // never connects
+  account("q", "2026-11-26T10:00:00Z", true), // QA (profiles.is_test), connects
+  account("old", "2026-11-03T23:59:00+09:00"), // the KST day before the window
 ];
 const workspaces = [
   { user_id: "a", created_at: "2026-11-07T00:00:00Z" }, { user_id: "a", created_at: "2026-11-30T00:00:00Z" },
@@ -39,7 +39,7 @@ test("a failed Supabase read is a source error and leaves p151 out instead of fa
 test("the connect cohort keeps the KST window, leaves QA out and counts a first Slack row within 28 days", () => {
   assert.deepEqual(connectCohort({ accounts, workspaces, start: "2026-11-04", end: "2026-12-02" }),
     { start: "2026-11-04", end: "2026-12-02", follow_days: 28, signed_up: 3, connected: 2 });
-  const late = [account("d", "d@x.com", "2026-10-01T00:00:00Z")];
+  const late = [account("d", "2026-10-01T00:00:00Z")];
   assert.equal(connectCohort({ accounts: late, workspaces: [{ user_id: "d", created_at: "2026-10-29T00:00:01Z" }], start: "2026-09-30", end: "2026-10-28" }).connected, 0);
 });
 
@@ -48,7 +48,8 @@ test("readConnects reads every account and the Slack rows since the window's sta
   const fetch = (async (input: string | URL | Request) => {
     const url = String(input);
     urls.push(url);
-    const body = url.includes("/auth/v1/admin/users") ? { users: accounts } : workspaces;
+    const body = url.includes("/auth/v1/admin/users") ? { users: accounts.map(({ id, created_at }) => ({ id, created_at })) }
+      : url.includes("/rest/v1/profiles?select=id&is_test=is.true") ? accounts.filter(row => row.isTest).map(({ id }) => ({ id })) : workspaces;
     return new Response(JSON.stringify(body), { status: 200 });
   }) as typeof globalThis.fetch;
   const read = await readConnects({ fetch, env: { SUPABASE_SERVICE_KEY: "s" } }, NOW);

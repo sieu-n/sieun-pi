@@ -34,7 +34,7 @@ import { CONNECTION_FAILURE, RETRY_PAUSE_MS, retryUnreached, retryingFetch } fro
 
 /** SLACK_GREEN_BASE points the walk at one deployment's URL, such as a candidate before a promote (c205). */
 export const BASE = (process.env.SLACK_GREEN_BASE || "https://slack.green").replace(/\/+$/, "");
-export const QA_EMAIL = "sg-qa-services-duty@slack.green";
+export const LOGIN_EMAIL = "sg-qa-services-duty@slack.green";
 export interface PageSpec { key: string; path: string; signedIn?: true }
 export const PAGES: readonly PageSpec[] = [
   { key: "home", path: "/en" },
@@ -193,19 +193,23 @@ async function supabaseCall<T>(fetcher: typeof fetch, sb: Supabase, path: string
 }
 
 /**
- * The QA login for /dashboard: the user exists (created once, confirmed), and its password is a new random one each run, so none is stored.
+ * The QA login for /dashboard: the user exists (created once, confirmed, and marked a test account by `markTest`, slack-green's
+ * scripts/qa/test-account.mjs, so no count or email treats it as a customer), and its password is a new random one each run, so none is stored.
  * It holds one Teams row, so /dashboard shows the dashboard instead of sending a user with no workspace to /onboarding
  * (lib/routing/destination.ts). A Teams row holds no token, and the worker, the token check and the email jobs read only Slack rows (migration 038).
  */
-export async function qaLogin(fetcher: typeof fetch, sb: Supabase): Promise<{ email: string; password: string }> {
+export async function qaLogin(fetcher: typeof fetch, sb: Supabase, markTest: (userId: string) => Promise<void>): Promise<{ email: string; password: string }> {
   const password = randomBytes(18).toString("base64url");
-  const rows = await supabaseCall<{ id: string }[]>(fetcher, sb, `/rest/v1/profiles?select=id&email=eq.${encodeURIComponent(QA_EMAIL)}`);
-  const id = rows[0]
-    ? (await supabaseCall<{ id: string }>(fetcher, sb, `/auth/v1/admin/users/${rows[0].id}`, { method: "PUT", body: JSON.stringify({ password }) })).id
-    : (await supabaseCall<{ id: string }>(fetcher, sb, "/auth/v1/admin/users", { method: "POST", body: JSON.stringify({ email: QA_EMAIL, password, email_confirm: true }) })).id;
+  const rows = await supabaseCall<{ id: string }[]>(fetcher, sb, `/rest/v1/profiles?select=id&email=eq.${encodeURIComponent(LOGIN_EMAIL)}`);
+  let id: string;
+  if (rows[0]) id = (await supabaseCall<{ id: string }>(fetcher, sb, `/auth/v1/admin/users/${rows[0].id}`, { method: "PUT", body: JSON.stringify({ password }) })).id;
+  else {
+    id = (await supabaseCall<{ id: string }>(fetcher, sb, "/auth/v1/admin/users", { method: "POST", body: JSON.stringify({ email: LOGIN_EMAIL, password, email_confirm: true }) })).id;
+    await markTest(id);
+  }
   await supabaseCall(fetcher, sb, "/rest/v1/slack_workspaces?on_conflict=user_id,platform,workspace_name", { method: "POST",
     headers: { Prefer: "resolution=ignore-duplicates,return=minimal" }, body: JSON.stringify({ user_id: id, platform: "teams", workspace_name: "Microsoft Teams" }) });
-  return { email: QA_EMAIL, password };
+  return { email: LOGIN_EMAIL, password };
 }
 
 /** The owner's presence through the xoxc and xoxd session tokens Slack Green keeps for his ppwc workspace. Two reads, nothing written. */
@@ -277,12 +281,22 @@ export async function readWorker(deps: KomodoDeps): Promise<WorkerRead> {
     restarts: container.RestartCount ?? 0, activeLines: active.length, ...revision ? { revision } : {}, ...active.length ? { lastActiveAt: Math.max(...active) } : {} };
 }
 
+const SLACK_GREEN_REPO = process.env.SLACK_GREEN_REPO || join(homedir(), "Documents/Github/slack-green");
+const seoEnv = () => readFile(join(SLACK_GREEN_REPO, "scripts/seo-agent/.env"), "utf8").then(parseEnv, () => ({} as Record<string, string>));
+
 async function supabaseEnv(): Promise<Supabase> {
-  const repo = process.env.SLACK_GREEN_REPO || join(homedir(), "Documents/Github/slack-green");
-  const env = await readFile(join(repo, "scripts/seo-agent/.env"), "utf8").then(parseEnv, () => ({} as Record<string, string>));
+  const env = await seoEnv();
   const key = process.env.SUPABASE_SERVICE_KEY || env.SUPABASE_SERVICE_KEY;
-  if (!key) throw new Error(`SUPABASE_SERVICE_KEY is not set in ${repo}/scripts/seo-agent/.env`);
+  if (!key) throw new Error(`SUPABASE_SERVICE_KEY is not set in ${SLACK_GREEN_REPO}/scripts/seo-agent/.env`);
   return { url: (process.env.SUPABASE_URL || env.SUPABASE_URL || DEFAULT_SUPABASE).replace(/\/+$/, ""), key };
+}
+
+type TestAccountModule = { qaEnv: (env: Record<string, string | undefined>) => unknown; markTestAccount: (qa: unknown, userId: string) => Promise<void> };
+
+/** Marks a new QA user through slack-green's scripts/qa/test-account.mjs, the one path that sets profiles.is_test and PostHog's is_test. */
+async function markTest(sb: Supabase, userId: string): Promise<void> {
+  const helper = await import(pathToFileURL(join(SLACK_GREEN_REPO, "scripts/qa/test-account.mjs")).href) as TestAccountModule;
+  await helper.markTestAccount(helper.qaEnv({ ...await seoEnv(), SUPABASE_URL: sb.url, SUPABASE_SERVICE_KEY: sb.key }), userId);
 }
 
 async function main(): Promise<void> {
@@ -296,7 +310,7 @@ async function main(): Promise<void> {
   let login: Promise<KomodoLogin> | undefined;
   const deps: DeployDeps = { exec, fetch: net, now: Date.now, vercelToken, komodo: () => (login ??= komodoLogin()) };
   const pages = (async () => {
-    const login = sb ? await qaLogin(net, sb).catch((error: unknown) => new Error(message(error))) : new Error("no Supabase key");
+    const login = sb ? await qaLogin(net, sb, userId => markTest(sb, userId)).catch((error: unknown) => new Error(message(error))) : new Error("no Supabase key");
     const browser = BoxBrowser.start();
     try { return await walkPages(browser, login); } finally { await browser.close(); }
   })().catch((error: unknown) => { fail("box browser")(error); return [] as PageRead[]; });

@@ -43,7 +43,7 @@ export const TOKEN_EMAIL_REMOVED_AT = Date.parse("2026-10-14T01:22:18Z");
 
 export type Template = "connect_reminder" | "setup_link" | "token_expired" | "trial_d7" | "trial_d2" | "trial_last_day" | "trial_d0" |
   "trial_charge" | "trial_idle" | "trial_after_d3" | "trial_day1_card" | "trial_followup" | "signup_confirm" | "password_reset" |
-  "payment_failed" | "other";
+  "payment_failed" | "support_message" | "other";
 /**
  * Subjects as sent today: the connect reminder from PR #225, the setup link from the onboarding route, the rest from the Resend log.
  * PR #285 gave the setup link a subject naming the saved workspace and hours, and added SETUP_EMAIL_PERSONAL_COPY subjects that the setup link
@@ -97,6 +97,8 @@ const SUBJECTS: [Template, RegExp][] = [
   ["payment_failed", /^Your card payment for Slack Green failed\.$/],
   ["signup_confirm", /^Confirm Your Signup$/],
   ["password_reset", /^Reset Your Password$/],
+  // PR #666: the billing page's contact form mails our own inbox, support@slack.green (packages/frontend/src/lib/support-message.ts).
+  ["support_message", /^Support message from /],
 ];
 export const NUDGES: readonly Template[] = ["connect_reminder", "setup_link"];
 /** Sends the person asked for themselves (a signup or a reset); a second one in a day is their retry, not us. */
@@ -107,20 +109,21 @@ const MARKETING: readonly Template[] = ["connect_reminder", "trial_d7", "trial_d
 const NOT_CONNECTED_SUBJECT = /Slack isn't connected yet$|^Your Slack Green trial ended before Slack was connected$|^Your 7 free days of Slack Green are still waiting$|Slackはまだ接続されていません$|^Slackに接続する前に|Slack이 아직 연결되지 않았습니다$|^Slack을 연결하기 전에/;
 const BAD_EVENTS = ["bounced", "complained"];
 /**
- * QA sign-in accounts, the same pattern as QA_EMAIL in PR #225's packages/backend/app/lib/email.py, and Resend's test inboxes (delivered@,
- * bounced@ and the rest at resend.dev, https://resend.com/docs/dashboard/emails/send-test-emails); our own test sends are left out. On 10-22
- * the "sg-qa key check" and "slack-green breach check" mails to delivered@resend.dev read as 4 bad sends.
- * QA walks also sign up throwaway mail.tm inboxes named sgqa-*; on 11-26 one to sgqa-00323376@euploading.com read as a bad send.
- * support@slack.green is our own inbox, which the billing contact form mails (PR #666, packages/frontend/src/lib/support-message.ts);
- * on 11-29 a QA walk's "Support message from sg-qa-support-3d3dbb@slack.green" to it read as a bad send to an address with no account.
+ * Sends to no user are left out: a support_message goes to our own inbox (on 11-29 a QA walk's support message read as a bad send to an
+ * address with no account), and Resend's test inboxes at resend.dev (https://resend.com/docs/dashboard/emails/send-test-emails) take our key
+ * checks (on 10-22 the "sg-qa key check" and "slack-green breach check" mails to delivered@resend.dev read as 4 bad sends).
+ * Sends to a QA or internal account are left out too: its profiles.is_test, which slack-green's scripts/qa/test-account.mjs sets. Until 12-03
+ * this was a typed-in address regex, one of three QA lists that disagreed (owner rule c281).
  */
-const QA_EMAIL = /^(support@slack\.green|sg-qa-[^@]*@slack\.green|sgqa-[^@]*@.*|qa\+[^@]*@example\.com|[^@]*\+sgqa[^@]*@.*|[^@]*@resend\.dev)$/;
+const RESEND_TEST_INBOX = /@resend\.dev$/;
+const leftOut = (send: Send, recipients: Record<string, Recipient>): boolean =>
+  send.template === "support_message" || RESEND_TEST_INBOX.test(send.to) || recipients[send.to]?.isTest === true;
 
 export const templateOf = (subject: string): Template => SUBJECTS.find(([, pattern]) => pattern.test(subject))?.[0] ?? "other";
 
 export interface Send { id: string; at: number; to: string; template: Template; subject: string; lastEvent: string }
-/** The account behind an address: user id, when it was soft-deleted, and when its first Slack workspace still on file was added. */
-export interface Recipient { userId: string; deletedAt?: number; firstWorkspaceAt?: number }
+/** The account behind an address: user id, its profiles.is_test, when it was soft-deleted, and when its first Slack workspace still on file was added. */
+export interface Recipient { userId: string; isTest: boolean; deletedAt?: number; firstWorkspaceAt?: number }
 export interface EmailState { at: number; optedOut: string[] }
 export interface Sources { sends?: Send[] | undefined; recipients?: Record<string, Recipient> | undefined; optedOut?: string[] | undefined; errors: string[] }
 
@@ -153,8 +156,8 @@ export function emailMetrics(sources: Sources, now: number, previous: EmailState
   const annoying = new Set<Send>();
   const flagged: FlaggedSlice[] = sources.errors.map(excerpt => ({ at: now, kind: "source_error", excerpt, item: "p68" }));
   const recipients = sources.recipients ?? {};
-  const all = (sources.sends ?? []).filter(send => !QA_EMAIL.test(send.to));
-  const qa = (sources.sends ?? []).filter(send => send.at > now - DAY_MS && QA_EMAIL.test(send.to)).length;
+  const all = (sources.sends ?? []).filter(send => !leftOut(send, recipients));
+  const qa = (sources.sends ?? []).filter(send => send.at > now - DAY_MS && leftOut(send, recipients)).length;
   const day = all.filter(send => send.at > now - DAY_MS);
   if (sources.sends) {
     const counts = new Map<Template, number>();
@@ -298,15 +301,15 @@ async function query<T>(deps: EmailDeps, sql: string): Promise<T[]> {
 export async function readRecipients(deps: EmailDeps, addresses: string[]): Promise<Record<string, Recipient>> {
   const list = JSON.stringify([...new Set(addresses)]);
   if (list.includes("$sg$")) throw new Error("an address holds the SQL quote tag $sg$");
-  const rows = await query<{ address: string; user_id: string | null; profile_email: string | null; first_ws: string | null }>(deps,
-    `select a.address, u.id user_id, p.email profile_email, (select min(w.created_at) from slack_workspaces w where w.user_id = u.id) first_ws ` +
+  const rows = await query<{ address: string; user_id: string | null; profile_email: string | null; is_test: boolean | null; first_ws: string | null }>(deps,
+    `select a.address, u.id user_id, p.email profile_email, p.is_test, (select min(w.created_at) from slack_workspaces w where w.user_id = u.id) first_ws ` +
     `from (select distinct lower(value) address from jsonb_array_elements_text($sg$${list}$sg$::jsonb)) a ` +
     `left join auth.users u on lower(u.email) = a.address left join profiles p on p.id = u.id`);
   const recipients: Record<string, Recipient> = {};
   for (const row of rows) {
     if (!row.user_id) continue;
     const deleted = /^DELETED_([^_]+)_/.exec(row.profile_email ?? "")?.[1];
-    recipients[row.address] = { userId: row.user_id, ...(deleted ? { deletedAt: Date.parse(deleted) } : {}),
+    recipients[row.address] = { userId: row.user_id, isTest: row.is_test === true, ...(deleted ? { deletedAt: Date.parse(deleted) } : {}),
       ...(row.first_ws ? { firstWorkspaceAt: Date.parse(row.first_ws) } : {}) };
   }
   return recipients;
@@ -323,8 +326,7 @@ export async function measureEmails(deps: EmailDeps, previous: EmailState | unde
     await markSoftBounces(deps, key, day).catch(fail("Resend bounce details"));
   }
   if (sources.sends) {
-    const window = sources.sends.filter(send => send.at > at - DAY_MS || NUDGES.includes(send.template)).map(send => send.to);
-    sources.recipients = await readRecipients(deps, window).catch(fail("Supabase recipients"));
+    sources.recipients = await readRecipients(deps, sources.sends.map(send => send.to)).catch(fail("Supabase recipients"));
   }
   sources.optedOut = await query<{ user_id: string }>(deps, "select user_id from email_preferences where marketing_consent = false order by user_id")
     .then(rows => rows.map(row => row.user_id)).catch(fail("Supabase opt-outs"));

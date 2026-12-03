@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { type FlaggedSlice, type PrecheckOutput, PRECHECK_TARGET_MS } from "../../src/shared/chat-duties.ts";
 import { allRows } from "./hogql-rows.ts";
 import { parseEnv } from "./local-dev-uptime.ts";
+import { NOT_TEST_PERSON } from "./slack-green-numbers.ts";
 
 /**
  * The slack green guy's Slack Green tests duty's precheck (`node --import tsx scripts/duties/slack-green-tests.ts`). No model call, all reads.
@@ -140,12 +141,6 @@ const EXPOSURES = `SELECT toString(properties.$feature_flag) AS flag, toString(m
 WHERE event = '$feature_flag_called' AND timestamp >= toDateTime('${SG_EXP_SINCE}') AND toString(properties.$feature_flag) LIKE 'sg-exp-%'
 GROUP BY flag HAVING max(timestamp) >= now() - INTERVAL ${UNTRACKED_DAYS} DAY ORDER BY flag`;
 
-/**
- * QA and internal people, by the email on their person, the same regex as the ab-results-page table (its `qa_email_regex`, 11-13), so
- * the duty and the page read the same numbers. On 11-13 the duty's first version counted any conversion after exposure with the project test
- * filters and read sg-exp-home-1 at 20 of 478 against 10 of 438 signups (p 0.14) while the page read 19 of 483 against 7 of 442 (p 0.045).
- */
-export const QA_EMAILS = "(?i)sgqa|sg-qa|@slack\\.green|resend\\.dev|sieun|virev|example\\.com|konti|testmail";
 /** What a conversion is: signed up or connected Slack within 7 days of first exposure, paid within 28 days, from 2 minutes before it. */
 export const WINDOW_DAYS = { signed_up: 7, workspace_added: 7, paid: 28 } as const;
 const PAID = "event IN ('subscription_purchased', 'cli_license_purchased') OR (event = 'subscription_created' AND toString(properties.trialing) != 'true') " +
@@ -166,7 +161,7 @@ export function armsQuery(flags: readonly string[], since: string): string {
       count(DISTINCT toString(properties.$feature_flag_response)) AS narms
     FROM events WHERE event = '$feature_flag_called' AND properties.$feature_flag IN (${list}) AND properties.$feature_flag_response IS NOT NULL
       AND timestamp >= toDateTime('${since}')
-      AND person_id NOT IN (SELECT id FROM persons WHERE match(coalesce(toString(properties.email), ''), '${QA_EMAILS.replace(/\\/g, "\\\\")}'))
+      AND ${NOT_TEST_PERSON}
     GROUP BY person_id, flag) AS ex
   LEFT JOIN (SELECT person_id, timestamp, multiIf(event = 'user_signed_up', 'signup', event = 'workspace_added', 'connect', 'paid') AS kind FROM events
     WHERE timestamp >= toDateTime('${since}') AND (event IN ('user_signed_up', 'workspace_added') OR ${PAID})) AS mm ON mm.person_id = ex.person_id

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { allRows, HOGQL_MAX_ROWS } from "../scripts/duties/hogql-rows.ts";
-import { isQa, type NumbersDeps, readSignups } from "../scripts/duties/slack-green-numbers.ts";
+import { type NumbersDeps, readSignups } from "../scripts/duties/slack-green-numbers.ts";
 
 /** PostHog's HogQL row rules as measured on 2026-11-22: no LIMIT gives the first 100 rows, an explicit LIMIT is capped at HOGQL_MAX_ROWS. */
 function hogql<Row>(rows: Row[], query: string): Row[] {
@@ -10,9 +10,9 @@ function hogql<Row>(rows: Row[], query: string): Row[] {
 }
 
 /** The 11-22 window: a QA run's 170 sg-qa-connect- signups sort before the 51 real ones. */
-const WINDOW: [string, string | null][] = [
-  ...Array.from({ length: 170 }, (_, index): [string, string | null] => [`sg-qa-connect-${String(index).padStart(3, "0")}`, null]),
-  ...Array.from({ length: 51 }, (_, index): [string, string | null] => [`user-${String(index).padStart(2, "0")}`, `u${index}@x.com`]),
+const WINDOW: [string][] = [
+  ...Array.from({ length: 170 }, (_, index): [string] => [`sg-qa-connect-${String(index).padStart(3, "0")}`]),
+  ...Array.from({ length: 51 }, (_, index): [string] => [`user-${String(index).padStart(2, "0")}`]),
 ];
 
 const deps = (queries: string[]): NumbersDeps => ({
@@ -21,7 +21,7 @@ const deps = (queries: string[]): NumbersDeps => ({
   fetch: (async (_input: string | URL | Request, init?: RequestInit) => {
     const query = (JSON.parse(String(init?.body)) as { query: { query: string } }).query.query;
     queries.push(query);
-    const rows = query.includes("NOT startsWith(distinct_id, 'sg-qa-')") ? WINDOW.filter(([id]) => !id.startsWith("sg-qa-")) : WINDOW;
+    const rows = query.includes("properties.is_test = true") ? WINDOW.filter(([id]) => !id.startsWith("sg-qa-")) : WINDOW;
     return new Response(JSON.stringify({ results: hogql(rows, query) }), { status: 200 });
   }) as typeof fetch,
 });
@@ -29,9 +29,9 @@ const deps = (queries: string[]): NumbersDeps => ({
 test("a QA burst of 170 signups in the 7-day window leaves all 51 real signups read (d5 read 28 of 51 on 11-22)", async () => {
   const queries: string[] = [];
   const signups = await readSignups(deps(queries));
-  assert.equal(signups.filter(signup => !isQa(signup.id, signup.email)).length, 51);
+  assert.equal(signups.length, 51);
   assert.match(queries[0]!, /ORDER BY distinct_id\nLIMIT 50000$/);
-  assert.match(queries[0]!, /NOT match\(coalesce\(toString\(email\), ''\), '\^\(sg-qa-\[\^@\]\*@slack\\\\\.green\|/);
+  assert.match(queries[0]!, /person_id NOT IN \(SELECT id FROM persons WHERE properties\.is_test = true\)/);
 });
 
 test("allRows throws when HogQL gives its 50000-row cap, so a cut list is a source error and never a wrong number", async () => {

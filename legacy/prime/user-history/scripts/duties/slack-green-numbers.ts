@@ -17,7 +17,8 @@ import { parseEnv } from "./local-dev-uptime.ts";
  *   on 10-19): its last run that was not skipped had a source error (verdict error, a run error, source_errors above 0 or a source_error slice
  *   in its detail file);
  * - one for signups: PostHog's real user_signed_up people in the last 7 days and the real Supabase accounts created in the last 7 days differ by
- *   more than SIGNUP_MARGIN, or either side could not be read. Real means the dashboards' QA filter: QA_EMAILS and the sg-qa- id prefix;
+ *   more than SIGNUP_MARGIN, or either side could not be read. Real means the dashboards' QA filter: no is_test flag (slack-green
+ *   profiles.is_test and the PostHog person property of the same name, set by slack-green scripts/qa/test-account.mjs) and no sg-qa- id prefix;
  * - one per funnel dashboard (DASHBOARDS): a tile's query errors or does not finish within TILE_DEADLINE_MS, or the dashboard cannot be read.
  * Supporting numbers: duty_source_errors, signup_count_gap and dashboard_tiles_failing. A number this run could not measure is left out of the
  * output, so the run says "not measured" for it, and its check still counts in the headline: an unread number is a wrong one.
@@ -34,16 +35,13 @@ export const WINDOW_DAYS = 7;
 /** PostHog's and Supabase's 7-day windows start at different moments of one signup (account creation, first session), so 2 may differ. */
 export const SIGNUP_MARGIN = 2;
 export const TILE_DEADLINE_MS = 150_000;
-/** slack-green scripts/posthog/setup_acquisition_dashboard.py QA_EMAILS, the dashboards' QA account filter. Keep the two equal. */
-export const QA_EMAILS = /^(sg-qa-[^@]*@slack\.green|qa\+[^@]*@example\.com|[^@]*\+sgqa[^@]*@.*)$/;
 const THIS = "slack-green-numbers.ts";
 const DAY = 86_400_000;
 
-export const isQa = (id: string, email: string | null | undefined): boolean => id.startsWith("sg-qa-") || QA_EMAILS.test(email ?? "");
-
 export interface DutyCheck { id: string; name: string; run?: DutyRunRecord; detail?: PrecheckOutput }
-export interface Account { id: string; email?: string | null; created_at: string }
-export interface Signup { id: string; email: string | null }
+/** A prod Supabase account; isTest is its profiles.is_test, a QA or internal account. */
+export interface Account { id: string; created_at: string; isTest: boolean }
+export interface Signup { id: string }
 export interface Tile { dashboard: number; insight: number; name: string; error?: string }
 export interface DashboardRead { id: number; tiles?: Tile[]; error?: string }
 export interface Sources { duties: DutyCheck[]; accounts?: Account[]; signups?: Signup[]; dashboards: DashboardRead[]; errors: string[] }
@@ -74,8 +72,8 @@ export function numbersMetrics(sources: Sources, now: number): PrecheckOutput {
   const metrics: Record<string, number> = { duty_source_errors: dutyErrors };
   if (sources.accounts && sources.signups) {
     const since = now - WINDOW_DAYS * DAY;
-    const accounts = sources.accounts.filter(account => Date.parse(account.created_at) >= since && !isQa(account.id, account.email));
-    const signups = [...new Map(sources.signups.filter(signup => !isQa(signup.id, signup.email)).map(signup => [signup.id, signup])).values()];
+    const accounts = sources.accounts.filter(account => Date.parse(account.created_at) >= since && !account.isTest);
+    const signups = [...new Map(sources.signups.map(signup => [signup.id, signup])).values()];
     const signed = new Set(signups.map(signup => signup.id));
     const known = new Set(sources.accounts.map(account => account.id));
     const created = new Set(accounts.map(account => account.id));
@@ -165,16 +163,18 @@ export async function pool<I, O>(items: readonly I[], limit: number, work: (item
   return results;
 }
 
+/** Every prod auth user, each marked with its profiles.is_test. */
 export async function readAccounts(deps: ReadDeps): Promise<Account[]> {
   const key = deps.env.SUPABASE_SERVICE_KEY;
   if (!key) throw new Error(`SUPABASE_SERVICE_KEY is not set in ${REPO}/scripts/seo-agent/.env`);
-  const accounts: Account[] = [];
+  const users: { id: string; created_at: string }[] = [];
   for (let page = 1; page < 100; page++) {
-    const { data } = await json<{ users: Account[] }>(deps, `${SUPABASE_URL}/auth/v1/admin/users?page=${page}&per_page=1000`, key, undefined, { apikey: key });
-    accounts.push(...data.users.map(user => ({ id: user.id, email: user.email ?? null, created_at: user.created_at })));
-    if (data.users.length < 1000) return accounts;
+    const { data } = await json<{ users: { id: string; created_at: string }[] }>(deps, `${SUPABASE_URL}/auth/v1/admin/users?page=${page}&per_page=1000`, key, undefined, { apikey: key });
+    users.push(...data.users);
+    if (data.users.length < 1000) break;
   }
-  return accounts;
+  const tests = new Set((await supabaseRows<{ id: string }>(deps, "profiles?select=id&is_test=is.true&order=id")).map(row => row.id));
+  return users.map(user => ({ id: user.id, created_at: user.created_at, isTest: tests.has(user.id) }));
 }
 
 /** Every row of a prod Supabase REST read, such as `slack_workspaces?select=user_id,created_at`, 1,000 a page with the service key. */
@@ -191,17 +191,23 @@ export async function supabaseRows<T>(deps: ReadDeps, path: string): Promise<T[]
 
 const projectUrl = (deps: NumbersDeps, path: string) => `${POSTHOG}/api/projects/${deps.env.POSTHOG_PROJECT_ID}/${path}`;
 
-/** The 7-day user_signed_up people with QA left out by isQa's rule inside the query, every row (allRows), so a QA burst cannot crowd out real ones. */
-export const SIGNUPS_QUERY = `SELECT distinct_id, any(person.properties.email) AS email FROM events WHERE event = 'user_signed_up' ` +
-  `AND timestamp >= now() - INTERVAL ${WINDOW_DAYS} DAY AND NOT startsWith(distinct_id, 'sg-qa-') GROUP BY distinct_id ` +
-  `HAVING NOT match(coalesce(toString(email), ''), '${QA_EMAILS.source.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}') ORDER BY distinct_id`;
+/**
+ * QA and internal people left out of PostHog reads: a person with the is_test property, slack-green's NOT_TEST_ACCOUNT in
+ * scripts/posthog/setup_acquisition_dashboard.py, which the tests duty (d7) reads too. Until 12-03 d5 and d7 each typed in their own email regex,
+ * and they disagreed: d7's also dropped any address holding "virev", "konti" or "example.com" (owner rule c281).
+ */
+export const NOT_TEST_PERSON = "person_id NOT IN (SELECT id FROM persons WHERE properties.is_test = true)";
+/** The 7-day user_signed_up people with QA left out inside the query, every row (allRows), so a QA burst cannot crowd out real ones. */
+export const SIGNUPS_QUERY = `SELECT distinct_id FROM events WHERE event = 'user_signed_up' ` +
+  `AND timestamp >= now() - INTERVAL ${WINDOW_DAYS} DAY AND NOT startsWith(distinct_id, 'sg-qa-') AND ${NOT_TEST_PERSON} ` +
+  `GROUP BY distinct_id ORDER BY distinct_id`;
 
 export async function readSignups(deps: NumbersDeps): Promise<Signup[]> {
   const key = deps.env.POSTHOG_PERSONAL_API_KEY;
   if (!key || !deps.env.POSTHOG_PROJECT_ID) throw new Error(`POSTHOG_PERSONAL_API_KEY or POSTHOG_PROJECT_ID is not set in ${REPO}/scripts/seo-agent/.env`);
   const rows = await allRows(SIGNUPS_QUERY, async query =>
-    (await json<{ results: [string, string | null][] }>(deps, projectUrl(deps, "query/"), key, { query: { kind: "HogQLQuery", query }, refresh: "blocking" })).data.results);
-  return rows.map(([id, email]) => ({ id, email }));
+    (await json<{ results: [string][] }>(deps, projectUrl(deps, "query/"), key, { query: { kind: "HogQLQuery", query }, refresh: "blocking" })).data.results);
+  return rows.map(([id]) => ({ id }));
 }
 
 interface QueryStatus { id: string; complete?: boolean; error?: boolean; error_message?: string | null }

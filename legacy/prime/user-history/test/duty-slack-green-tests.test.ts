@@ -56,7 +56,7 @@ test("the arms query reads first exposures with each outcome's window and drops 
   assert.match(query, /INTERVAL 7 DAY/);
   assert.match(query, /INTERVAL 28 DAY/);
   assert.match(query, /ex\.narms = 1/);
-  assert.match(query, /match\(coalesce\(toString\(properties\.email\), ''\), '\(\?i\)sgqa\|sg-qa\|@slack\\\\\.green/);
+  assert.match(query, /person_id NOT IN \(SELECT id FROM persons WHERE properties\.is_test = true\)/);
 });
 
 /**

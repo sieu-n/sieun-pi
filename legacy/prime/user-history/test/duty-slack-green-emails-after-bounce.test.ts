@@ -20,7 +20,7 @@ test("a send after an earlier bounce to the same address is a bad send", () => {
     send("after-spam", "b@x.com", 3, "delivered"),
     send("other", "c@x.com", 2, "delivered"),
   ];
-  const recipients = { "a@x.com": { userId: "ua" }, "b@x.com": { userId: "ub" }, "c@x.com": { userId: "uc" } };
+  const recipients = { "a@x.com": { userId: "ua", isTest: false }, "b@x.com": { userId: "ub", isTest: false }, "c@x.com": { userId: "uc", isTest: false } };
   const result = emailMetrics({ sends, recipients, optedOut: [], errors: [] }, NOW, undefined);
   assert.equal(result.metrics.false_positive_sends, 2);
   assert.equal(result.metrics.bad_sends_24h, 2);

@@ -27,19 +27,24 @@ async function dataDir(d2Error: boolean): Promise<string> {
   return dir;
 }
 
-const account = (id: string, email: string, days = 1) => ({ id, email, created_at: new Date(NOW - days * 86_400_000).toISOString() });
+const created = (days = 1) => new Date(NOW - days * 86_400_000).toISOString();
+const user = (id: string, days = 1) => ({ id, created_at: created(days) });
+const account = (id: string, days = 1) => ({ ...user(id, days), isTest: false });
 
 function fakeFetch(options: { supabaseDown?: boolean; tileError?: boolean; throttled?: number; busyStatus?: number }): typeof fetch {
   let throttled = options.throttled ?? 0;
-  return (async (input: string | URL | Request) => {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
     if (url.includes("posthog") && throttled > 0) { throttled--; return reply(options.busyStatus ?? 429, { detail: "Too many queries are running right now" }); }
     if (url.includes("/auth/v1/admin/users")) return options.supabaseDown ? reply(503, { msg: "down" })
-      : reply(200, { users: [account("a", "a@x.com"), account("b", "b@x.com"), account("q", "sg-qa-1@slack.green"), account("old", "o@x.com", 30)] });
+      : reply(200, { users: [user("a"), user("b"), user("q"), user("old", 30)] });
+    if (url.includes("/rest/v1/profiles?select=id&is_test=is.true")) return reply(200, [{ id: "q" }]);
     if (url.includes("/dashboards/")) return reply(200, { tiles: [{ insight: { id: 7, name: "Funnel", query: { kind: "InsightVizNode" } } }, { insight: null }] });
     if (url.endsWith("/query/") && url.includes("projects/1/query")) {
-      return reply(200, { results: [["a", "a@x.com"], ["b", "b@x.com"], ["q", "sg-qa-1@slack.green"], ["sg-qa-x", null]],
+      const query = (JSON.parse(String(init?.body)) as { query: { query?: string } }).query.query ?? "";
+      const real = query.includes("properties.is_test = true") && query.includes("NOT startsWith(distinct_id, 'sg-qa-')");
+      return reply(200, { results: real ? [["a"], ["b"]] : [["a"], ["b"], ["q"], ["sg-qa-x"]],
         ...options.tileError ? { error: "Query timed out" } : {} });
     }
     throw new Error(`unexpected ${url}`);
@@ -93,7 +98,7 @@ test("a tile that errors counts once per dashboard in the headline and once per 
 
 test("a signup gap over the margin of 2 is a wrong number and names the accounts with no PostHog signup", () => {
   const sources: Sources = { duties: [], dashboards: [], errors: [],
-    accounts: ["a", "b", "c", "d"].map(id => account(id, `${id}@x.com`)), signups: [{ id: "a", email: "a@x.com" }] };
+    accounts: ["a", "b", "c", "d"].map(id => account(id)), signups: [{ id: "a" }] };
   const output = numbersMetrics(sources, NOW);
   assert.equal(output.metrics.signup_count_gap, 3);
   assert.equal(output.metrics.numbers_wrong, 1);

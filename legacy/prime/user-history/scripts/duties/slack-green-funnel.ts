@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { type FlaggedSlice, type PrecheckOutput, PRECHECK_TARGET_MS } from "../../src/shared/chat-duties.ts";
 import { parseEnv } from "./local-dev-uptime.ts";
-import { isQa, readAccounts, supabaseRows, type Account, type ReadDeps } from "./slack-green-numbers.ts";
+import { readAccounts, supabaseRows, type Account, type ReadDeps } from "./slack-green-numbers.ts";
 
 /**
  * The slack green guy's Visitors become paying users duty's precheck (`node --import tsx scripts/duties/slack-green-funnel.ts`). No model call.
@@ -44,8 +44,8 @@ export const DAYS = 28;
  * - source_errors <= 0: each of the four PostHog sources and the Supabase connect read that failed or gave no rows adds 1 (`funnelMetrics`).
  * - on_topic_visit_to_signup_pct (p145, 2%) is the last 28 full days, the same TARGETS as conversion_targets.py; it moves within days of a change.
  * - signup_to_workspace_pct (p151, 60%) is every real Supabase account made in the last 28 full KST days, and the share whose first Slack
- *   row in slack_workspaces came within CONNECT_DAYS of signing up (`connectCohort`). QA accounts are left out with slack-green-numbers.ts's
- *   isQa, the dashboards' QA filter. Until 12-02 it was conversion_targets.py's signup_to_workspace, which counts only people with a public
+ *   row in slack_workspaces came within CONNECT_DAYS of signing up (`connectCohort`). QA and internal accounts, profiles.is_test, are left
+ *   out. Until 12-02 it was conversion_targets.py's signup_to_workspace, which counts only people with a public
  *   entry pageview in PostHog: on 12-02 that dropped 28 signups and 13 connects and read 15.94% (22 of 138), while Supabase read 35 of 167.
  * - signup_to_paid_16d_pct (p166, 10%) is real signups from 44 to 16 days ago who started Pro or bought the CLI within 16 days of signing up.
  *   A trial lasts 14 days and most payers pay at its end, so it moves about two weeks after a change to the trial or checkout. It replaced
@@ -124,7 +124,7 @@ export function connectCohort({ accounts, workspaces, start, end }: { accounts: 
     const seen = first.get(row.user_id);
     if (seen === undefined || at < seen) first.set(row.user_id, at);
   }
-  const signups = accounts.filter(account => !isQa(account.id, account.email) && Date.parse(account.created_at) >= from && Date.parse(account.created_at) < to);
+  const signups = accounts.filter(account => !account.isTest && Date.parse(account.created_at) >= from && Date.parse(account.created_at) < to);
   const connected = signups.filter(account => (first.get(account.id) ?? Infinity) <= Date.parse(account.created_at) + CONNECT_DAYS * DAY).length;
   return { start, end, follow_days: CONNECT_DAYS, signed_up: signups.length, connected };
 }

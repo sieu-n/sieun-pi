@@ -41,7 +41,8 @@ test("the ja and ko copies from slack-green #657 map to their templates, and the
   const subject = "Slack을 연결하기 전에 Slack Green 체험이 끝났습니다";
   const sends: Send[] = [{ id: "1", at: NOW - HOUR, to: "a@x.com", template: templateOf(subject), subject, lastEvent: "delivered" },
     { id: "2", at: NOW - HOUR, to: "sgqa-1@euploading.com", template: "setup_link", subject: "s", lastEvent: "delivered" }];
-  const result = emailMetrics({ sends, recipients: { "a@x.com": { userId: "ua", firstWorkspaceAt: NOW - 5 * HOUR } }, errors: [] }, NOW, undefined);
+  const recipients = { "a@x.com": { userId: "ua", isTest: false, firstWorkspaceAt: NOW - 5 * HOUR }, "sgqa-1@euploading.com": { userId: "uq", isTest: true } };
+  const result = emailMetrics({ sends, recipients, errors: [] }, NOW, undefined);
   assert.equal(result.metrics.false_positive_sends, 1);
 });
 
@@ -50,7 +51,7 @@ test("the never-connected trial email is wrong after the user connected Slack, a
   const HOUR = 3_600_000;
   const send = (id: string, to: string, subject: string): Send =>
     ({ id, at: NOW - HOUR, to, template: templateOf(subject), subject, lastEvent: "delivered" });
-  const recipients = { "a@x.com": { userId: "ua", firstWorkspaceAt: NOW - 5 * HOUR }, "b@x.com": { userId: "ub" } };
+  const recipients = { "a@x.com": { userId: "ua", isTest: false, firstWorkspaceAt: NOW - 5 * HOUR }, "b@x.com": { userId: "ub", isTest: false } };
   const sends = [send("1", "a@x.com", "Your Slack Green trial ended before Slack was connected"),
     send("2", "b@x.com", "Last day of your Slack Green trial"), send("3", "a@x.com", "Your 7 free days of Slack Green are still waiting")];
   const result = emailMetrics({ sends, recipients, optedOut: ["ub"], errors: [] }, NOW, { at: NOW - 20 * HOUR, optedOut: ["ub"] });
@@ -68,7 +69,7 @@ test("a Transient bounce is listed as soft_bounced and leaves the bounce rate at
   }) as typeof globalThis.fetch;
   await markSoftBounces({ exec: async () => "", fetch, now: () => NOW, env: {} }, "key", sends);
   assert.equal(sends[0]!.lastEvent, "soft_bounced");
-  const result = emailMetrics({ sends, recipients: { "a@x.com": { userId: "ua" }, "b@x.com": { userId: "ub" } }, errors: [] }, NOW, undefined);
+  const result = emailMetrics({ sends, recipients: { "a@x.com": { userId: "ua", isTest: false }, "b@x.com": { userId: "ub", isTest: false } }, errors: [] }, NOW, undefined);
   assert.equal(result.metrics.bounce_or_complaint_pct, 0);
   assert.equal(result.flagged.filter(item => item.kind === "soft_bounced").length, 1);
 });

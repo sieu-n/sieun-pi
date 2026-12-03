@@ -9,7 +9,7 @@ const NOW = Date.parse("2026-10-22T08:00:00Z");
 const HOUR = 3_600_000;
 const send = (id: string, to: string, template: Send["template"], hoursAgo: number): Send =>
   ({ id, at: NOW - hoursAgo * HOUR, to, template, subject: template, lastEvent: "delivered" });
-const recipients = { "a@x.com": { userId: "ua" }, "b@x.com": { userId: "ub", firstWorkspaceAt: NOW - 10 * HOUR }, "c@x.com": { userId: "uc" } };
+const recipients = { "a@x.com": { userId: "ua", isTest: false }, "b@x.com": { userId: "ub", isTest: false, firstWorkspaceAt: NOW - 10 * HOUR }, "c@x.com": { userId: "uc", isTest: false } };
 
 test("bad_sends_24h's lastEventAt is its newest wrong or annoying send, never a newer good one", () => {
   const sends = [send("1", "a@x.com", "setup_link", 5), send("2", "a@x.com", "setup_link", 2), send("3", "b@x.com", "connect_reminder", 3),
@@ -33,4 +33,12 @@ test("Resend test inbox sends are QA sends, so they count in no metric", () => {
   assert.equal(result.metrics.bad_sends_24h, 0);
   assert.equal(result.metrics.repeat_sends_24h, 0);
   assert.deepEqual(result.lastEventAt, {});
+});
+
+test("a send to an is_test account or the support form's mail to our inbox counts in no metric (no typed-in QA address list, c281)", () => {
+  const sends = [send("7", "qa@x.com", "setup_link", 2), send("8", "qa@x.com", "setup_link", 1), send("9", "support@slack.green", "support_message", 1)];
+  const result = emailMetrics({ sends, recipients: { ...recipients, "qa@x.com": { userId: "uq", isTest: true } }, optedOut: [], errors: [] }, NOW, undefined);
+  assert.equal(result.metrics.bad_sends_24h, 0);
+  assert.equal(result.metrics.repeat_sends_24h, 0);
+  assert.match(result.flagged.find(slice => slice.kind === "sends_24h")!.excerpt, /\(3 QA sends left out\)/);
 });
