@@ -22,16 +22,25 @@ const keptPage = (page: Page, cache: string, key: string) =>
     };
   }), [cache, key] as const);
 
-test("a channel thread and a room the owner has not opened yet show their messages with no call in front of them", async ({ page, request }) => {
-  const sidebar = (await (await request.get("/api/sidebar")).json()) as { dms: { id: string }[] };
-  const dm = sidebar.dms[0]!.id;
-  const warmed = Promise.all([
-    page.waitForResponse((r) => r.url().includes("/api/c/ch_cutover/replies/p1")),
-    page.waitForResponse((r) => r.url().includes(`/api/c/${dm}/items`)),
-    page.waitForResponse((r) => r.url().endsWith(`/api/c/${dm}`)),
-  ]);
+/**
+ * The first room but `except` whose sidebar row shows on the screen: a page reads ahead the rows it showed (api/opened.ts), and the
+ * fixture's sidebar grows with each spec's channels.
+ */
+const roomOnScreen = (page: Page, except: string) =>
+  page.evaluate((except) => [...document.querySelectorAll<HTMLElement>("a[data-sidebar-row][href^='#/c/']")].filter((link) => link.getAttribute("href") !== `#/c/${except}`).find((link) => {
+    let box: HTMLElement | null = link.parentElement;
+    while (box && !(box.scrollHeight > box.clientHeight && getComputedStyle(box).overflowY !== "visible")) box = box.parentElement;
+    const row = link.getBoundingClientRect();
+    const view = box?.getBoundingClientRect() ?? { top: 0, bottom: innerHeight };
+    return row.bottom > view.top && row.top < Math.min(view.bottom, innerHeight);
+  })?.getAttribute("href")?.slice(4), except);
+
+test("a channel thread and a room the owner has not opened yet show their messages with no call in front of them", async ({ page }) => {
+  const warmed = page.waitForResponse((r) => r.url().includes("/api/c/ch_cutover/replies/p1"));
   await open(page, "#/c/ch_cutover");
   await warmed;
+  const dm = (await roomOnScreen(page, "ch_cutover"))!;
+  expect(dm).toBeTruthy();
   await expect.poll(() => keptPage(page, "replies", "ch_cutover\u0000p1")).toBe(true);
   await expect.poll(() => keptPage(page, "timeline", dm)).toBe(true);
 
@@ -55,17 +64,15 @@ test("a channel thread and a room the owner has not opened yet show their messag
   expect(asked).not.toContain(`/api/c/${dm}/items`);
 });
 
-test("a read ahead and an unchanged refresh are logged as background, and a first open as a wait", async ({ page, request }) => {
-  const sidebar = (await (await request.get("/api/sidebar")).json()) as { dms: { id: string }[] };
-  const dm = sidebar.dms[0]!.id;
+test("a read ahead and an unchanged refresh are logged as background, and a first open as a wait", async ({ page }) => {
   // A beacon's body cannot be read here, so the last batch goes out as the fetch the page falls back to.
   await page.addInitScript(() => {
     navigator.sendBeacon = () => false;
   });
-  const warmed = page.waitForResponse((r) => r.url().includes(`/api/c/${dm}/items`));
   await open(page, "#/c/ch_cutover");
-  await warmed;
-  await expect.poll(() => keptPage(page, "timeline", dm)).toBe(true);
+  const dm = (await roomOnScreen(page, "ch_cutover"))!;
+  expect(dm).toBeTruthy();
+  await expect.poll(() => keptPage(page, "timeline", dm), { timeout: 30_000 }).toBe(true);
   await page.locator(`a[href="#/c/${dm}"]`).first().click();
   await expect(conversation(page).locator("[data-message-id]").first()).toBeVisible();
 
@@ -90,6 +97,8 @@ test("a job pill opens from a short page read ahead, and its refresh asks for th
   const job = `/api/c/${encodeURIComponent(VENT_JOB)}`;
   const ahead = page.waitForResponse((r) => new URL(r.url()).pathname === `${job}/items`);
   await open(page, `#/c/${VENT}`);
+  // A page reads ahead the job pills on its screen.
+  await row(page, "t12").locator("[data-thread-pill]").scrollIntoViewIfNeeded();
   expect(new URL((await ahead).url()).searchParams.get("limit")).toBe("10");
   // The read ahead also reads the job's header, and an open while that call is on its way takes the read over instead of refreshing.
   await expect.poll(() => keptPage(page, "timeline", VENT_JOB)).toBe(true);

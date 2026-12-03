@@ -222,26 +222,30 @@ test("a reload reads the open room's header once, as the room's own refresh", as
 
 test("a room Cmd K lists is read before the owner picks it", async ({ page, request }) => {
   const sidebar = (await (await request.get("/api/sidebar")).json()) as Record<"solo" | "channels", { id: string; name: string; lastActivityAt: number }[]>;
-  // The room the sidebar's read ahead reaches last, one at a time; with every such read held, it never gets there.
-  const last = [...sidebar.solo, ...sidebar.channels].filter((room) => room.id !== "ch_general").sort((a, b) => a.lastActivityAt - b.lastActivityAt)[0]!;
-  let release = (): void => undefined;
-  const gate = new Promise<void>((resolve) => (release = resolve));
   const asked: string[] = [];
   await page.route(/\/api\/c\/[^/]+\/items(\?.*)?$/, async (route) => {
-    const path = new URL(route.request().url()).pathname;
-    if (route.request().method() !== "GET" || path === "/api/c/ch_general/items") return route.fallback();
-    asked.push(path);
-    await gate;
+    if (route.request().method() === "GET") asked.push(new URL(route.request().url()).pathname);
     await route.fallback();
   });
   await open(page, "#/c/ch_general");
+  // A room the page does not read ahead (api/opened.ts): one whose sidebar row is off the screen, which the page never opened.
+  const shown = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("a[data-sidebar-row][href^='#/c/']")].filter((link) => {
+    let box: HTMLElement | null = link.parentElement;
+    while (box && !(box.scrollHeight > box.clientHeight && getComputedStyle(box).overflowY !== "visible")) box = box.parentElement;
+    const row = link.getBoundingClientRect();
+    const view = box?.getBoundingClientRect() ?? { top: 0, bottom: innerHeight };
+    return row.bottom > view.top && row.top < Math.min(view.bottom, innerHeight);
+  }).map((link) => link.getAttribute("href")!.slice(4)));
+  const last = [...sidebar.solo, ...sidebar.channels].filter((room) => room.id !== "ch_general" && !shown.includes(room.id))
+    .sort((a, b) => a.lastActivityAt - b.lastActivityAt)[0]!;
+  expect(last, `rows on screen: ${shown.join(", ")}`).toBeTruthy();
+  expect(asked).not.toContain(`/api/c/${last.id}/items`);
   await page.keyboard.press("Control+k");
   const palette = page.locator("[data-search-palette]");
   await palette.getByRole("combobox").fill(last.name);
   const hit = palette.locator("[data-search-result]").filter({ hasText: last.name }).nth(0);
   await expect(hit).toBeVisible();
   await expect.poll(() => asked).toContain(`/api/c/${last.id}/items`);
-  release();
 });
 
 test("a message hit Cmd K lists is read before the owner picks it, so it opens at its message with no call in front of it", async ({ page, request }) => {

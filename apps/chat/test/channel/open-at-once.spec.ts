@@ -38,7 +38,10 @@ test("an agent's work thread he opened this week opens from the next page's read
   expect((await request.post(`/api/c/${work}/send`, { data: { text: `quiet work ahead ${word}`, requestId: crypto.randomUUID() } })).ok()).toBe(true);
   await open(page, `#/c/${work}`);
   await expect.poll(() => keptPage(page, "opened", work)).toBe(true);
-  await open(page, "#/c/ch_general");
+  // A new page load: a goto that changes only the hash would keep the page and its open view of the work thread.
+  await page.evaluate(() => (location.hash = "#/c/ch_general"));
+  await page.reload();
+  await expect(conversation(page).locator("[data-message-id]").first()).toBeVisible({ timeout: 30_000 });
   await expect.poll(() => keptPage(page, "timeline", work), { timeout: 30_000 }).toBe(true);
 
   const asked = await hang(page, held);

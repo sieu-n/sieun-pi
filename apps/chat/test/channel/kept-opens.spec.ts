@@ -19,14 +19,21 @@ const keptPage = (page: Page, key: string) =>
     };
   }), key);
 
-/** A channel of its own with one post, read ahead and kept by the page; the spec holds every read of the room after that. */
+/**
+ * A channel of its own with one post, opened once, so a new page load reads it ahead (api/opened.ts) and keeps it; the spec holds every
+ * read of the room after that.
+ */
 async function keptRoom(page: Page): Promise<{ room: string; post: string; text: string }> {
   const text = `kept post ${tag()}`;
   const room = ((await (await page.request.post("/api/rooms", { data: { kind: "channel", name: `kept-open-${tag()}`, members: [] } })).json()) as { id: string }).id;
   const sent = await page.request.post(`/api/c/${room}/send`, { data: { text, requestId: crypto.randomUUID() } });
   expect(sent.ok()).toBe(true);
   const post = ((await sent.json()) as { item: { id: string } }).item.id;
-  await open(page, "#/c/ch_general");
+  await open(page, `#/c/${room}`);
+  await expect(conversation(page).getByText(text)).toBeVisible();
+  await page.evaluate(() => (location.hash = "#/c/ch_general"));
+  await page.reload();
+  await expect(conversation(page).locator("[data-message-id]").first()).toBeVisible({ timeout: 30_000 });
   await expect.poll(() => keptPage(page, room), { timeout: 30_000 }).toBe(true);
   await page.route(new RegExp(`/api/c/${room}(/items)?(\\?.*)?$`), (route) => (route.request().method() === "GET" ? undefined : route.fallback()));
   return { room, post, text };

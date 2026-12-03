@@ -50,22 +50,23 @@ test("a page reads ahead the rooms opened this week and the rows on its screen, 
   await expect.poll(() => keptOpen(page, first)).toBe(true);
   await expect.poll(() => keptOpen(page, second)).toBe(true);
 
-  // A load at a room he did not open: what it reads of the test rooms is read ahead.
+  // A new page load at a room he did not open: what it reads of the test rooms is read ahead. A goto that changes only the hash would
+  // keep the page, so the page goes to the room and then reloads.
+  await page.evaluate(() => (location.hash = "#/c/ch_cutover"));
+  await expect(conversation(page).locator("[data-message-id]").first()).toBeVisible();
   const read = new Set<string>();
   page.on("request", (r) => {
     const hit = r.method() === "GET" ? new URL(r.url()).pathname.match(items) : null;
     if (hit) read.add(decodeURIComponent(hit[1]!));
   });
-  await open(page, "#/c/ch_cutover");
+  await page.reload();
+  await expect(conversation(page).locator("[data-message-id]").first()).toBeVisible({ timeout: 30_000 });
   await expect.poll(() => rooms.filter((room) => read.has(room)).sort(), { timeout: 30_000 }).toEqual(expect.arrayContaining([first, second].sort()));
-  // The reads ahead settle: no new read of a test room for 3 s.
-  let count = -1;
-  await expect.poll(async () => {
-    const before = count;
-    count = read.size;
-    await page.waitForTimeout(3_000);
-    return before === read.size;
-  }, { timeout: 60_000 }).toBe(true);
+  // The reads ahead settle: no new read of a test room for 5 s.
+  for (let before = -1; before !== read.size;) {
+    before = read.size;
+    await page.waitForTimeout(5_000);
+  }
 
   const shown = await rowsOnScreen(page, rooms);
   const left = rooms.filter((room) => room !== first && room !== second && !shown.includes(room));

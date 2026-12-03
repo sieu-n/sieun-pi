@@ -7,8 +7,8 @@
  * (~/work/p466-mac-memory/webkit, run p466wk-ahead1).
  *
  * A page now reads ahead, in this order: the rooms he opened in the last `OPENED_FOR_MS`, the newest open first, rooms with an unread
- * count (a channel counts only posts that mention him), his starred rooms, and the sidebar rows that came on the screen. Every other room
- * reads at its first open, one round trip.
+ * count (a channel counts only posts that mention him) or a post he marked unread, his starred rooms, and the sidebar rows that came on
+ * the screen. Every other room reads at its first open, one round trip.
  */
 import { pageDb, type KeptPage } from "./page-db.ts";
 import type { ConversationId } from "./types.ts";
@@ -43,7 +43,7 @@ export const openedRooms = (now = Date.now()): ConversationId[] =>
   [...openedAt].filter(([, at]) => now - at <= OPENED_FOR_MS).sort((a, b) => b[1] - a[1]).map(([id]) => id);
 
 /** A sidebar row as the pick reads it. */
-export type AheadRow = { id: ConversationId; unread: number; starred?: true };
+export type AheadRow = { id: ConversationId; unread: number; unreadFrom?: string; starred?: true };
 
 /**
  * The rooms to read ahead, at most `limit`, in the order the module's comment gives: `rows` are the sidebar's, `opened` the week's opens
@@ -52,7 +52,7 @@ export type AheadRow = { id: ConversationId; unread: number; starred?: true };
 export function pickAhead(rows: readonly AheadRow[], opened: readonly ConversationId[], shown: ReadonlySet<ConversationId>, limit: number): ConversationId[] {
   const ids = new Set<ConversationId>();
   for (const id of opened) ids.add(id);
-  for (const row of rows) if (row.unread > 0) ids.add(row.id);
+  for (const row of rows) if (row.unread > 0 || row.unreadFrom) ids.add(row.id);
   for (const row of rows) if (row.starred) ids.add(row.id);
   for (const row of rows) if (shown.has(row.id)) ids.add(row.id);
   return [...ids].slice(0, limit);

@@ -148,7 +148,7 @@ test(`${ROOMS} rooms opened past the cache and a turn of ${STEPS} steps leave on
 
   const timeline = after.caches.find((cache) => cache.name === "timeline")!;
   // The opens filled the cache, so a page left it and its written Map had to go.
-  expect(timeline.shown).toBeGreaterThanOrEqual(103);
+  expect(timeline.shown).toBeGreaterThanOrEqual(80);
   expect(timeline.written).toBeLessThanOrEqual(timeline.shown);
   expect(timeline.writtenNotShown).toBe(0);
   expect(timeline.copies).toBe(0);

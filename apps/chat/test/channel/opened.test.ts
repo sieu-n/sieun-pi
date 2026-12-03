@@ -18,9 +18,9 @@ test("a page whose week of opens names N rooms reads ahead those N first, then t
   const opened = openedRooms(now);
   assert.deepEqual(opened, ["ch_09", "6fad56ba-ba2b-466e-861c-5353feccb5c3", "ch_05"], "the newest open first, an open older than a week dropped");
 
-  const sidebar = rows.map(row => (row.id === "ch_20" ? { ...row, unread: 2 } : row.id === "ch_40" ? { ...row, starred: true as const } : row));
+  const sidebar = rows.map(row => (row.id === "ch_20" ? { ...row, unread: 2 } : row.id === "ch_30" ? { ...row, unreadFrom: "p4" } : row.id === "ch_40" ? { ...row, starred: true as const } : row));
   const picked = pickAhead(sidebar, opened, new Set(["ch_00", "ch_01", "ch_09"]), 60);
-  assert.deepEqual(picked, ["ch_09", "6fad56ba-ba2b-466e-861c-5353feccb5c3", "ch_05", "ch_20", "ch_40", "ch_00", "ch_01"]);
+  assert.deepEqual(picked, ["ch_09", "6fad56ba-ba2b-466e-861c-5353feccb5c3", "ch_05", "ch_20", "ch_30", "ch_40", "ch_00", "ch_01"]);
   assert.ok(picked.length < sidebar.length / 4, `${picked.length} of ${sidebar.length} sidebar rooms`);
   assert.deepEqual(pickAhead(sidebar, opened, new Set(), 2), ["ch_09", "6fad56ba-ba2b-466e-861c-5353feccb5c3"], "at most the limit, the opened first");
 });
