@@ -1,23 +1,22 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
-import { card, openAgents, roomOf, uniqueName } from "./helpers.ts";
+import { agentPage, card, openAgents, roomOf, uniqueName } from "./helpers.ts";
 
 /**
- * The Agents grid reads each card's page ahead, its configuration and its For list, and reads them again once the agent changed
- * (AgentsPage.svelte `panelsAhead("agents", ...)`). From 11-25 to 11-29 the grid sent `working` where the read ahead takes the run's
- * `status` (567689fae), so no agent counted as at rest and each was read once per page load: a card opened hours later showed that first
- * answer until its own read landed (fix b5a20c318). This spec renames an agent while the grid shows and counts the reads of that agent's two
- * paths, which go over HTTP since neither is a `live` read (kept.svelte.ts).
+ * The Agents grid reads each card's page ahead, its configuration and its For list (AgentsPage.svelte `panelsAhead("agents", ...)`), so a
+ * card opens with its configuration on the screen. Since 12-03 (b6dd348e6) a panel read no event keeps current is read ahead once a page,
+ * and again only when its panel opens (kept.svelte.ts `Kept.open`) or the socket comes back (stores.svelte.ts `readOnce`). Until then each
+ * was read again `READ_AGAIN_MS` after its agent's activity moved, and on live release-4d8b1ea that was 597 of a page's 832 calls in 27 min.
+ * This spec renames an agent while the grid shows, checks that the rename reads neither path ahead again, and then opens the card, whose
+ * configuration is read behind it with no reload. Both paths go over HTTP, since neither is a `live` read (kept.svelte.ts).
  *
  * The agent is the spec's own, and it is no test agent while the grid shows, since the grid lists none of those (server/threads.ts
  * `agents`). The spec turns it into one as it archives it, so no owner list keeps it.
  *
- * Two reads ahead of one agent are at least `READ_AGAIN_MS` apart (read-ahead.ts), so the page's clock jumps that far instead of the spec
- * waiting 100 s. The rename comes after the jump because that order also holds on a real clock: on 11-29 a change 102 s after the first
- * read was read 61 ms later, while a change 1 s after it was not read in the next 115 s in 3 of 3 runs, a case this spec leaves out
- * (~/work/web-checks-daily/agents-spec/probe2.log and probe3.log).
+ * The page's clock jumps `READ_AGAIN_MS` before and after the rename, so the grid would have read the agent again under the rule before
+ * 12-03: on 11-29 a change 102 s after the first read was read 61 ms later (~/work/web-checks-daily/agents-spec/probe2.log).
  */
 
-/** The least time between two reads ahead of one agent, `READ_AGAIN_MS` in web/src/lib/api/read-ahead.ts. */
+/** The least time between two reads ahead of one item, `READ_AGAIN_MS` in web/src/lib/api/read-ahead.ts. */
 const READ_AGAIN_MS = 100_000;
 
 type Listed = { id: string; name: string; updatedAt: number };
@@ -43,7 +42,7 @@ function readsOf(page: Page, agent: string): { config: number; for: number } {
   return reads;
 }
 
-test("an agent renamed while the Agents grid shows has its configuration and For list read ahead again, with no reload", async ({ page, request }) => {
+test("an agent renamed while the Agents grid shows is not read ahead again, and its configuration is read when its card opens, with no reload", async ({ page, request }) => {
   const agent = (await (await request.post("/api/agents", { data: { name: uniqueName("spec ahead again") } })).json()) as Listed;
   const room = roomOf(agent.id);
   const reads = readsOf(page, agent.id);
@@ -57,16 +56,21 @@ test("an agent renamed while the Agents grid shows has its configuration and For
 
     await page.clock.fastForward(READ_AGAIN_MS);
     const before = await listed(request, agent.id);
-    expect(reads, "an agent that did not change is not read again").toEqual({ config: 1, for: 1 });
 
     // The rename goes the way the page's own does (client.ts `renameAgent`), and the grid hears of it over the live socket.
     const renamed = uniqueName("spec ahead renamed");
     expect((await request.patch(`/api/c/${room}`, { data: { name: renamed } })).ok()).toBe(true);
     expect((await listed(request, agent.id)).updatedAt).toBeGreaterThan(before.updatedAt);
     await expect(card(page, agent)).toContainText(renamed);
+    await page.clock.fastForward(READ_AGAIN_MS);
+    // Under the rule before 12-03 the second reads left within 61 ms of the change; 2 s of real time leaves them room to show.
+    await page.waitForTimeout(2_000);
+    expect(reads, "the rename reads neither path ahead again").toEqual({ config: 1, for: 1 });
 
-    await expect.poll(() => reads, { message: "the renamed agent's configuration and For list are read ahead a second time" }).toEqual({ config: 2, for: 2 });
-    await expect(page).toHaveURL(/#\/agents$/);
+    await card(page, agent).click({ position: { x: 40, y: 120 } });
+    await expect(page).toHaveURL(new RegExp(`#/agents/${encodeURIComponent(agent.id)}`));
+    await expect(agentPage(page)).toContainText(renamed);
+    await expect.poll(() => reads.config, { message: "the opened card reads its configuration behind what it shows" }).toBe(2);
     expect(await page.evaluate(() => (window as unknown as { sameLoad?: true }).sameLoad), "the page did not load again").toBe(true);
   } finally {
     await request.patch(`/api/c/${room}`, { data: { archived: true, test: true } });
