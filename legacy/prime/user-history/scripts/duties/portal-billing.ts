@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { DutyMetric, FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { checkCleanup } from "./test-org-cleanup.ts";
@@ -475,17 +475,25 @@ async function prodSha(): Promise<string> {
   return commit;
 }
 
-/** `source` with each `@convex/<path>` import pointed at a temp copy of that convex file at `sha` (operations.ts reads its prices from convex/apiPortal/operationPrices.ts since f5adac8742). */
-export async function inlineConvexImports(source: string, sha: string, dir: string, signal: AbortSignal): Promise<string> {
-  let out = source;
-  for (const spec of new Set([...source.matchAll(/from\s+['"](@convex\/[^'"]+)['"]/g)].map(match => match[1]!))) {
-    const rel = spec.slice("@convex/".length);
+/**
+ * `source` with each `@convex/<path>` import pointed at a temp copy of that convex file at `sha` (operations.ts reads its prices from
+ * convex/apiPortal/operationPrices.ts since f5adac8742). `from` is the convex path of `source` when it is a convex file, so its relative
+ * imports resolve too: operationPrices.ts imports './pageItems.json' since auto-sns-agent 3d052840ae (12-03).
+ */
+export async function inlineConvexImports(source: string, sha: string, dir: string, signal: AbortSignal, from?: string): Promise<string> {
+  const targets = new Map<string, string>();
+  for (const spec of new Set([...source.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(match => match[1]!))) {
+    const relative = spec.startsWith(".") && from !== undefined;
+    if (!spec.startsWith("@convex/") && !relative) continue;
+    const rel = relative ? posix.join(posix.dirname(from), spec) : spec.slice("@convex/".length);
     const path = /\.(ts|json)$/.test(rel) ? rel : `${rel}.ts`;
     const copy = join(dir, "convex", path.replaceAll("/", "__"));
-    await writeFile(copy, await inlineConvexImports(await sh(`git show ${sha}:convex/${path}`, REPO, signal), sha, dir, signal));
-    out = out.replaceAll(spec, pathToFileURL(copy).href);
+    const text = await sh(`git show ${sha}:convex/${path}`, REPO, signal);
+    await writeFile(copy, path.endsWith(".json") ? text : await inlineConvexImports(text, sha, dir, signal, path));
+    targets.set(spec, pathToFileURL(copy).href);
   }
-  return out;
+  return source.replace(/(from\s+['"])([^'"]+)(['"])/g, (whole, open: string, spec: string, close: string) =>
+    targets.has(spec) ? `${open}${targets.get(spec)}${close}` : whole);
 }
 
 /** The commit staging-api.virev.ai serves, from the `revision` its GET /health names (the staging land sha its image was built from). */
