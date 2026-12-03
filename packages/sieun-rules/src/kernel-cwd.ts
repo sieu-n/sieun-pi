@@ -39,7 +39,17 @@ function kernelCwdIn(dir: string | null): string | null {
 	}
 }
 
-/** Where an ipython cell starts: the kernel's reported cwd, else ctx.cwd, else this process's cwd. A stale ctx throws on every read. */
+/**
+ * The context field that names where a cell started, for a check that runs after the cell, when the kernel's report already names where
+ * it ended. pi-host's `rules.ts` notes cellStart before the call and passes it to the scoped rule check in `afterTool`. A 3-day scan of
+ * us-metal02's threads on 12-03 found 41 cells read from their end folder, a relative os.chdir among them applied twice.
+ */
+export const CELL_START = "rlmCellStart";
+
+/**
+ * Where an ipython cell starts: the start noted before it ran (CELL_START), else the kernel's reported cwd, else ctx.cwd, else this
+ * process's cwd. A stale ctx throws on every read.
+ */
 export function cellStart(ctx: unknown): string {
 	const read = <T>(get: () => T): T | undefined => {
 		try {
@@ -48,6 +58,8 @@ export function cellStart(ctx: unknown): string {
 			return undefined;
 		}
 	};
+	const noted = read(() => (ctx as Record<string, unknown> | null | undefined)?.[CELL_START]);
+	if (typeof noted === "string") return noted;
 	return kernelCwdIn(read(() => contextSessionDir(ctx)) ?? null) ?? read(() => (ctx as { cwd?: string } | null | undefined)?.cwd) ?? process.cwd();
 }
 
