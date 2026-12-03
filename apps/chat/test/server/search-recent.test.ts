@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import type { SearchResult } from "../../web/src/lib/api/types.ts";
 import { FIXTURE_IDS as ids } from "../../server/fixture/seed.ts";
-import { NO_FILTERS } from "../../web/src/pages/search/filters.ts";
+import { filterQuery, NO_FILTERS, type Filters } from "../../web/src/pages/search/filters.ts";
 import { entryOf, LocalFeed, localHits } from "../../web/src/pages/search/local-index.ts";
 import type { Meili } from "../../server/meili.ts";
 import { start, type Running } from "./helpers.ts";
@@ -15,6 +15,9 @@ import { start, type Running } from "./helpers.ts";
 let s: Running;
 before(async () => {
   s = await start();
+  // These tests check what a read holds, not how fast Meilisearch answers: at a load average of 546 on 12-03 its answers passed the 1 s wait
+  // and whole reads came from memory with no owner input. The partial test sets its own short wait.
+  (s.app.searchEngine as unknown as { meiliWaitMs: number }).meiliWaitMs = 60_000;
   await s.app.searchEngine.settled();
 });
 after(() => s.close());
@@ -79,8 +82,15 @@ test("brief=1 gives the same hits and total without their longer text", async ()
   const long = "relay ".repeat(100);
   assert.equal((await s.send("POST", `/api/c/${ids.cutoverChannel}/send`, { text: long, requestId: "recent-brief-1" })).status, 200);
   await s.app.searchEngine.settled();
-  const full = await s.get<SearchResult>("/api/search?q=relay&limit=100");
-  const brief = await s.get<SearchResult>("/api/search?q=relay&limit=100&brief=1");
+  // The fixture's agents answer the post in the channel, and on 12-03 frontend bro's answer was indexed between the two reads in 4 of 9 runs
+  // on a busy box, also with both reads cut at one time. So the pair is read again until no answer lands between them.
+  let full: SearchResult, brief: SearchResult;
+  for (let round = 0; ; round++) {
+    full = await s.get<SearchResult>("/api/search?q=relay&limit=100");
+    brief = await s.get<SearchResult>("/api/search?q=relay&limit=100&brief=1");
+    if (round === 4 || brief.hits.map(h => h.id).join() === full.hits.map(h => h.id).join()) break;
+    await s.app.searchEngine.settled();
+  }
   assert.ok(full.hits.some(h => h.text !== undefined));
   assert.ok(brief.hits.every(h => h.text === undefined));
   assert.deepEqual(brief.hits, full.hits.map(({ text: _text, ...hit }) => hit));
@@ -106,7 +116,42 @@ test("a page read while Meilisearch does not answer is marked partial, since mem
     engine.meili.call = call;
     engine.meiliWaitMs = wait;
   }
-  const again = await s.get<SearchResult>("/api/search/recent?limit=100");
+  // A whole read: on a busy box the fixture's agents had written 100 posts after the last owner input by now (3 of 4 runs on 12-03).
+  const again = await s.get<SearchResult>("/api/search/recent");
   assert.equal(again.partial, undefined);
   assert.ok(again.hits.some(h => h.kind === "message" && h.role === "owner"));
+});
+
+test("for each place the page's own rows for a word are the server's rows among the feed's messages, so his first rows do not change when it answers", async () => {
+  const word = `zqagree${Math.random().toString(36).slice(2, 8)}`;
+  const say = async (conversation: string, where: string) =>
+    assert.equal((await s.send("POST", `/api/c/${encodeURIComponent(conversation)}/send`, { text: `${word} in ${where}`, requestId: `agree-${where}-${word}` })).status, 200);
+  await say(ids.cutoverChannel, "a channel");
+  await say(`${ids.vent}:14`, "a job");
+  await say(ids.solo, "his own chat");
+  await s.app.searchEngine.settled();
+  const feed = new LocalFeed();
+  let before: string | undefined;
+  for (;;) {
+    const page = await s.get<SearchResult>(`/api/search/recent?limit=100${before ? `&before=${before}` : ""}`);
+    feed.add(page.hits);
+    if (page.nextCursor === undefined) break;
+    before = page.nextCursor;
+  }
+  const inFeed = new Set(feed.entries().map(entry => entry.hit.id));
+  const rows: Record<string, number> = {};
+  const cases: [string, Filters][] = [
+    ["default", NO_FILTERS], ["jobs", { ...NO_FILTERS, place: ["jobs"] }], ["solo", { ...NO_FILTERS, place: ["solo"] }],
+    ["every place", { ...NO_FILTERS, place: ["channels", "dms", "solo", "jobs", "tools"] }],
+  ];
+  for (const [name, filters] of cases) {
+    const local = localHits([], feed.entries(), { q: word, filters, limit: 100 }).map(h => h.id).sort();
+    const query = filterQuery(filters);
+    const server = await s.get<SearchResult>(`/api/search?${new URLSearchParams({ q: word, limit: "100", ...(query.place ? { place: query.place.join(",") } : {}) })}`);
+    assert.deepEqual(local, server.hits.map(h => h.id).filter(id => inFeed.has(id)).sort(), name);
+    rows[name] = local.length;
+  }
+  // The fixture's agents answer in the channel too, so the default rows hold their replies with the word beside his post.
+  assert.ok(rows.default! >= 1 && rows.jobs! >= 1 && rows.solo! >= 1, JSON.stringify(rows));
+  assert.equal(rows["every place"], rows.default! + rows.jobs! + rows.solo!, JSON.stringify(rows));
 });
