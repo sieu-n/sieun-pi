@@ -272,6 +272,9 @@ describe("boards", () => {
   });
 
   test("a moved Prime chat gets its board, duties, runs and check-in interval in one call", async () => {
+    // A new agent's first check-in is hours away, so no run of its own joins the imported ones. The fixture's agents are due a check-in at
+    // once, and on 12-03 one landed on the frontend thread before the import in 4 of 9 runs of this file at a box load of 350 to 420.
+    const moved = (await s.send("POST", "/api/agents", { name: "moved prime chat" })).body as { id: string; thread: string };
     const prime = mkdtempSync(join(tmpdir(), "prime-chat-"));
     const id = "01a14dd5-e9d3-705d-bd63-245c21b2eee2";
     mkdirSync(join(prime, "boards"));
@@ -285,17 +288,17 @@ describe("boards", () => {
     writeFileSync(join(prime, "duties", `${id}.runs.jsonl`), [run(10, 100), run(20, 90), JSON.stringify({ duty: "checkin", at: 30, verdict: "met", metrics: {} })].join("\n"));
     writeFileSync(join(prime, "check-in-settings.json"), JSON.stringify({ [id]: { everyMs: 21_600_000 } }));
     s.app.config.sharedDir = prime;
-    const result = await s.send("POST", `/api/threads/${ids.frontend}/import-prime`, { prime: id });
+    const result = await s.send("POST", `/api/threads/${moved.thread}/import-prime`, { prime: id });
     // Prime's check-in run comes along beside the duty's two runs, and the check-in view lists it.
     assert.deepEqual(result.body, { board: true, duties: 1, runs: 3, checkInMs: 21_600_000 });
-    const view = await s.get(`/api/threads/${ids.frontend}/board`);
+    const view = await s.get(`/api/threads/${moved.thread}/board`);
     assert.equal(view.board.plan[0].text, "Moved step");
-    const duties = await s.get(`/api/threads/${ids.frontend}/duties`);
+    const duties = await s.get(`/api/threads/${moved.thread}/duties`);
     assert.deepEqual(duties.duties[0].runs.map((run: any) => [run.at, run.lights[0].color]), [[20, "red"], [10, "green"]]);
-    const checkIn = await s.get(`/api/threads/${ids.frontend}/check-in`);
+    const checkIn = await s.get(`/api/threads/${moved.thread}/check-in`);
     assert.equal(checkIn.everyMs, 21_600_000);
     assert.equal(checkIn.runs.at(-1).at, 30);
-    assert.ok((await s.get("/api/for-you")).items.some((i: any) => i.chatId === agents.frontend && i.todo.text === "Moved ask"));
+    assert.ok((await s.get("/api/for-you")).items.some((i: any) => i.chatId === moved.id && i.todo.text === "Moved ask"));
   });
 
   test("a duty run runs its helper, records the run with its lights, and starts a duty job whose answer reaches the chat", async () => {
