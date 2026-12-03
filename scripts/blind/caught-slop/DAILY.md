@@ -35,10 +35,10 @@ The duty's helper line is `cd ~/.local/share/sieun-pi-apps-chat/current/apps/cha
 
 ## The duty job's steps
 
-1. Run `daily.py start` and act on its exit code, as the table below says. On exit 0, run the printed `board.own` and `board.wake` lines and end the turn.
-2. When `result.json` exists, check that `missing_runs` is empty, each run's `agent_archived` is true, `copy_left` is false and `pending_wakes` is empty, and that `~/work/trees` holds no copy.
-3. Run `rows-template`, then start one reader subagent per run with the text `reader-brief` prints.
-4. Check each reader's row against its `read.md` and the patch yourself, then write the rows into `rows.json`.
+1. Start one subagent for the round. It runs `daily.py start` and acts on its exit code, as the table below says. On exit 0, it runs the printed `board.own` and `board.wake` lines and ends its turn.
+2. When `result.json` exists, that subagent checks that `missing_runs` is empty, each run's `agent_archived` is true, `copy_left` is false and `pending_wakes` is empty, and that `~/work/trees` holds no copy. Then it reports.
+3. Run `rows-template`, then start one reader subagent per run with the text `reader-brief` prints. A reader works from calls, results, posts, briefs, reports and the patch, and never reads or quotes a session's private reasoning.
+4. Check each reader's row against its `read.md` and the patch yourself, then write the rows into `rows.json` and delete the reader.
 5. Call the duty's `run` to refresh the card.
 6. Send each miss to agent factory's work thread as a message with the run's row, and never fix it inside the duty job.
 
