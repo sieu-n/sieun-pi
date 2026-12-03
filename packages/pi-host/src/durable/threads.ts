@@ -1480,7 +1480,9 @@ export class DurableThreads {
       this.onWake(open, open.harness.wake());
       this.log(`${id} archived: aborted its runs${left.length ? ` and ${left.length} tasks its root's abort did not reach` : ""}`);
     }
-    await this.options.rlm?.endThread(id, this.fileOf(id));
+    // The agent's ref, so a test agent's job end reads its ~/scratch records as its own folder's (`fence-owned.ts`).
+    const agent = parseAgentRef(await this.docGet(id, AGENT_REF_DOC).catch(() => null)) ?? undefined;
+    await this.options.rlm?.endThread(id, this.fileOf(id), agent);
   }
 
   /**

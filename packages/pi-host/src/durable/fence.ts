@@ -108,6 +108,9 @@ export function overlaid(fence: Pick<Fence, "overlays" | "scratch" | "writable">
  */
 export interface PrivateScratch { at: string; dir: string }
 
+/** The name of a test agent's own ~/scratch folder in its agent folder (`PrivateScratch`), which `ownedInOwnScratch` maps records to too. */
+export const OWN_SCRATCH = ".scratch";
+
 /** The path in the agent's own ~/scratch for `path` held by pi-host's own process, or undefined when `path` is outside it or bound as is. */
 export function scratched(fence: Pick<Fence, "scratch" | "writable">, path: string): string | undefined {
   if (!fence.scratch) return undefined;
@@ -416,7 +419,7 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   if (scratch) made.push(...DATA_ROOTS.map(root => join(root, "scratch", scratch)).filter(existsSync));
   const homeScratch = realOf(join(home, "scratch"));
   // On Linux its own ~/scratch (`PrivateScratch`), made before the fence as the folders above are.
-  const own = platform === "linux" ? join(agent.dir, ".scratch") : undefined;
+  const own = platform === "linux" ? join(agent.dir, OWN_SCRATCH) : undefined;
   if (own) for (const dir of [homeScratch, own]) mkdirSync(dir, { recursive: true });
   const cwd = scope.cwd && realOf(resolve(scope.cwd));
   const writable = [

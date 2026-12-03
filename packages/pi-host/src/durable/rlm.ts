@@ -49,7 +49,7 @@ import piRlm, { baseEnv, BUSY_NO_UI, cellImages, formatCell, KERNEL_RESET, notic
 import type { Leftovers, LeftoverSource } from "../../../../legacy/prime/user-history/src/job-leftovers.ts";
 import { withKernelGuard } from "../../../sieun-rules/src/kernel-guard.ts";
 import { enabled } from "../../../sieun-rules/src/log.ts";
-import { agentName, conversationHarnessDir, dropAgentRole, harnessSessionOf, testGlobalHarnessDir, threadAgent } from "./agent-profile.ts";
+import { agentName, type AgentRef, conversationHarnessDir, dropAgentRole, harnessSessionOf, testGlobalHarnessDir, threadAgent } from "./agent-profile.ts";
 import { getGlobalHarnessStateDir } from "./vendor/prime-harness.ts";
 import { CHAT_URL_ENV, ChatApp, DEFAULT_CHAT_URL } from "./chat-app.ts";
 import { agentIdOf, artifactDirOf, childEnded, childWakes, childWork, closingThreads, DeliverTask, jobChain, RlmChildDoc, sessionOf, textOfMessage, type RlmChild } from "./children.ts";
@@ -71,6 +71,7 @@ import { refineModule } from "./refine.ts";
 import { stablePath } from "./release-path.ts";
 import { ownerTag } from "./owner-tag.ts";
 import { fencedRelaySocket } from "./fence.ts";
+import { ownedInOwnScratch } from "./fence-owned.ts";
 import { fenceCommand, fenceEnv, testFence } from "./test-fence.ts";
 import { track } from "../loop-stall.ts";
 import { hostApi } from "../api.ts";
@@ -1117,7 +1118,7 @@ export class DurableRlm {
       if (id !== child.id && (await harness.snapshot(LiveDoc, id as ConversationId, context))?.run) continue;
       if (id !== child.id) await this.closeSlot(slot.thread.id, id);
       closed.push(id);
-      await this.endJob(slot.thread.id, slot.thread.file, id);
+      await this.endJob(slot.thread.id, slot.thread.file, id, await threadAgent(harness, context));
     }
     await this.stopUnits(slot.thread.id, child.id, "removed", closed);
     return { ...row, status: "completed", active_session_id: null };
@@ -1145,10 +1146,12 @@ export class DurableRlm {
    * folders, keeping a path a process still uses. Before this, a pi job's end deleted nothing, and on 11-03 jobs 24920 and 24956 of thread
    * 72ba1ed2 left their folders. A failure is logged and never fails the delete or archive.
    */
-  async endJob(threadId: string, threadFile: string, conversation: number): Promise<Leftovers | undefined> {
+  async endJob(threadId: string, threadFile: string, conversation: number, agent?: Pick<AgentRef, "test" | "dir">): Promise<Leftovers | undefined> {
     const session = harnessSessionOf(threadId, conversation);
     try {
       const leftovers = await import("../../../../legacy/prime/user-history/src/job-leftovers.ts");
+      // A test agent's ~/scratch paths name its own folder, never a real ~/scratch folder of the same name (`fence-owned.ts`).
+      if (agent?.test) await ownedInOwnScratch((await leftovers.sessionTree(artifactDirOf(threadFile, threadId, conversation))).ownedFiles, agent.dir);
       // Tracked, so a stall line names a job end that runs outside rlm.delete_subagent, such as an archive's (`endThread`).
       const left = await track("job end", session, () => leftovers.endLeftovers(this.options.leftovers ?? leftovers.leftoverSource, artifactDirOf(threadFile, threadId, conversation), session));
       if (left.owned.length || left.units.length || left.kept?.length) this.log(`${session} ended: deleted ${left.owned.join(", ") || "nothing"}${left.units.length ? `, stopped ${left.units.join(", ")}` : ""}${left.kept?.length ? `, kept ${left.kept.join("; ")}` : ""}`);
@@ -1179,7 +1182,7 @@ export class DurableRlm {
    * units that still hold its processes, each kernel's scope and each service it started with `systemd-run` (`thread-units.ts`), and every
    * conversation that has a session folder ends as a removed job does (`endJob`). It reaches the same end however often it runs.
    */
-  async endThread(threadId: string, threadFile: string): Promise<void> {
+  async endThread(threadId: string, threadFile: string, agent?: Pick<AgentRef, "test" | "dir">): Promise<void> {
     await this.endKernels(threadId).catch(error => this.log(`${threadId}: its kernels did not end: ${error instanceof Error ? error.message : String(error)}`));
     const units = await stopThreadUnits(threadId).catch(error => {
       this.log(`${threadId}: its units were not read: ${error instanceof Error ? error.message : String(error)}`);
@@ -1191,7 +1194,7 @@ export class DurableRlm {
     const dir = join(dirname(dirname(threadFile)), "session-artifacts");
     for (const entry of existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : []) {
       const conversation = entry.isDirectory() && entry.name.startsWith(prefix) ? Number(entry.name.slice(prefix.length)) : NaN;
-      if (Number.isInteger(conversation) && conversation > 0) await this.endJob(threadId, threadFile, conversation);
+      if (Number.isInteger(conversation) && conversation > 0) await this.endJob(threadId, threadFile, conversation, agent);
     }
   }
 
