@@ -15,6 +15,9 @@
     opacity: 0.7;
     animation: spin 0.7s linear infinite;
   }
+  :global(:root.typing) .spinner {
+    animation-play-state: paused;
+  }
   @keyframes spin {
     to {
       transform: rotate(360deg);

@@ -62,6 +62,9 @@
     background: conic-gradient(var(--text-standard) 25%, var(--affordance-subtle) 0);
     animation: upload-ring-turn 1s linear infinite;
   }
+  :global(:root.typing) .ring:indeterminate {
+    animation-play-state: paused;
+  }
   @media (prefers-reduced-motion: reduce) {
     .ring:indeterminate {
       animation-duration: 6s;

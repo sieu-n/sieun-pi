@@ -176,6 +176,9 @@
   .working :global(i) {
     animation: hop 1.2s ease-in-out infinite;
   }
+  :global(:root.typing) .working :global(i) {
+    animation-play-state: paused;
+  }
   .working :global(i:nth-child(2)) {
     animation-delay: 0.15s;
   }

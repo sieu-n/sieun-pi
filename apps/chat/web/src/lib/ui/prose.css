@@ -587,6 +587,10 @@
   background: currentColor;
   animation: caret 1s steps(1) infinite;
 }
+:root.typing .prose.streaming > :last-child::after,
+:root.typing .prose.streaming:empty::after {
+  animation-play-state: paused;
+}
 @keyframes caret {
   50% {
     opacity: 0;

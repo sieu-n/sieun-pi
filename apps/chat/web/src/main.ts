@@ -11,6 +11,7 @@ import { warmMarkdown } from "$lib/ui/markdown";
 import { openLinksOutside } from "$lib/shell/desktop";
 import { watchInputDelay, firstScreen } from "$lib/input-delay";
 import { pageOf, loadPagesAfter } from "$lib/shell/lazy-pages.svelte";
+import { stillWhileTyping } from "$lib/typing-still";
 
 // The page load's marks (input-delay.ts `LoadMarks`): the bundle has run, the kept pages are read, and the views are mounted.
 performance.mark("main");
@@ -42,4 +43,5 @@ performance.mark("main:mount");
 openLinksOutside();
 storeFirstViewAhead();
 watchInputDelay();
+stillWhileTyping();
 loadPagesAfter(firstScreen);

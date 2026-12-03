@@ -21,6 +21,9 @@
     background-size: 200% 100%;
     animation: shimmer 1.6s ease-in-out infinite;
   }
+  :global(:root.typing) .skeleton {
+    animation-play-state: paused;
+  }
   @keyframes shimmer {
     from {
       background-position: 100% 0;

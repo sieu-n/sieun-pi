@@ -43,6 +43,9 @@
   .waiting i {
     animation: breathe 2.4s ease-in-out infinite;
   }
+  :global(:root.typing) i {
+    animation-play-state: paused;
+  }
   @keyframes fade {
     0%,
     80%,
