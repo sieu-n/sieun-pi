@@ -246,7 +246,9 @@ async function definitionDates(
 /**
  * When the definition `name` in `file` changed after `checked`, on the first-parent history of the pinned HEAD: the first and
  * newest commit that changed its text while the pinned text differs; `missing` when the pinned commit lacks it, null when
- * unchanged. A `sieun-pi:<path>::<name>` ref reads its repo this way.
+ * unchanged. A `sieun-pi:<path>::<name>` ref reads its repo this way, through the report's one `git cat-file --batch` per repo (`reader`),
+ * because one `git show` process per commit per ref took 135 of the engine's 428 s at load 140 on 2026-12-03, and the dream precheck
+ * timed out at 900 s twice that day at load 450.
  */
 async function definitionChange(
 	root: string,
@@ -254,9 +256,9 @@ async function definitionChange(
 	file: string,
 	name: string,
 	checked: number,
+	reader: RepoReader,
 ): Promise<'missing' | { first: number; newest: number } | null> {
-	const at = async (rev: string): Promise<string | null> =>
-		definitionCode(await git(root, ['show', `${rev}:${file}`]).catch(() => null), name, file);
+	const at = (rev: string): Promise<string | null> => reader.definitionAt(rev, file, name);
 	const head = await at(pin.sha);
 	if (head === null) return 'missing';
 	const after = (
@@ -714,7 +716,7 @@ async function pageEvaluator(
 				if (!at) return null;
 				const siblingSymbol = symbolRef(sibling.path);
 				if (siblingSymbol) {
-					const change = await definitionChange(at.root, at.pin, siblingSymbol.file, siblingSymbol.name, checked);
+					const change = await definitionChange(at.root, at.pin, siblingSymbol.file, siblingSymbol.name, checked, readerOf(at.root));
 					if (change === 'missing') return { ref, modified: MISSING };
 					return change
 						? { ref, modified: new Date(change.newest).toISOString(), since: new Date(change.first).toISOString() }
