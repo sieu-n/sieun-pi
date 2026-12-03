@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const USAGE = `usage: node components/prime-relay/install.mjs --ref <commit> [--listen <tailnet ip>] [--port 7790] [--daemon-socket <path>]
 
-Copies relay.mjs, host-stats.ts, rig-cpu.ts, cpu-groups.ts, kernel-read.ts, metrics-push.ts, slim-snapshot.mjs, line-delta.ts, deflate.ts, owner-turn.mjs, first-prompt.mjs and sieun-pi's worker-footprint.py from <commit> to ~/.local/share/prime-relay/components/prime-relay and utils/http1-fetch beside it with npm ci, writes ~/.config/prime-relay/relay.json and a token file when they are missing, adds the default read roots (sessions, session-artifacts, logs, browser-chat/prompts, update-restarts) to it,
+Copies relay.mjs, host-stats.ts, rig-cpu.ts, cpu-groups.ts, kernel-read.ts, metrics-push.ts, slim-snapshot.mjs, line-delta.ts, deflate.ts, first-chars.ts, owner-turn.mjs, first-prompt.mjs and sieun-pi's worker-footprint.py from <commit> to ~/.local/share/prime-relay/components/prime-relay and utils/http1-fetch beside it with npm ci, writes ~/.config/prime-relay/relay.json and a token file when they are missing, adds the default read roots (sessions, session-artifacts, logs, browser-chat/prompts, update-restarts) to it,
 and (re)starts the service: prime-relay.service (systemd --user) on Linux, com.sieun.prime-relay (launchd) on macOS.
 Flags given on the command line overwrite the matching relay.json keys. Prints the health of the running relay.`;
 
@@ -113,7 +113,7 @@ function main() {
   // The files keep the repo's layout under share, because relay.mjs imports ../../utils/http1-fetch/http1-fetch.mjs first.
   const dir = join(share, "components/prime-relay");
   const script = join(dir, "relay.mjs");
-  for (const file of ["host-stats.ts", "rig-cpu.ts", "cpu-groups.ts", "kernel-read.ts", "metrics-push.ts", "slim-snapshot.mjs", "line-delta.ts", "deflate.ts", "owner-turn.mjs", "first-prompt.mjs"])
+  for (const file of ["host-stats.ts", "rig-cpu.ts", "cpu-groups.ts", "kernel-read.ts", "metrics-push.ts", "slim-snapshot.mjs", "line-delta.ts", "deflate.ts", "first-chars.ts", "owner-turn.mjs", "first-prompt.mjs"])
     writeAtomic(join(dir, file), show(`components/prime-relay/${file}`), 0o644);
   // POST /v1/watch runs sieun-pi's worker footprint helper on this box for the chat service on another box.
   writeAtomic(join(dir, "worker-footprint.py"), show("legacy/prime/user-history/src/worker-footprint.py"), 0o644);

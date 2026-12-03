@@ -1,4 +1,4 @@
-// Guards the 12-03 slow Mac full lists: from 04:06Z the Mac reached us-metal02 only through Tailscale's hkg DERP relay, and the chat service's 30 min full list of its 2,879 sessions, 7.1 MB of JSON, took 72 to 475 s (256.8 s at 08:18Z) against 12 to 30 s on 12-02. Deflated, that answer is 0.78 MB.
+// Guards the 12-03 slow Mac full lists: from 04:06Z the Mac reached us-metal02 only through Tailscale's hkg DERP relay, and the chat service's 30 min full list of its 2,879 sessions took 72 to 475 s (256.8 s at 08:18Z) against 12 to 30 s on 12-02. us-metal02's own 117.0 MB full list went as 18.3 MB deflated.
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtemp, writeFile } from "node:fs/promises";
@@ -12,7 +12,7 @@ import { HostBridge, type Host } from "../src/hosts.ts";
 const RELAY = "../../../../components/prime-relay/relay.mjs";
 const { createRelay } = await import(RELAY) as { createRelay: (config: { listen: string; port: number; daemonSocket: string; roots: string[]; token: string }) => Server };
 
-/** Rows shaped like the Mac's full list: a job brief as firstMessage, the bulk of the bytes there (4.8 of 7.1 MB on 12-03), and the usual fields. */
+/** Rows shaped like a full list: a job brief as firstMessage, the bulk of the bytes there (107.0 of 117.0 MB on us-metal02 on 12-03), and the usual fields. */
 function rows(count: number): unknown[] {
   const briefs = [
     "You are a fix job of the chat AI harness developer environment VP for plan step p%d under goal p706, duty d7. Work in poteto-mode and follow unslop.",

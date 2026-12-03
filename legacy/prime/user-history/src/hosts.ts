@@ -5,8 +5,10 @@ import { homedir, hostname as osHostname } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { Readable } from "node:stream";
 import { DEFLATE_HEADER, inflateStream } from "../../../../components/prime-relay/deflate.ts";
+import { FIRST_CHARS_HEADER } from "../../../../components/prime-relay/first-chars.ts";
 import { DELTA_HEADER, decodeLineDeltas } from "../../../../components/prime-relay/line-delta.ts";
 import type { AgentQueueKey } from "./chat-pool.ts";
+import { FIRST_TASK_CHARS } from "./first-task-chars.ts";
 import { waitedOnHost } from "./chat-latency.ts";
 import type { HostTool } from "./shared/types.ts";
 
@@ -289,8 +291,10 @@ export const REMOTE_HELLO_MS = 10_000;
  * A byte stream to the host's daemon socket through its relay: `socket` carries the commands to the daemon, and `lines` gives the daemon's
  * bytes as it wrote them. It asks for attach snapshots whose chunks but the last carry no image data (`slimSnapshots`), since this box reads a
  * session's older messages from its copy of the file: frontend bro's snapshot went from 8.7 MB to 1.9 MB. It asks for each message update as a
- * delta against the one before it (`encodeLineDeltas`), and for the whole stream deflated (`deflate.ts`), which `lines` inflates when the
- * relay's 101 answer says it deflated. Over the Mac's DERP link on 12-03 the 7.1 MB full list took 256.8 s, and deflated it is 0.78 MB.
+ * delta against the one before it (`encodeLineDeltas`), for each `list` row's firstMessage cut to the FIRST_TASK_CHARS the catalog keeps
+ * (`cutFirstMessages`), and for the whole stream deflated (`deflate.ts`), which `lines` inflates when the relay's 101 answer says it deflated.
+ * Over the Mac's DERP link on 12-03 its full list took 72.8 to 475.5 s. On us-metal02 the same list of 13,082 rows was 117.0 MB, 107.0 MB of
+ * it firstMessage, and it went as 18.3 MB deflated alone.
  */
 export type DaemonTunnel = { socket: Socket; lines: Readable; deflated: boolean };
 
@@ -298,7 +302,8 @@ export async function openDaemonTunnel(host: Host, timeoutMs = 10_000): Promise<
   const token = await hostToken(host);
   const opened = await new Promise<{ socket: Socket; deflated: boolean }>((resolve, reject) => {
     const request = httpRequest({ host: host.address, port: host.relayPort, path: "/v1/daemon", timeout: timeoutMs,
-      headers: { connection: "Upgrade", upgrade: UPGRADE, authorization: `Bearer ${token}`, [SLIM_HEADER]: "images", [DELTA_HEADER]: "1", [DEFLATE_HEADER]: "1" } });
+      headers: { connection: "Upgrade", upgrade: UPGRADE, authorization: `Bearer ${token}`, [SLIM_HEADER]: "images", [DELTA_HEADER]: "1", [DEFLATE_HEADER]: "1",
+        [FIRST_CHARS_HEADER]: String(FIRST_TASK_CHARS) } });
     request.on("upgrade", (response, socket, head) => {
       socket.setTimeout(0);
       if (head.length) socket.unshift(head);
