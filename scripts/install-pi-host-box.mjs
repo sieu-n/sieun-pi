@@ -6,7 +6,9 @@
  *   node scripts/install-pi-host-box.mjs --ref <commit> --checks-only
  *
  * 1. It exports the commit to ~/.local/share/pi-host/release-<sha7>, with its own node_modules in the root, packages,
- *    legacy/prime/user-history and utils/http1-fetch, and runs utils/http1-fetch/entries.test.mjs on it. A folder whose dependencies and package-lock.json match the current release or the sieun-pi runtime
+ *    legacy/prime/user-history, utils/http1-fetch and, on Linux, apps/chat, and runs utils/http1-fetch/entries.test.mjs on it. apps/chat's are for
+ *    the test files that start the chat app, such as reach-refusal.test.ts, which failed on release-c069088 with no sharp to import.
+ *    A folder whose dependencies and package-lock.json match the current release, the sieun-pi runtime or the live apps/chat release
  *    reuses that node_modules as hard links (Linux) or clones (APFS); any other folder gets `npm ci --ignore-scripts`.
  * 2. It boots the release on a temp socket with temp session, data and durable dirs, and asks `durable_threads` there. When the box runs
  *    pi-host-relay, it also starts the release's relay with the node of the relay's unit or plist, on 127.0.0.1 scratch ports in front of that
@@ -43,7 +45,8 @@ import { newest, prune } from "./release-prune.mjs";
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** utils/http1-fetch holds the undici that each service imports first (utils/http1-fetch/http1-fetch.mjs); a commit before it has none. */
-const DEP_DIRS = [".", "packages", "legacy/prime/user-history", "utils/http1-fetch"];
+// apps/chat only on Linux: its node_modules serve the release's test stage, and macOS runs no tests.
+const DEP_DIRS = [".", "packages", "legacy/prime/user-history", "utils/http1-fetch", ...(process.platform === "linux" ? ["apps/chat"] : [])];
 const LABEL = "com.sieun.pi-host";
 const UNIT = "pi-host.service";
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "NODE_PATH"].includes(key)));
@@ -207,9 +210,9 @@ const same = (a, b, name) => { try { return readFileSync(join(a, name)).equals(r
 /** package.json without its "pi" key, which install-runtime.mjs rewrites in a sieun-pi runtime release. */
 const deps = dir => { try { const { pi: _pi, ...rest } = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")); return JSON.stringify(rest); } catch { return undefined; } };
 
-/** A node_modules folder whose package.json and package-lock.json match `dir`'s, from the current release or the sieun-pi runtime. */
+/** A node_modules folder whose package.json and package-lock.json match `dir`'s, from the current release, the sieun-pi runtime or the live apps/chat release. */
 function donorModules(home, current, dir, staged) {
-  for (const base of [current, join(home, ".local/share/sieun-pi-runtime/current")]) {
+  for (const base of [current, join(home, ".local/share/sieun-pi-runtime/current"), join(home, ".local/share/sieun-pi-apps-chat/current")]) {
     const from = join(base, dir);
     if (!existsSync(join(from, "node_modules")) || deps(from) === undefined || deps(from) !== deps(staged) || !same(from, staged, "package-lock.json")) continue;
     return realpathSync(join(from, "node_modules"));
