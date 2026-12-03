@@ -111,7 +111,7 @@ test("a socket that opens again with nothing changed gets no sidebar or agents b
   await expect.poll(() => sockets.slice(opened).find(socket => socket.hello) !== undefined, { timeout: 30_000 }).toBe(true);
   const next = sockets.slice(opened).find(socket => socket.hello)!;
   const url = new URL(next.url).searchParams;
-  for (const param of ["sd", "ad", "td"]) expect(url.get(param), `the reopen names ${param}`).toMatch(/^[0-9a-f]+$/);
+  for (const param of ["sd", "ae", "te"]) expect(url.get(param), `the reopen names ${param}`).toMatch(/^[0-9a-f]+$/);
   expect(next.hello!.same ?? [], "the parts the page holds stay out").toEqual(expect.arrayContaining(["sidebar", "agents"]));
   for (const part of next.hello!.same ?? []) expect(part in next.hello!, `${part} is not sent`).toBe(false);
   await page.waitForTimeout(1_000);

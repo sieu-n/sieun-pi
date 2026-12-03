@@ -243,7 +243,7 @@ class Live {
         this.greeted = true;
         this.eventsSent = event.events;
         // The parts the page named as it holds them came as their names (shared/hello-parts.ts); each listener finds them in place.
-        if (event.same?.length) event = this.fill(event);
+        if (event.same?.length || event.delta) event = this.fill(event);
       }
       if (event.type === "items" && event.rev !== undefined) this.liveItems.whole(event.conversation, event.rev, event.items);
       else if (event.type === "items_delta") {
@@ -331,7 +331,7 @@ class Live {
     this.held = held;
   }
 
-  /** Puts back the parts a hello left out as the page holds them (`same`, shared/hello-parts.ts); the page that names their digests sets it. */
+  /** Puts back the parts a hello left out or sent in part (`same`, `delta`, shared/hello-parts.ts); the page that names their digests sets it. */
   private fill: (hello: Extract<LiveEvent, { type: "hello" }>) => Extract<LiveEvent, { type: "hello" }> = hello => hello;
   filling(fill: (hello: Extract<LiveEvent, { type: "hello" }>) => Extract<LiveEvent, { type: "hello" }>): void {
     this.fill = fill;

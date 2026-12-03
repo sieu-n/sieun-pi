@@ -67,7 +67,9 @@ import { parseLayout } from "../web/src/lib/api/shared/sidebar-layout.ts";
 import { answerTag } from "../web/src/lib/api/shared/answer-tag.ts";
 import { eventMark, type EventsSent } from "../web/src/lib/api/shared/event-marks.ts";
 import { parseMark, PARTIAL_LISTS, type PartialList } from "../web/src/lib/api/shared/hello-buckets.ts";
-import { HELLO_PARTS, PART_PARAM, partDigest, type HelloPart } from "../web/src/lib/api/shared/hello-parts.ts";
+import {
+  ENTRY_PARAM, ENTRY_PARTS, HELLO_PARTS, PART_PARAM, parseEntries, partDelta, partDigest, type HelloPart, type PartDelta,
+} from "../web/src/lib/api/shared/hello-parts.ts";
 import type { HeapSampler } from "./heap-report.ts";
 import { bucketItems, firstCut, helloLists, seenRows, type HelloBase, type HelloLists } from "./hello-lists.ts";
 import { ROW_MARKS, RowMarks } from "./row-marks.ts";
@@ -2390,9 +2392,20 @@ export class App {
       // The parts the page holds as the server would send them stay out (shared/hello-parts.ts).
       const parts = { sidebar: head.sidebar, agents: head.agents, times: lists.times };
       const same = HELLO_PARTS.filter(part => held.has(PART_PARAM[part]) && held.get(PART_PARAM[part]) === partDigest(part, parts[part]));
-      const messages = helloMessages(head, lists, this.helloPartChars, same);
+      // A page that names the agents and the times entry by entry gets only the entries it does not hold (`partDelta`).
+      const delta: PartDelta = {};
+      for (const part of ENTRY_PARTS) {
+        const entries = parseEntries(held.get(ENTRY_PARAM[part]));
+        if (!entries || same.includes(part)) continue;
+        const found = partDelta(part, entries, parts[part]);
+        if (found === "same") same.push(part);
+        else Object.assign(delta, { [part]: found });
+      }
+      const messages = helloMessages(head, lists, this.helloPartChars, same, delta);
       for (const message of messages) if (client.socket.readyState === WebSocket.OPEN) client.socket.send(message);
-      this.log(helloNote(messages, lists, first, helloPage(held, req)));
+      const sentChars = (part: HelloPart): number =>
+        same.includes(part) ? 0 : JSON.stringify(part === "agents" || part === "times" ? (delta[part] ?? parts[part]) : parts[part]).length;
+      this.log(helloNote(messages, lists, first, helloPage(held, req), { agents: sentChars("agents"), times: sentChars("times") }));
     });
     socket.on("message", data => {
       let command: LiveCommand;
@@ -2653,7 +2666,7 @@ export function helloPage(held: URLSearchParams, req: IncomingMessage | undefine
  * (`helloPage`). Until 12-02 no line gave a hello's size with its socket's age, and a walk's own pages measured hellos only after sockets of
  * 3 to 33 min, since releases came that often (p486).
  */
-export function helloNote(messages: readonly string[], lists: HelloLists, first: boolean, page: HelloPage): string {
+export function helloNote(messages: readonly string[], lists: HelloLists, first: boolean, page: HelloPage, partChars?: Record<"agents" | "times", number>): string {
   const chars = messages.reduce((sum, message) => sum + message.length, 0);
   const partial = lists.partial;
   const known = Object.fromEntries(Object.entries(page).filter(([, value]) => value !== undefined && value !== null));
@@ -2661,6 +2674,7 @@ export function helloNote(messages: readonly string[], lists: HelloLists, first:
     chars, parts: messages.length - 1, kind: first ? "first" : partial ? "partial" : "whole",
     ...(partial ? { buckets: Object.fromEntries(PARTIAL_LISTS.map(name => [name, partial[name]?.length ?? 0])) } : {}),
     ...(lists.rows ? { rowBuckets: Object.fromEntries(PARTIAL_LISTS.map(name => [name, Object.keys(lists.rows?.[name] ?? {}).length])) } : {}),
+    ...(partChars ? { partChars } : {}),
     ...known,
   })}`;
 }
@@ -2672,7 +2686,7 @@ export function helloNote(messages: readonly string[], lists: HelloLists, first:
  */
 export function helloMessages(
   head: Pick<Extract<LiveEvent, { type: "hello" }>, "type" | "me" | "sidebar" | "agents" | "events" | "rest" | "n" | "hosts"> | { type: "lists" }, lists: HelloLists, budget: number,
-  same: readonly HelloPart[] = [],
+  same: readonly HelloPart[] = [], delta: PartDelta = {},
 ): string[] {
   const empty = (): Record<PartialList, string[]> => ({ jobs: [], conversations: [] });
   const parts = [empty()];
@@ -2692,8 +2706,10 @@ export function helloMessages(
   const whole: Record<string, unknown> = { ...head, times: lists.times };
   // A part the page named as it holds it goes as its name in `same` (shared/hello-parts.ts).
   for (const part of same) delete whole[part];
+  // A part the page named entry by entry goes as the entries it does not hold (shared/hello-parts.ts `partDelta`).
+  for (const part of Object.keys(delta)) delete whole[part];
   const hello = JSON.stringify({
-    ...whole, ...(same.length ? { same } : {}), ...(lists.partial ? { partial: lists.partial } : {}), ...(lists.rows ? { rows: lists.rows } : {}), ...(lists.gone ? { gone: lists.gone } : {}),
+    ...whole, ...(same.length ? { same } : {}), ...(Object.keys(delta).length ? { delta } : {}), ...(lists.partial ? { partial: lists.partial } : {}), ...(lists.rows ? { rows: lists.rows } : {}), ...(lists.gone ? { gone: lists.gone } : {}),
     ...(rest.length ? { parts: rest.length } : {}),
   });
   return [`${hello.slice(0, -1)},${body(first!)}}`, ...rest.map(part => `{"type":"list_part",${body(part)}}`)];

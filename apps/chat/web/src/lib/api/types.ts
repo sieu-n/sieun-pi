@@ -10,7 +10,7 @@ import type { SkillScan } from "./shared/skills.ts";
 import type { ReviewEvent } from "./shared/skills-review.ts";
 import type { SavedSettings } from "./shared/owner-settings.ts";
 import type { ThreadTimes, Timed } from "./shared/hello-buckets.ts";
-import type { HelloPart } from "./shared/hello-parts.ts";
+import type { HelloPart, PartDelta } from "./shared/hello-parts.ts";
 import type { EventsSent } from "./shared/event-marks.ts";
 import type { JobFilter } from "./shared/agent-jobs.ts";
 import type { SidebarRows } from "./shared/sidebar-rows.ts";
@@ -1181,6 +1181,11 @@ export type LiveEvent =
      * before any listener reads the hello, so a listener always finds `sidebar`, `agents` and `times` (shared/hello-parts.ts).
      */
     same?: HelloPart[];
+    /**
+     * The agents and the thread times, for a page that named each entry's digest (`ae`, `te`) and holds the part otherwise: only the
+     * entries it does not hold. live.svelte.ts puts the part together before any listener reads the hello (shared/hello-parts.ts `applyDelta`).
+     */
+    delta?: PartDelta;
     rows?: Partial<Record<"jobs" | "conversations", Record<number, string>>>;
     gone?: Partial<Record<"jobs" | "conversations", string[]>>;
     /**

@@ -28,7 +28,7 @@ import { linksOnto, type BoxLinks } from "./shared/host-links.ts";
 import { bucketOf, markParam, mergeBuckets, mergeHello, untimed, type PartialList, type ThreadTimes, type Timed } from "./shared/hello-buckets.ts";
 import { boardAfterDelta, boardKey, boardsParam } from "./shared/board-delta.ts";
 import { sidebarAfter } from "./shared/sidebar-rows.ts";
-import { HELLO_PARTS, PART_PARAM, partDigest } from "./shared/hello-parts.ts";
+import { applyDelta, ENTRY_PARAM, entryDigests, PART_PARAM, partDigest } from "./shared/hello-parts.ts";
 import { AwayJobs } from "./away-threads.ts";
 import { SvelteMap } from "svelte/reactivity";
 import type {
@@ -714,7 +714,13 @@ class Global {
       // The sidebar, the agents and the thread times as the page holds them, which the hello leaves out when the server's are the same.
       const times = this.offered?.times;
       const parts = (this.offeredParts = this.ready && times && this.sidebar ? { sidebar: this.sidebar, agents: this.agents, times } : undefined);
-      const digests = parts ? Object.fromEntries(HELLO_PARTS.map(part => [PART_PARAM[part], partDigest(part, parts[part])])) : {};
+      // The agents and the times go entry by entry, so the hello carries only the entries that changed (shared/hello-parts.ts `partDelta`).
+      const digests = parts
+        ? {
+          [PART_PARAM.sidebar]: partDigest("sidebar", parts.sidebar), [ENTRY_PARAM.agents]: entryDigests("agents", parts.agents).join(""),
+          [ENTRY_PARAM.times]: entryDigests("times", parts.times).join(""),
+        }
+        : {};
       return { ...(lists ? { jobs: lists.jobs.held(), conversations: lists.conversations.held(), ...mark, ...digests } : { first: "1", open: openedThreads() }), boards: boardsParam(heldBoards()) };
     });
     live.filling(hello => {
@@ -722,6 +728,8 @@ class Global {
       if (!parts) return hello;
       const filled = { ...hello };
       for (const part of hello.same ?? []) Object.assign(filled, { [part]: parts[part] });
+      if (hello.delta?.agents) filled.agents = applyDelta("agents", parts.agents, hello.delta.agents);
+      if (hello.delta?.times) filled.times = applyDelta("times", parts.times, hello.delta.times);
       return filled;
     });
     live.on(event => {
