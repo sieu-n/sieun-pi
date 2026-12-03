@@ -22,12 +22,15 @@ const KEEP = 3000;
 /** The messages one read asks for: 100 of live's newest were 20.6 KB brotli on 12-02, about 0.17 s of his 1 Mbit link. */
 export const RECENT_PAGE = 100;
 
-/** What IndexedDB keeps: the newest hits, and whether they reach the oldest one the server gives. A kept array is a whole read from before the pages. */
-type Kept = { hits: Hit[]; end: boolean };
+/**
+ * What IndexedDB keeps: the newest hits, whether they reach the oldest one the server gives, and whether a page that came while
+ * Meilisearch did not answer may have left messages out (`gap`). A kept array is a whole read from before the pages.
+ */
+type Kept = { hits: Hit[]; end: boolean; gap?: true };
 const keptOf = (value: unknown): Kept | undefined => {
   if (Array.isArray(value)) return { hits: value as Hit[], end: true };
   const kept = value as Partial<Kept> | undefined;
-  return kept && Array.isArray(kept.hits) ? { hits: kept.hits, end: kept.end === true } : undefined;
+  return kept && Array.isArray(kept.hits) ? { hits: kept.hits, end: kept.end === true, ...(kept.gap ? { gap: true as const } : {}) } : undefined;
 };
 
 type Range = { after?: number; before?: number };
@@ -36,6 +39,12 @@ class RecentMessages {
   readonly feed = new LocalFeed();
   /** Whether the feed reaches down to the oldest message the server gives, so a refresh reads only newer ones. */
   private end = false;
+  /**
+   * A page came `partial`, from the server's memory while Meilisearch did not answer, which holds every room post and none of his own
+   * inputs to a thread (server/search.ts `recent`). Reading on from the newest message held would never bring them, so the next read walks
+   * every page again. On 12-02 one whole read like that gave 1,601 posts and none of his 193 inputs.
+   */
+  private gap = false;
   private reading: Promise<void> | undefined;
   /** The kept copy's read, which the first refresh waits for, so it asks only for what came after it. */
   private readonly restored: Promise<void> =
@@ -46,6 +55,7 @@ class RecentMessages {
         if (!kept) return;
         this.feed.add(kept.hits);
         this.end = kept.end;
+        this.gap = kept.gap === true;
       }, () => undefined);
 
   /** Reads what the feed lacks; a read while one runs is that read, and a failed read leaves what it read for the next one. */
@@ -64,7 +74,15 @@ class RecentMessages {
   private async read(): Promise<void> {
     const size = this.feed.entries().length;
     const end = this.end;
+    const gap = this.gap;
     try {
+      if (this.gap) {
+        this.gap = false;
+        this.end = false;
+        await this.walk({}, hits => this.feed.add(hits));
+        this.end = !this.gap;
+        return;
+      }
       const newest = this.feed.newest;
       if (newest !== undefined) this.feed.add(await this.walk({ after: newest }));
       if (!this.end) {
@@ -74,15 +92,15 @@ class RecentMessages {
           this.feed.add(hits);
           if (++pages === 1) this.keep();
         });
-        this.end = true;
+        this.end = !this.gap;
       }
     } finally {
-      if (this.feed.entries().length !== size || this.end !== end) this.keep();
+      if (this.feed.entries().length !== size || this.end !== end || this.gap !== gap) this.keep();
     }
   }
 
   private keep(): void {
-    void pageDb.put(CACHE, KEY, { hits: this.feed.entries().slice(0, KEEP).map(entry => entry.hit), end: this.end } satisfies Kept);
+    void pageDb.put(CACHE, KEY, { hits: this.feed.entries().slice(0, KEEP).map(entry => entry.hit), end: this.end, ...(this.gap ? { gap: true as const } : {}) } satisfies Kept);
   }
 
   /** The pages of `range`, newest first, until a page names no next one or KEEP messages came; `each` takes each page as it comes. */
@@ -91,6 +109,7 @@ class RecentMessages {
     let before = range.before;
     while (all.length < KEEP) {
       const result = await api.searchRecent({ ...range, before, limit: RECENT_PAGE });
+      if (result.partial) this.gap = true;
       all.push(...result.hits);
       each?.(result.hits);
       const next = result.nextCursor === undefined ? undefined : Number(result.nextCursor);

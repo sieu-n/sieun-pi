@@ -9,6 +9,7 @@ import type { SearchResult } from "../../web/src/lib/api/types.ts";
 import { FIXTURE_IDS as ids } from "../../server/fixture/seed.ts";
 import { NO_FILTERS } from "../../web/src/pages/search/filters.ts";
 import { entryOf, LocalFeed, localHits } from "../../web/src/pages/search/local-index.ts";
+import type { Meili } from "../../server/meili.ts";
 import { start, type Running } from "./helpers.ts";
 
 let s: Running;
@@ -86,4 +87,26 @@ test("brief=1 gives the same hits and total without their longer text", async ()
   assert.equal(brief.total, full.total);
   assert.ok(JSON.stringify(brief).length < JSON.stringify(full).length);
   assert.equal(entryOf(brief.hits[0]!).words.includes("relay"), true);
+});
+
+test("a page read while Meilisearch does not answer is marked partial, since memory holds no owner input, and a page after it is whole", async () => {
+  const whole = await s.get<SearchResult>("/api/search/recent");
+  assert.ok(whole.hits.some(h => h.kind === "message" && h.role === "owner"));
+  assert.equal(whole.partial, undefined);
+  const engine = s.app.searchEngine as unknown as { meili: Meili; meiliWaitMs: number };
+  const call = engine.meili.call.bind(engine.meili);
+  const wait = engine.meiliWaitMs;
+  engine.meili.call = (() => new Promise(() => undefined)) as Meili["call"];
+  engine.meiliWaitMs = 200;
+  try {
+    const memory = await s.get<SearchResult>("/api/search/recent?limit=100");
+    assert.equal(memory.partial, true);
+    assert.ok(memory.hits.every(h => h.kind === "post"), "memory holds the posts and none of the owner's inputs");
+  } finally {
+    engine.meili.call = call;
+    engine.meiliWaitMs = wait;
+  }
+  const again = await s.get<SearchResult>("/api/search/recent?limit=100");
+  assert.equal(again.partial, undefined);
+  assert.ok(again.hits.some(h => h.kind === "message" && h.role === "owner"));
 });

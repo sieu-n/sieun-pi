@@ -410,7 +410,11 @@ export class Search {
       .filter(hit => hit.role !== "system")
       .map(({ text, ...hit }) => ({ ...hit, snippet: text ?? hit.snippet }));
     const oldest = found.docs.at(-1)?.at;
-    return { hits, total: hits.length, ...(found.docs.length === limit && oldest !== undefined ? { nextCursor: String(oldest) } : {}) };
+    // A memory answer holds every room post and none of the thread entries only Meilisearch holds, his own inputs among them: on 12-02 a
+    // whole read that waited 1,141 ms past the engine's 1 s gave 1,601 posts and none of his 193 inputs. The page reads such a page again.
+    return {
+      hits, total: hits.length, ...(found.docs.length === limit && oldest !== undefined ? { nextCursor: String(oldest) } : {}), ...(found.partial ? { partial: true } : {}),
+    };
   }
 
   /**
