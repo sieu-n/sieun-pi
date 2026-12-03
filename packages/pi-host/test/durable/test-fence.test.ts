@@ -519,13 +519,20 @@ test("with its proxy down a fenced call fails loudly and names the proxy's socke
 test("a real agent's job runs in pi-host's own mount namespace and writes in the checkout as before", async () => {
   const ns = "import os\nprint(os.readlink('/proc/self/ns/mnt'), os.environ.get('" + UNITS_ENV + "'))";
   const own = readlinkSync("/proc/self/ns/mnt");
-  assert.equal((await run(ids.real, { cell: ns })).text.trim(), `${own} None`);
-  assert.notEqual((await run(ids.walk, { cell: ns })).text.trim().split(" ")[0], own);
+  // The rig frees a kernel after 60 s with no cell, and at box load 176 the cases before this one took longer than that: the revived
+  // kernel's answer then opens with the [python-state-restored] line (release-834221a), so the cell's own output is its last line.
+  const printed = async (id: string) => (await run(id, { cell: ns })).text.trim().split("\n").at(-1) ?? "";
+  assert.equal(await printed(ids.real), `${own} None`);
+  const walk = await printed(ids.walk);
+  assert.match(walk, /^mnt:\[\d+\] /);
+  assert.notEqual(walk.split(" ")[0], own);
   await run(ids.real, { cell: `open(${JSON.stringify(join(app, "real.txt"))}, "w").write("x")` });
   await run(ids.real, { bash: `echo x > ${join(app, "real-bash.txt")}` });
   assert.equal(readFileSync(join(app, "real.txt"), "utf8"), "x");
   assert.ok(existsSync(join(app, "real-bash.txt")));
-  const reach = (await run(ids.real, { bash: `cat ${Object.keys(SECRETS)[0]}; echo "env=$GH_TOKEN"; busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.DBus.Peer Ping >/dev/null; echo "bus=$?"` })).text;
+  // apt's systemd upgrade re-executed systemd --user at 06:20:09Z 12-03 under a Ping, which then failed with the recipient
+  // disconnected; its bus name is activatable, so one more call waits for the new manager's answer.
+  const reach = (await run(ids.real, { bash: `cat ${Object.keys(SECRETS)[0]}; echo "env=$GH_TOKEN"; bus() { busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.DBus.Peer Ping 2>&1 >/dev/null; }; out=$(bus); code=$?; case "$out" in *"disconnected from message bus without replying"*) out=$(bus); code=$?;; esac; echo "bus=$code $out"` })).text;
   assert.match(reach, /gho_fake_p525/);
   assert.match(reach, /env=ghp_env_p525/);
   assert.match(reach, /bus=0/);
