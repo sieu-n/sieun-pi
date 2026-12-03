@@ -8,7 +8,7 @@ import { prune } from "./release-prune.mjs";
 import { owesRestart } from "./release-unit-start.mjs";
 import { baseOf, changedTests, check, checkTests, http1FetchCheck, liveLine, namedTestRun, parsers, rangeOf, recordTestReds } from "./release-checks.mjs";
 
-const USAGE = `usage: node scripts/release-apps-chat.mjs <commit|release-id> [--rollback] [--no-restart] [--repo <dir>]
+const USAGE = `usage: node scripts/release-apps-chat.mjs <commit|release-id> [--now] [--rollback] [--no-restart] [--repo <dir>]
        node scripts/release-apps-chat.mjs <commit> --checks-only
        node scripts/release-apps-chat.mjs --tests <repo path>,... --before <release folder or id>
 
@@ -46,7 +46,13 @@ starts nothing, and exits 1 on a failed gate or a test file the commit broke, so
 installs it, runs daemon-reload and restarts the unit instead of a reload, and it removes the socket unit when the release has none. Then it checks
 that a new main process runs from the release, answers GET http://127.0.0.1:5184/api/ready and stays up for 8 s; when it does not, current goes
 back to the release before and the command exits 5.
-Prints the live release id on the last line. Exit 1 on a failed build step, 2 on bad usage, 3 on a refused rollback, 4 on a commit not on origin main,
+A release asked for within 30 min (JOIN_MS) of the unit's last start by a release joins one release instead of starting the unit
+itself: it checks its commit as above, adds it to <home>/due.json and ends with exit 0 and a line naming the due time, the unit
+<unit>-due-<HHMM>z and its log <home>/due-<HHMM>z.log, which ends with an exit=<code> line. The first one to join starts that unit, which
+at the due time runs this script with --due: it releases origin main's tip, unless the live release holds every joined commit by then.
+--now starts the unit at once and names its caller in the log, for a broken live app or a fix the owner waits on. --rollback and
+--no-restart never join.
+Prints the live release id on the last line, and nothing on stdout when it joined. Exit 1 on a failed build step, 2 on bad usage, 3 on a refused rollback, 4 on a commit not on origin main,
 5 on a start that did not stay up.`;
 
 const UNIT = process.env.APPS_CHAT_RELEASE_UNIT ?? "sieun-pi-apps-chat.service";
@@ -56,6 +62,13 @@ const PORT = Number(process.env.APPS_CHAT_RELEASE_PORT ?? 5184);
 const RELEASE_NAME = /^release-([0-9a-f]{7,40})$/;
 const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"].includes(key)));
 const log = message => process.stderr.write(`release-apps-chat: ${message}\n`);
+/**
+ * A release asked for this soon after the unit's last start joins one release at the end of the window (p550). Each start reloads the
+ * owner's open page, about 2 s and a whole hello: 237 starts in the 7 days to 12-03, which this window would have made 134 at a mean wait of 13 min.
+ */
+const JOIN_MS = 30 * 60_000;
+/** Who asked for the release: the pi-host job or session tag of the caller's environment (owner-tag.ts), else the user. */
+const caller = () => process.env.LC_PRIME_JOB ?? process.env.LC_PRIME_SESSION ?? process.env.USER ?? "unknown";
 
 class Refused extends Error {}
 class Unpublished extends Error {}
@@ -69,6 +82,8 @@ function parseArgs(argv) {
     if (arg === "--rollback") options.rollback = true;
     else if (arg === "--no-restart") options.restart = false;
     else if (arg === "--checks-only") options.checksOnly = true;
+    else if (arg === "--now") options.now = true;
+    else if (arg === "--due") options.due = true;
     else if (arg === "--repo") options.repo = resolve(argv[++i] ?? "");
     else if (arg === "--tests") options.tests = (argv[++i] ?? "").split(",").filter(Boolean);
     else if (arg === "--before") options.before = argv[++i];
@@ -78,6 +93,10 @@ function parseArgs(argv) {
   }
   if (options.tests) {
     if (options.target || !options.before) throw new UsageError("--tests takes no commit and needs --before <release folder or id>");
+    return options;
+  }
+  if (options.due) {
+    if (options.target) throw new UsageError("--due takes no commit: it releases origin main's tip");
     return options;
   }
   if (!options.target) throw new UsageError("name the commit to release");
@@ -117,16 +136,21 @@ function checkNewer(repo, home, sha, rollback) {
   return null;
 }
 
-/** Unpublished unless `sha` is on origin's main as fetched now, into a ref of this process's own. */
-function checkPublished(repo, sha) {
+/** The commit of origin's main as fetched now, into a ref of this process's own. */
+function originMain(repo) {
   const ref = `refs/release-apps-chat/origin-main-${process.pid}`;
   const fetched = spawnSync("git", ["-C", repo, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", `+refs/heads/main:${ref}`], { encoding: "utf8", env: gitEnv });
   try {
     if (fetched.status !== 0) throw new Unpublished(`could not fetch origin main (${fetched.stderr.trim().split("\n").pop()}); retry when origin answers`);
-    if (!contains(repo, ref, sha)) throw new Unpublished(`${sha.slice(0, 7)} is not on origin/main; push it to main first, then release it`);
+    return git(repo, ["rev-parse", ref]);
   } finally {
     spawnSync("git", ["-C", repo, "update-ref", "-d", ref], { env: gitEnv });
   }
+}
+
+/** Unpublished unless `sha` is on origin's main as fetched now. */
+function checkPublished(repo, sha) {
+  if (!contains(repo, originMain(repo), sha)) throw new Unpublished(`${sha.slice(0, 7)} is not on origin/main; push it to main first, then release it`);
 }
 
 /**
@@ -468,6 +492,61 @@ async function upCheck(before, dir) {
   if (mainPid() !== pid || !isActive()) throw new NotUp(`${UNIT} did not stay up for 8 s after its start`);
 }
 
+const readJson = path => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
+/** The time (ms) a release last started the unit, from <home>/last-start.json, which each start that stayed up writes; 0 when none did. */
+const lastStart = home => Date.parse(readJson(join(home, "last-start.json"))?.at ?? "") || 0;
+/** When a release asked for at `now` joins the next one: the end of the window after the last start, else null, when it starts the unit itself. */
+export const joinsAt = (last, now) => (last && now - last < JOIN_MS ? last + JOIN_MS : null);
+const unitActive = unit => spawnSync("systemctl", ["--user", "is-active", "--quiet", unit]).status === 0;
+const quote = text => `'${String(text).replaceAll("'", "'\\''")}'`;
+const hhmm = ms => new Date(ms).toISOString().slice(11, 16);
+
+/**
+ * Adds `sha` to the release in <home>/due.json, and starts the unit that runs it when none runs. The unit carries no job or session tag,
+ * so neither the end of the job that started it nor its thread's archive stops it before it ran (packages/pi-host thread-units.ts).
+ */
+function joinRelease(repo, home, sha, last, now) {
+  const file = join(home, "due.json");
+  let due = readJson(file);
+  if (!due || !unitActive(due.unit)) {
+    const at = last + JOIN_MS;
+    const stamp = `${hhmm(at).replace(":", "")}z`;
+    due = { at: new Date(at).toISOString(), unit: `${UNIT.replace(/\.service$/, "")}-due-${stamp}`, log: join(home, `due-${stamp}.log`), wanted: due?.wanted ?? [] };
+    writeFileSync(due.log, `release-apps-chat: the release of main's tip due at ${hhmm(at)}Z logs here\n`);
+    const env = { ...gitEnv, UNIT_OUTLIVES_JOB: "the release that joined jobs wait on; it ends once it ran" };
+    delete env.LC_PRIME_JOB;
+    delete env.LC_PRIME_SESSION;
+    const pass = ["PATH", "HOME", "UNIT_OUTLIVES_JOB", "APPS_CHAT_RELEASE_HOME", "APPS_CHAT_RELEASE_UNIT", "APPS_CHAT_RELEASE_PORT"].filter(key => env[key] !== undefined);
+    const command = `sleep ${Math.max(0, Math.ceil((at - now) / 1000))}; ${quote(process.execPath)} ${quote(fileURLToPath(import.meta.url))} --due --repo ${quote(repo)} >> ${quote(due.log)} 2>&1; echo exit=$? >> ${quote(due.log)}`;
+    const started = spawnSync("systemd-run", ["--user", `--unit=${due.unit}`, "--collect", "--quiet", `--working-directory=${repo}`, ...pass.flatMap(key => ["-E", key]), "sh", "-c", command], { encoding: "utf8", env });
+    if (started.status !== 0) throw new Error(`systemd-run --unit=${due.unit} failed (${started.status}): ${String(started.stderr).trim()}`);
+  }
+  if (!due.wanted.some(each => each.sha === sha)) due.wanted.push({ sha, by: caller(), at: new Date(now).toISOString() });
+  writeFileSync(file, `${JSON.stringify(due)}\n`);
+  return due;
+}
+
+/**
+ * The commit a --due run releases: origin main's tip, or null when the live release holds every joined commit by now, as after a --now
+ * release. It takes <home>/due.json first, so a release asked for after this one joins the next window.
+ */
+function dueTarget(repo, home) {
+  const file = join(home, "due.json");
+  const wanted = readJson(file)?.wanted ?? [];
+  rmSync(file, { force: true });
+  const live = liveRelease(home);
+  const liveSha = live && releaseCommit(repo, resolve(home, live));
+  const missing = wanted.filter(each => !liveSha || !contains(repo, liveSha, each.sha));
+  if (!missing.length) {
+    log(`${live ?? "no release"} holds every commit joined to this release (${wanted.map(each => each.sha.slice(0, 7)).join(", ") || "none"}), so it starts nothing`);
+    if (live) console.log(live);
+    return null;
+  }
+  const tip = originMain(repo);
+  log(`releasing main's tip ${tip.slice(0, 7)} for ${missing.map(each => `${each.sha.slice(0, 7)} (${each.by})`).join(", ")}`);
+  return tip;
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const home = process.env.APPS_CHAT_RELEASE_HOME ?? join(homedir(), ".local/share/sieun-pi-apps-chat");
@@ -479,8 +558,8 @@ async function main() {
     return;
   }
   const prebuilt = options.rollback && RELEASE_NAME.test(options.target) && existsSync(join(home, options.target, "release.json"));
-  const sha = prebuilt ? releaseCommit(options.repo, join(home, options.target)) ?? options.target : git(options.repo, ["rev-parse", "--verify", "--quiet", `${options.target}^{commit}`]);
-  if (!sha) throw new UsageError(`${options.target} is not a commit in ${options.repo}`);
+  let sha = options.due ? null : prebuilt ? releaseCommit(options.repo, join(home, options.target)) ?? options.target : git(options.repo, ["rev-parse", "--verify", "--quiet", `${options.target}^{commit}`]);
+  if (!sha && !options.due) throw new UsageError(`${options.target} is not a commit in ${options.repo}`);
   if (options.checksOnly) {
     await build(options.repo, home, sha, true);
     log(`${sha.slice(0, 7)} passes the gates and the tests of a release`);
@@ -489,7 +568,21 @@ async function main() {
   const releaseLock = await takeLock(home, { pid: process.pid, sha, startedAt: new Date().toISOString(), rollback: options.rollback });
   let released = null;
   try {
+    if (options.due && !(sha = dueTarget(options.repo, home))) return;
     const live = checkNewer(options.repo, home, sha, options.rollback);
+    if (!live && options.restart && !options.rollback && !options.due) {
+      const now = Date.now();
+      const last = lastStart(home);
+      const at = joinsAt(last, now);
+      const ago = `the last hand-over was ${Math.round((now - last) / 60_000)} min ago`;
+      if (at && !options.now) {
+        checkPublished(options.repo, sha);
+        const due = joinRelease(options.repo, home, sha, last, now);
+        log(`joined the release of main's tip due at ${hhmm(Date.parse(due.at))}Z (${ago}) in unit ${due.unit}; wake on grep -q '^exit=' ${due.log}. Run with --now for a broken live app or a fix the owner waits on`);
+        return;
+      }
+      if (at) log(`--now by ${caller()}: starting this release at once instead of joining the one due at ${hhmm(at)}Z (${ago})`);
+    }
     if (live) {
       const server = serving(home);
       if (!options.restart || (server.current && !unitOwesRestart())) {
@@ -520,6 +613,7 @@ async function main() {
     const unitsChanged = installUnits(home);
     if (options.restart) {
       const pid = mainPid();
+      const startedAt = Date.now();
       const how = startRelease(home, unitsChanged);
       try {
         await upCheck(pid, join(home, name));
@@ -534,6 +628,7 @@ async function main() {
         throw error;
       }
       log(`${name} serves after a ${how}`);
+      writeFileSync(join(home, "last-start.json"), `${JSON.stringify({ at: new Date(startedAt).toISOString(), release: name, how, by: options.due ? "the due release" : caller() })}\n`);
     }
     const held = prune(home, RELEASE_NAME, [name, before].filter(Boolean));
     if (held.length) log(`kept ${held.join(", ")}, since a live process still runs in it; a later release removes it`);

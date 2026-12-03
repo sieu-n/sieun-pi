@@ -97,6 +97,8 @@ const list = read(join(rel, "commits")).trim().split("\n");
 if (list.length < 1 + 3 * rounds) throw new Error(`prepare listed ${list.length} commits, and ${rounds} rounds take ${1 + 3 * rounds}`);
 makeRelease(rel, base, list[0], units);
 const report = { script, rounds: [] };
+// A release within 30 min of the unit's last start joins a later one (p550), and the race needs releases a and c to start the unit at once.
+const atOnce = read(script).includes('"--now"') ? ["--now"] : [];
 for (let round = 0; round < rounds; round += 1) {
   const [a, b, c] = list.slice(1 + 3 * round, 4 + 3 * round);
   // The script prunes every release folder no process runs in once its release serves, and would build the waiting ones' folders for real;
@@ -105,12 +107,12 @@ for (let round = 0; round < rounds; round += 1) {
   for (const holder of holders) children.add(holder);
   const restartsBefore = Number(show("NRestarts"));
   const began = Date.now();
-  const holder = release("a", [a]);
+  const holder = release("a", [a, ...atOnce]);
   for (let at = Date.now(); lockHolder() !== holder.pid && Date.now() - at < 30_000; await sleep(50));
   await sleep(1000);
   const noRestart = release("b", [b, "--no-restart"]);
   await sleep(300);
-  const waiting = release("c", [c]);
+  const waiting = release("c", [c, ...atOnce]);
   const runs = await Promise.all([holder.done, noRestart.done, waiting.done]);
   for (const each of holders) { each.kill(); children.delete(each); }
   for (let at = Date.now(); Date.now() - at < 60_000; await sleep(500)) {

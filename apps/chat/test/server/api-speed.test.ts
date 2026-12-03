@@ -236,7 +236,7 @@ test("the helper reads each metric from the owner's lines, falls back to the ser
   // The network p50 is 20 ms over the owner's 30 lines, so search reads 5 + 20 and send 40 + 20; the walks' 900 and 288 set nothing.
   assert.deepEqual(out.metrics, {
     slowest_api_p90_ms: 2500, search_p90_ms: 25, thread_open_p90_ms_messages: 190, thread_open_p90_ms_replies: 2500, thread_open_call_p90_ms: 2500, send_p90_ms: 60,
-    failed_sends_24h: 0, thread_opens: 0, page_loads: 0, typing_keys: 0,
+    failed_sends_24h: 0, restarts_24h: 0, thread_opens: 0, page_loads: 0, typing_keys: 0,
   });
   assert.deepEqual(out.lights, [
     { label: "slowest api p90", value: "2,500 ms", target: "at most 1,000 ms", color: "red" },
@@ -459,6 +459,7 @@ test("failed_sends_24h counts the owner's calls a restart or hand-over failed th
   // send (once). Leave out: the GET 60 s after, a box browser's line, an abort by the page's own reload, a hidden page's read, a read
   // ahead, an older line's network error, a 4xx and a call that landed.
   assert.equal(out.metrics.failed_sends_24h, 4);
+  assert.equal(out.metrics.restarts_24h, 2, "p550: the Started and Reloading lines in the window, each a reload of his page");
   const hits = out.flagged.filter(row => row.kind === "restart_hit");
   assert.deepEqual(hits.map(row => row.sig), ["restart:GET /api/later:0", "restart:GET /api/rooms:502", "restart:PATCH /api/c/:id:0"]);
   assert.equal(hits[0]!.excerpt, `${new Date(reload + 5_000).toISOString()} GET /api/later never reached the server on the owner's page, logged 5 s after the apps/chat restart or hand-over at ${new Date(reload).toISOString()}: TypeError: Load failed`);

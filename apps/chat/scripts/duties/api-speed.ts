@@ -16,7 +16,8 @@
  * When no tailnet or server line of the window reached search, messages or replies, the helper times a few GETs of that route against the
  * live server itself and says so in `metricSources`; a probe that fails gives no value and a probe_failed row.
  * failed_sends_24h also counts the owner's calls that failed within 20 s of an apps/chat restart or hand-over (the service's Started and
- * Reloading lines in the user journal, scripts/restart-walk-hits.ts), each a restart_hit row apart from the failed_send rows.
+ * Reloading lines in the user journal, scripts/restart-walk-hits.ts), each a restart_hit row apart from the failed_send rows, and
+ * restarts_24h counts those lines, each a reload of his open page.
  * The server writes one line per /api request with its handler time, and the web client posts the time it waited for each call (POST
  * /api/timings), which also holds the wait behind another request on the server's one event loop and on the page's main thread: on 11-03
  * a 3.9 s search made a concurrent replies call take 2.17 s while its handler took 0.01 s. The ⌘K search light reads, on a line that
@@ -671,6 +672,9 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
   if (messages || replies) metrics.thread_open_call_p90_ms = Math.max(messages?.p90 ?? 0, replies?.p90 ?? 0);
   if (send) metrics.send_p90_ms = send.p90;
   metrics.failed_sends_24h = owners.length + hits.length;
+  // Each start or hand-over of the server reloads his open page. Releases join one every 30 min since p550, so a day holds about 48 at
+  // most; the card's lights are full (c133), so the count stays here.
+  metrics.restarts_24h = restarts.filter(at => at > now - windowMs && at <= now).length;
   const sent = pageEvents?.total;
   if (sent) {
     metrics.idle_page_kb_per_min = sent.kbPerMin;
