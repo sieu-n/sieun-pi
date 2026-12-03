@@ -1262,6 +1262,11 @@ export type LiveEvent =
   /** A chat's row in All boards changed with no board change, such as a check-in's next time or a duty's colour. */
   | { type: "board_row"; chatId: string; row: BoardRow }
   | { type: "for_you"; count: number }
+  /**
+   * The pool said something else than the view GET /api/accounts or /api/accounts/views answered from what the server kept for `thread`
+   * and `model` as a page asked them (server/accounts.ts `threadView`): `view` is the new answer, so a chip shows it with no read.
+   */
+  | { type: "accounts"; thread: string | null; model: string | null; view: AccountsView }
   /** A chat's duty rows as their cards draw them, sent when a run starts or ends and when a duty is paused, resumed or rescheduled. */
   | { type: "duties"; chatId: string; duties: DutyCardRow[] }
   | { type: "room"; room: Room }

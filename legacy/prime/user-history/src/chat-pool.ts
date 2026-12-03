@@ -449,8 +449,20 @@ export function readPoolStatus(threads: readonly PoolThread[] = [], options: { m
   return poolStatus.current(threads, options);
 }
 
-/** A pool change this service makes (an account action, a key, a login, a usage refresh) drops every reading, so the next ask waits for a new one. */
-export function forgetAccountReadings(): void { poolStatus.forget(); }
+const forgetting = new Set<() => void>();
+/**
+ * A pool change this service makes (an account action, a key, a login, a usage refresh) drops every reading, so the next ask waits for a new one,
+ * and each listener of `onForgetReadings` drops what it kept of them.
+ */
+export function forgetAccountReadings(): void {
+  poolStatus.forget();
+  for (const listener of forgetting) listener();
+}
+/** Hears each `forgetAccountReadings`; the answer stops hearing. */
+export function onForgetReadings(listener: () => void): () => void {
+  forgetting.add(listener);
+  return () => forgetting.delete(listener);
+}
 
 /** The accounts view of one thread from its snapshot parts, as `who`, `config` and `ls` for each provider gave it at `parts.at`. */
 export function accountsView(sessionId: string | null, parts: ThreadParts & { at: number }, config: PoolPart | null): AccountsView {
@@ -480,11 +492,13 @@ export function accountsView(sessionId: string | null, parts: ThreadParts & { at
  * `model` names the model the chat runs, so a spent per-model cap (Fable) only marks an account depleted for that model. With a reading for
  * the thread and model it answers at once with it, and asks for the thread in the next shared read; the accounts frame of a thread feed thus
  * starts no pi-pool process of its own. Without one, or with `fresh`, it reads the thread by itself at once, not behind the shared read.
+ * With `wait` it answers the next reading at most a tick old instead of the one it holds, as a read behind an answer the caller kept does.
  */
-export function listAccounts(sessionId: string | null, model: string | null = null, { fresh = false, status = poolStatus }: { fresh?: boolean; status?: PoolStatusReader } = {}): Promise<AccountsView> {
+export function listAccounts(sessionId: string | null, model: string | null = null,
+  { fresh = false, wait = false, status = poolStatus }: { fresh?: boolean; wait?: boolean; status?: PoolStatusReader } = {}): Promise<AccountsView> {
   const thread = { session: sessionId, model };
   const next = status.current([thread], { alone: true, ...fresh ? { maxAgeMs: 0 } : {} }).then(read => accountsView(sessionId, read.threads.get(threadKey(thread))!, read.config));
-  const cached = fresh ? null : status.cached(thread);
+  const cached = fresh || wait ? null : status.cached(thread);
   if (!cached) return next;
   next.catch(() => {});
   return Promise.resolve(accountsView(sessionId, cached, cached.config));

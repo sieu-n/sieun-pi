@@ -11,7 +11,8 @@
   import AccountPicker from "./AccountPicker.svelte";
   import { READ_AGAIN_MS } from "$lib/api/read-ahead";
   import { accountsApi } from "./api";
-  import { accountsView } from "./views";
+  import { live } from "$lib/api/live.svelte";
+  import { accountsView, keepPushed } from "./views";
   import { PROVIDER_LABEL, resetText, resolutionSentence, resolvedAccount, shownWindows, threadProvider, windowLabel } from "./model";
   import UsageMeters from "./UsageMeters.svelte";
 
@@ -106,7 +107,8 @@
   let viewThread: string | null = null;
 
   /**
-   * The pool has no live event, so the chip reads it again every `READ_AGAIN_MS` while the page shows. A DM's chip shows before the room's
+   * The chip reads the pool again every `READ_AGAIN_MS` while the page shows, and takes the `accounts` event the server sends when its
+   * read behind an answer finds a change. A DM's chip shows before the room's
    * header and reads with no model, and the server answers the thread's model: when the header then names that model, the chip keeps its
    * answer. Before, the chip waited for the header and read after it, and said "Account" until then: on 12-01 a WebKit walk of a Mac
    * agent's DM read the header at 3.2 s and the pool at 6.7 s (~/work/p491-mac-account-line/probe2.mjs).
@@ -127,6 +129,18 @@
     }, READ_AGAIN_MS);
     return () => clearInterval(timer);
   });
+
+  /** The view the server read behind an answer it gave from what it kept, when the pool said something else (LiveEvent `accounts`). */
+  $effect(() =>
+    live.on((event) => {
+      if (event.type !== "accounts" || event.thread !== threadId || event.model !== modelId) return;
+      keepPushed({ thread: event.thread, model: event.model }, event.view);
+      if (!busy) {
+        view = event.view;
+        failed = false;
+      }
+    }),
+  );
 
   async function choose(next: string | null): Promise<void> {
     if (!provider) return;

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { agents, conversations, jobs } from "$lib/api";
+  import { agents, conversations, jobs, live } from "$lib/api";
   import type { AccountAction, AccountLogin as Login, AccountsView, PoolAccount, PoolPriority, UsageRefresh, UsageRefreshAccount } from "$lib/api/shared/types.ts";
   import { POOL_PRIORITIES } from "$lib/api/shared/types.ts";
   import { tick } from "svelte";
@@ -97,6 +97,13 @@
     void modelId;
     void load();
   });
+
+  /** The view the server read behind an answer it gave from what it kept, when the pool said something else (LiveEvent `accounts`). */
+  $effect(() =>
+    live.on((event) => {
+      if (event.type === "accounts" && event.thread === thread && event.model === modelId && acting === null) view = event.view;
+    }),
+  );
 
   /** Reload the table shortly after a read lands, at most once per 700 ms, without dimming it. */
   function reloadSoon(): void {

@@ -1,7 +1,8 @@
 /**
  * The account pool as the account chips show it, one answer per thread and model, shared by every chip that shows it. A chip that asks
  * while a read of its thread is on its way takes that read, and one that asks within `READ_AGAIN_MS` of the last read takes its answer:
- * the pool has no live event, so the chips' own timers read it again. The chips asked for in one task go out as one call: a channel
+ * the server answers from the view it kept and sends an `accounts` event when its read behind the answer finds a change, and the chips'
+ * own timers read it again. The chips asked for in one task go out as one call: a channel
  * header shows one chip per agent member, and on 11-28 an open of #1124-cost-management read GET /api/accounts three times at once, and
  * a walk of live :5184 read it 12 times in 3 min (work/p324-dup-reads/live/r3). The calls go through client.ts, so each writes its timing
  * line, a first read as his wait and a read behind a shown chip as a refresh.
@@ -56,6 +57,15 @@ export function accountsView(of: PoolOf, fresh = false): Promise<AccountsView> {
   });
   mine.flight = flight;
   return flight;
+}
+
+/**
+ * Takes the server's `accounts` event for `of`, the pool view it read behind an answer it gave from what it kept (server/accounts.ts
+ * `threadView`), as the answer a chip that asks within `READ_AGAIN_MS` gets.
+ */
+export function keepPushed(of: PoolOf, view: AccountsView): void {
+  const entry = entries.get(`${of.thread ?? ""}\u0000${of.model ?? ""}`);
+  if (entry && !entry.flight) entry.value = view;
 }
 
 /** How many threads the page keeps an answer or a read for, and the characters of JSON its answers hold (test/accounts/views-held.test.ts). */
