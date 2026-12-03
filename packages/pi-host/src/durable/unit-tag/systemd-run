@@ -14,9 +14,9 @@ while [ -n "$rest" ]; do
     && ! grep -qF "# sieun-pi systemd-run shim." "$dir/systemd-run" 2>/dev/null && { real=$dir/systemd-run; break; }
 done
 [ -n "$real" ] || { echo "systemd-run: command not found" >&2; exit 127; }
-# A walk's test agent's kernel and bash tool carry PI_HOST_FENCE, the argv that keeps real checkouts read-only (test-fence.ts), one word a
-# line. A service unit starts from the user manager, outside that namespace, so its command runs under the same argv; a --scope unit runs
-# in the caller's namespace and keeps it. On us-metal02 `-p ReadOnlyPaths=` did not stop a user unit's write under ~/src (12-01).
+# A sandboxed kernel and bash tool carry PI_HOST_FENCE, the argv of their sandbox, which keeps checkouts read-only, one word a line. A
+# service unit starts from the user manager, outside that namespace, so its command runs under the same argv; a --scope unit runs in the
+# caller's namespace and keeps it. On us-metal02 `-p ReadOnlyPaths=` did not stop a user unit's write under ~/src (12-01).
 if [ -n "${PI_HOST_FENCE:-}" ]; then
   at=0 i=0 skip="" scope=""
   for a in "$@"; do

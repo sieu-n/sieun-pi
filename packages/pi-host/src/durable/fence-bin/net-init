@@ -1,9 +1,9 @@
 #!/usr/bin/python3
-# The first process of an agent's command on Linux (pi-host fence.ts), which the agent can read at /run/init.d/net: the command has a
-# network namespace of its own with only a loopback, and this process forwards two of its ports to pi-host's sockets outside
-# (fence-net.ts): the chat server's port, whose calls the proxy marks as this agent's, and the egress proxy's port, which reaches public
-# addresses only. It then runs the command, passes on the signals it gets, and exits with the command's status.
-# As process 1 of a fence with its own process table it also reaps every orphan, and with only `-- COMMAND` it forwards no port.
+# The first process of a sandboxed command on Linux, which the agent can read at /run/init.d/net: the command has a network namespace of
+# its own with only a loopback, and this process forwards two of its ports to pi-host's sockets outside: the chat server's port, whose
+# calls the proxy marks as this agent's, and the egress proxy's port, which reaches public addresses only. It then runs the command,
+# passes on the signals it gets, and exits with the command's status.
+# As process 1 of a sandbox with its own process table it also reaps every orphan, and with only `-- COMMAND` it forwards no port.
 # usage: net-init CHAT_SOCKET CHAT_PORT PROXY_SOCKET PROXY_PORT -- COMMAND [ARGS...]
 #        net-init -- COMMAND [ARGS...]
 import os

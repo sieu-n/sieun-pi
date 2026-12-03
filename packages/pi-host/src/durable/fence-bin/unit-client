@@ -1,7 +1,7 @@
 #!/usr/bin/python3
-# The systemd-run and systemctl of a test agent's fenced commands on Linux: test-fence.ts binds this file over /usr/bin/systemd-run and
-# /usr/bin/systemctl inside the fence, where the user bus is covered. It sends the line to the agent's unit broker (fence-units.ts) over
-# the socket in PI_HOST_UNITS and prints the answer, or runs the command itself when the broker answers with a command to run here.
+# The systemd-run and systemctl of a sandboxed command on Linux: pi-host binds this file over /usr/bin/systemd-run and /usr/bin/systemctl
+# inside the sandbox, where the user bus is covered. It sends the line to the agent's unit broker in pi-host over the socket in
+# PI_HOST_UNITS and prints the answer, or runs the command itself when the broker answers with a command to run here.
 import http.client
 import json
 import os

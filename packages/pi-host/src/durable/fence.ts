@@ -228,6 +228,11 @@ const NSENTER = "/usr/bin/nsenter";
 /** Data roots outside his home, read-only like it. */
 const DATA_ROOTS = ["/drive2/sieun"];
 /**
+ * The folder that holds a data root, which a test agent reads as absent as a whole (`Absent`): /drive2 also holds scratch-attic, with an
+ * old home and tmp, and restore-drill, which a live try read inside a test agent's fence (p551, 12-03). A root right under / stands alone.
+ */
+const diskOf = (root: string): string => dirname(root) === "/" ? root : dirname(root);
+/**
  * Folders where a blind run's driver makes checkout copies (`Overlay.copy`), as `<word>-<nn>/<repo>`. A copy's path shows in the fence's
  * mount table, and under ~/scratch that path held "scratch" and the run's session id, which one builder read as "a scratch copy" (p551).
  * They hold copies alone: no named ledger, kept path or other folder of a test agent sits here.
@@ -376,6 +381,13 @@ const SOURCE_TREES = [
 ];
 /** pi-host's log of each test agent's requests (`fence-log.ts`), in a folder named for the fence, which no test agent sees. */
 const FENCE_TREES = [join(".prime", "agent", "pi-host", "fence")];
+/**
+ * Other agents' and chats' files, which no test agent sees: every agent's folder, with its job pages, harness_state.json and pages that name
+ * blind runs, the Prime chat's data folder and the prompts it captured. A test agent's own folder stays, writable, and the ledger paths show
+ * its own ledger (`ledgerOf`). One cover over the agents folder needs no mount for another agent's folder, so an archive that removes one
+ * between the fence's list and bwrap's start cannot fail the start, as "Can't mkdir parents for <agent>/.tmp" did at 06:40Z 12-03 (p551).
+ */
+const AGENT_TREES = [join(".pi", "agent", "agents"), join(".prime", "agent", "browser-chat"), join(".prime", "agent", "browser-chat-pi", "prompts")];
 /** Folders whose links lead into those trees, the skills, AGENTS.md and rules files every agent reads, which stay readable. */
 const LINK_DIRS = [join(".prime", "agent"), join(".prime", "agent", "skills"), join(".claude", "rules")];
 /**
@@ -395,8 +407,8 @@ function releaseOf(path: string, trees: readonly string[]): string | undefined {
 export const SOURCE_SKILLS = ["sw-factory"];
 
 /**
- * The trees a test agent reads as absent: the `SOURCE_TREES` when it is away from sieun-pi, and for every test agent the `FENCE_TREES` and
- * his data roots, whose scratch folders name other runs and their drivers (about 140 under /drive2/sieun/scratch on 12-03) and whose data
+ * The trees a test agent reads as absent: the `SOURCE_TREES` when it is away from sieun-pi, and for every test agent the `FENCE_TREES`, the
+ * `AGENT_TREES` and the folders that hold his data roots (`diskOf`), whose scratch folders name other runs and their drivers (about 140 under /drive2/sieun/scratch on 12-03) and whose data
  * folders its work does not read. `trees` holds them by their real paths, `parents` the folders that hold the trees in his home, which the
  * fence makes again without them, `bare` the trees shown empty (those in his home itself and the data roots), and `keep` the paths in them
  * it still reads: the targets of the links in `LINK_DIRS`, the kernel's own code (`fenceKeep`), the folders on pi-host's PATH and
@@ -417,19 +429,21 @@ export function awayFromSource(at: string | undefined, overlays: readonly Pick<O
 function absentOf(home: string, at: string | undefined, overlays: readonly Overlay[], writable: readonly string[], ledger: NamedLedger | undefined, data: readonly string[]): Absent | undefined {
   // The log folder is made here, as a folder made later would show inside a fence that started before it.
   for (const path of FENCE_TREES) mkdirSync(join(home, path), { recursive: true });
-  const named = [...awayFromSource(at, overlays, home) ? SOURCE_TREES : [], ...FENCE_TREES].map(path => join(home, path)).filter(existsSync);
+  const named = [...awayFromSource(at, overlays, home) ? SOURCE_TREES : [], ...FENCE_TREES, ...AGENT_TREES].map(path => join(home, path)).filter(existsSync);
   const trees = [...new Set([...named.map(real), ...data])];
   if (!trees.length) return undefined;
   const linked = LINK_DIRS.map(dir => join(home, dir)).filter(isDir).flatMap(dir => readdirSync(dir, { withFileTypes: true })
     .filter(entry => entry.isSymbolicLink() && !SOURCE_SKILLS.includes(entry.name)).map(entry => join(dir, entry.name)));
   const paths = [process.env.PATH, process.env.PYTHONPATH].flatMap(list => list ? list.split(":") : []).filter(path => isAbsolute(path));
-  // A named ledger in a tree with no ledger path of his to show it at is read at its own path (`ledgerSeen`).
+  // A named ledger in a tree with no ledger path of his to show it at is read at its own path (`ledgerSeen`). A ledger path of his in a
+  // tree stays as the mount point the agent's own ledger is bound on.
   const releases = new Set(linked.filter(existsSync).map(path => releaseOf(realpathSync.native(path), trees)).filter(dir => dir !== undefined));
   const reads = [...releases].flatMap(dir => RELEASE_READS.map(path => join(dir, path)));
-  const wanted = [...kernelCode, ...binDir ? [binDir] : [], ...linked, ...reads, ...paths, ...at ? [at] : [], ...writable, ...ledger && !ledger.at.length ? [ledger.file] : []];
+  const wanted = [...kernelCode, ...binDir ? [binDir] : [], ...linked, ...reads, ...paths, ...at ? [at] : [], ...writable, ...ledger ? ledger.at.length ? ledger.at : [ledger.file] : []];
   // realpathSync.native is one call a path, where realpathSync reads each part of it: the fence of each command builds this list.
   const keep = [...new Set(wanted.filter(existsSync).map(path => realpathSync.native(path)).filter(path => trees.some(tree => inside(path, tree))))];
-  const parents = [...new Set(named.map(path => dirname(path)).filter(dir => dir !== home))];
+  // A parent before the parents inside it, since each parent's tmpfs covers whatever an earlier step put inside it.
+  const parents = [...new Set(named.map(path => dirname(path)).filter(dir => dir !== home))].sort((a, b) => a.split(sep).length - b.split(sep).length);
   return { trees, parents, bare: [...new Set([...named.filter(path => dirname(path) === home).map(real), ...data])], keep };
 }
 
@@ -658,6 +672,7 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   // A copy's own credential files, at the same place in it as in the real checkout, which its bind then carries to the real path.
   const hidden = [...shut, ...shut.flatMap(path => overlays.flatMap(o => inside(path, o.real) ? [join(o.copy, relative(o.real, path))] : [])).filter(existsSync)];
   // On Linux its own /tmp (`OWN_TMP`), and other test agents' own /tmp, ~/scratch and cache folders hidden, as a socket in one shows there.
+  // An agent folder in ~/.pi/agent/agents needs none of these mounts, as the cover over that folder hides them all (`AGENT_TREES`).
   const ownTmpDir = platform === "linux" ? join(agent.dir, OWN_TMP) : undefined;
   if (ownTmpDir) mkdirSync(ownTmpDir, { recursive: true, mode: 0o700 });
   const others = ownTmpDir ? readdirSync(dirname(agent.dir)).map(name => join(dirname(agent.dir), name)).filter(dir => dir !== agent.dir)
@@ -674,7 +689,7 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   for (const dir of binds) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const unset = [...new Set([...ALWAYS_UNSET, ...Object.keys(process.env).filter(name => SECRET_ENV.test(name))])];
   // The data roots, and away from sieun-pi the trees that hold pi-host's source, read as absent, and nothing is hidden in them again.
-  const away = platform === "linux" ? absentOf(home, scope.home ?? cwd, overlays, writable, named?.ledger, data.filter(existsSync).map(real)) : undefined;
+  const away = platform === "linux" ? absentOf(home, scope.home ?? cwd, overlays, writable, named?.ledger, [...new Set(data.filter(existsSync).map(real).map(diskOf))]) : undefined;
   return {
     agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...others].filter(path => !away || !absentReal(away, path)), sockets: [...new Set(sockets)].filter(path => !away || !absentReal(away, path)), binds, unset,
     ...away ? { absent: away } : {},
