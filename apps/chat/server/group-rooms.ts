@@ -1060,7 +1060,7 @@ export class GroupRooms {
     const read = replies.length ? this.deps.state.state.reads[row.id] : undefined;
     const unread = replies.filter(r => newReply(read, r)).length;
     return {
-      kind: "message", id: post.id, seq: post.seq, at: post.at, author: this.deps.threads.principal(post.author), text: post.text, images: post.images, ...localImageSizes(post.text),
+      kind: "message", id: post.id, seq: post.seq, at: post.at, author: this.deps.threads.principal(post.author), text: post.text, images: post.images, ...localImageSizes(post.text, post.author),
       mentions: (post.mentions ?? []) as AgentId[], ...(post.threadRoot ? { threadRoot: post.threadRoot } : {}), ...(post.answers ? { answers: post.answers } : {}),
       ...(post.threadRoot && post.alsoInChannel ? { alsoInChannel: { rootText: rootText(all.find(p => p.id === post.threadRoot)) } } : {}),
       ...(post.author === "owner" ? { requestId: post.requestId } : agentPostParts(this.deps.threads, post)),

@@ -435,6 +435,8 @@ export type Item =
   | {
       kind: "message"; id: string; at: Ms; author: Principal; text: string; images: ImageRef[]; mentions: AgentId[];
       imageSizes?: LocalImageSizes;
+      /** A test agent's post with its own /tmp: its id, which the page sends as `from` so its /tmp paths read that folder (server/local-image.ts). */
+      imageFrom?: string;
       /** Channel posts: the post's place in the channel log. */
       seq?: number;
       /** Channel posts: the root of the Buzz-style thread this reply is in. */

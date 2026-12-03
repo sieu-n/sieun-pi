@@ -49,6 +49,8 @@ export type MarkdownContext = {
   authors?: ReadonlyMap<string, AuthorContext> | null;
   /** The post's box images' sizes by path (Item `imageSizes`), so each draws its box at the final size before its bytes arrive. */
   imageSizes?: LocalImageSizes;
+  /** A test agent's post (Item `imageFrom`): its id, sent with each local image so its /tmp paths read its own /tmp folder. */
+  imageFrom?: string;
 };
 export type AuthorContext = { board?: MarkdownContext["board"]; jobs?: readonly string[] };
 
@@ -72,8 +74,8 @@ export function wikiOrigin(): string {
 }
 export const wikiUrl = (path: string): string => `${wikiOrigin()}/${path.replace(/^\/+/, "")}`;
 
-/** Where an image loads from, or null to show it as text. */
-export function imageSource(href: string, cwd = ""): string | null {
+/** Where an image loads from, or null to show it as text. `from` names the test agent whose own /tmp the path's /tmp is (Item `imageFrom`). */
+export function imageSource(href: string, cwd = "", from = ""): string | null {
   if (/^https:\/\//i.test(href) || /^data:image\/(png|jpeg|gif|webp);/i.test(href)) return href;
   if (/^\/api\//.test(href)) return href;
   let path = href;
@@ -89,7 +91,7 @@ export function imageSource(href: string, cwd = ""): string | null {
     if (!cwd) return null;
     path = `${cwd.replace(/\/+$/, "")}/${path.replace(/^\.\//, "")}`;
   }
-  return `/api/local-image?path=${encodeURIComponent(path)}`;
+  return `/api/local-image?path=${encodeURIComponent(path)}${from ? `&from=${encodeURIComponent(from)}` : ""}`;
 }
 
 /**
@@ -418,6 +420,8 @@ const ASK = {
   mentions: (c: MarkdownContext) => (c.mentions ? targetsKey(c.mentions) : null),
   /** The folder that relative image paths resolve against. */
   cwd: (c: MarkdownContext) => c.cwd ?? "",
+  /** The test agent whose own /tmp a local image's /tmp path reads, "" for any other post. */
+  from: (c: MarkdownContext) => c.imageFrom ?? "",
   /** The size attributes of a box image whose size the server read, "" for any other. */
   box: (c: MarkdownContext, path: string) => {
     const size = c.imageSizes?.[path];
@@ -532,7 +536,7 @@ const filePaths: TokenizerAndRendererExtension = {
     const path = String(token.path);
     const target = token.target ? String(token.target) : null;
     if (target && IMAGE_FILE.test(path)) {
-      const src = target.startsWith("wiki:") ? `${wikiOrigin()}/raw/${target.slice(5)}` : imageSource(path, ask("cwd"));
+      const src = target.startsWith("wiki:") ? `${wikiOrigin()}/raw/${target.slice(5)}` : imageSource(path, ask("cwd"), ask("from"));
       if (src) return imageTag(src, path.split("/").at(-1) ?? path, path, true);
     }
     return target ? artifactLink(target, escapeHtml(path)) : pathPill(path);
@@ -690,7 +694,7 @@ const marked = new Marked({
       if (target) {
         const path = target.replace(/^\w+:/, "");
         if (IMAGE_FILE.test(path)) {
-          const src = target.startsWith("wiki:") ? `${wikiOrigin()}/raw/${path}` : imageSource(path, ask("cwd"));
+          const src = target.startsWith("wiki:") ? `${wikiOrigin()}/raw/${path}` : imageSource(path, ask("cwd"), ask("from"));
           if (src) return imageTag(src, tokens.map((t) => t.raw).join("") || path, href, true);
         }
         return artifactLink(target, text);
@@ -701,7 +705,7 @@ const marked = new Marked({
     },
     image({ href, title, text }) {
       const target = /^(?:wiki|file):/.test(href) ? artifactTarget(href) : null;
-      const src = target?.startsWith("wiki:") ? `${wikiOrigin()}/raw/${target.slice(5)}` : imageSource(href, ask("cwd"));
+      const src = target?.startsWith("wiki:") ? `${wikiOrigin()}/raw/${target.slice(5)}` : imageSource(href, ask("cwd"), ask("from"));
       if (!src) return `<span class="inert-image">Image: ${escapeHtml(text || href)}</span>`;
       return imageTag(src, text, title || href);
     },

@@ -4,11 +4,12 @@
  * every post below them. PNG, GIF, WebP and JPEG are read; a JPEG whose EXIF orientation turns it sideways answers its shown size, as
  * browsers rotate it by default (`image-orientation: from-image`). SVG and anything unknown answer undefined and draw as before.
  */
-import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import type { ImageRef, LocalImageSizes } from "../web/src/lib/api/types.ts";
 import { boxCopy } from "./box-images.ts";
+import { ownTmp } from "./local-image.ts";
 
 export type ImageSize = { width: number; height: number };
 
@@ -113,11 +114,19 @@ export const LOCAL_IMAGE = /(?<![\w.:/~-])(?:~\/|\/(?!\/))[^\s()<>[\]"'`|]*?\.(?
 /** Sizes read before, by path, size and change time, so a post's next read stats each file and reads no header. */
 const localSizes = new Map<string, ImageSize | null>();
 
-/** The sizes of the box images `text` links, for a post's `imageSizes` (types.ts `LocalImageSizes`); absent when it links none that exist. */
-export function localImageSizes(text: string): { imageSizes?: LocalImageSizes } {
+/**
+ * The sizes of the box images `text` links, for a post's `imageSizes` (types.ts `LocalImageSizes`); absent when it links none that exist.
+ * A test agent's post (`author`) with its own /tmp also names that agent as `imageFrom`, so the page reads its /tmp paths there (local-image.ts).
+ */
+export function localImageSizes(text: string, author?: string): { imageSizes?: LocalImageSizes; imageFrom?: string } {
+  const paths = [...text.matchAll(LOCAL_IMAGE)].map(match => match[0]);
+  if (!paths.length) return {};
+  const tmp = ownTmp(author);
   let sizes: LocalImageSizes | undefined;
-  for (const [path] of text.matchAll(LOCAL_IMAGE)) {
-    const file = boxCopy(path) ?? (path.startsWith("~/") ? join(homedir(), path.slice(1)) : path);
+  for (const path of paths) {
+    const own = tmp && (path === "/tmp" || path.startsWith("/tmp/")) ? join(tmp, relative("/tmp", resolve(path))) : undefined;
+    if (own && !(realOrNone(own)?.startsWith(`${tmp}/`))) continue;
+    const file = own ?? boxCopy(path) ?? (path.startsWith("~/") ? join(homedir(), path.slice(1)) : path);
     let key: string;
     try {
       const info = statSync(file);
@@ -129,8 +138,16 @@ export function localImageSizes(text: string): { imageSizes?: LocalImageSizes } 
     if (size === undefined) localSizes.set(key, (size = fileImageSize(file) ?? null));
     if (size) (sizes ??= {})[path] = size;
   }
-  return sizes ? { imageSizes: sizes } : {};
+  return { ...sizes ? { imageSizes: sizes } : {}, ...tmp ? { imageFrom: author! } : {} };
 }
+
+const realOrNone = (path: string): string | undefined => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+};
 
 /** The ref with its size, from the ref itself or else from `read`; a ref whose size stays unknown comes back unchanged. */
 export function withSize(ref: ImageRef, read: () => ImageSize | undefined): ImageRef {

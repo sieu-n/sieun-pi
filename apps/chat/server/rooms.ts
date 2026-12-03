@@ -919,7 +919,7 @@ export class Rooms {
     const replies = post.threadRoot ? [] : all.filter(p => p.threadRoot === post.id && p.deletedAt === undefined);
     const authors = [...new Set(replies.map(r => r.author))].slice(0, 3).map(a => this.deps.threads.principal(a));
     const base = {
-      kind: "message" as const, id: post.id, seq: post.seq, at: post.at, text: post.text, images: post.images, mentions: [], ...localImageSizes(post.text),
+      kind: "message" as const, id: post.id, seq: post.seq, at: post.at, text: post.text, images: post.images, mentions: [], ...localImageSizes(post.text, post.author),
       ...(post.threadRoot ? { threadRoot: post.threadRoot } : {}),
       ...(replies.length ? { thread: { replies: replies.length, lastAt: replies.at(-1)!.at, lastSeq: replies.at(-1)!.seq, authors } } : {}),
       ...reactionsOf(id => this.deps.threads.principal(id), post), ...doneOf(post),

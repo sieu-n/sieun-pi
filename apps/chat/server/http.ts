@@ -1260,8 +1260,10 @@ async function handle(app: App, table: Route[], req: IncomingMessage, res: Serve
     if (path === "/api/local-image" && req.method === "GET") {
       const width = renditionWidth(url.searchParams.get("w"));
       if (width === undefined) return json(res, 400, { error: "w is a width in px, a whole number over 0." });
-      if (width !== null) return await serveLocalRendition(url.searchParams.get("path") ?? "", width, req, res, renditionsOf(app));
-      return await serveLocalImage(url.searchParams.get("path") ?? "", req.headers["if-none-match"], res);
+      // `from`: a test agent's post, whose /tmp paths read its own /tmp folder (local-image.ts `useOwnTmp`).
+      const from = url.searchParams.get("from") ?? undefined;
+      if (width !== null) return await serveLocalRendition(url.searchParams.get("path") ?? "", width, req, res, renditionsOf(app), from);
+      return await serveLocalImage(url.searchParams.get("path") ?? "", req.headers["if-none-match"], res, from);
     }
     if (path === LINK_IMAGE_ROUTE && req.method === "GET") return await serveLinkImage(app, url.searchParams.get("src") ?? "", req, res);
     if (path.startsWith("/api/")) {
@@ -1354,10 +1356,10 @@ async function serveEntryImage(app: App, path: string, res: ServerResponse): Pro
 }
 
 /** An image file an agent linked by its path on this box (local-image.ts). */
-async function serveLocalImage(path: string, ifNoneMatch: string | undefined, res: ServerResponse): Promise<void> {
+async function serveLocalImage(path: string, ifNoneMatch: string | undefined, res: ServerResponse, from?: string): Promise<void> {
   let image: LocalImage;
   try {
-    image = await readLocalImage(path, ifNoneMatch);
+    image = await readLocalImage(path, ifNoneMatch, from);
   } catch (error) {
     if (error instanceof LocalImageError) return json(res, error.status, { error: error.message });
     throw error;
@@ -1394,10 +1396,10 @@ async function serveLinkImage(app: App, src: string, req: IncomingMessage, res: 
 }
 
 /** A local image at the width a post draws it (image-rendition.ts); a GIF or SVG answers as the file itself. */
-async function serveLocalRendition(path: string, width: number, req: IncomingMessage, res: ServerResponse, renditions: Renditions): Promise<void> {
+async function serveLocalRendition(path: string, width: number, req: IncomingMessage, res: ServerResponse, renditions: Renditions, from?: string): Promise<void> {
   let file: SourceFile & { tag: string };
   try {
-    file = await localImageFile(path);
+    file = await localImageFile(path, from);
   } catch (error) {
     if (error instanceof LocalImageError) return json(res, error.status, { error: error.message });
     throw error;
@@ -1411,7 +1413,7 @@ async function serveLocalRendition(path: string, width: number, req: IncomingMes
   }
   const made = await renditions.get(file, width, webp).catch(() => null);
   if (made === null) return json(res, 415, { error: "The file is not the image type its name says." });
-  if (!made) return await serveLocalImage(path, undefined, res);
+  if (!made) return await serveLocalImage(path, undefined, res, from);
   res.writeHead(200, { "content-type": made.mimeType, "content-length": made.bytes.length, ...cache, "x-content-type-options": "nosniff" });
   res.end(made.bytes);
 }

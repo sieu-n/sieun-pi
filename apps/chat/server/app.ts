@@ -1,7 +1,7 @@
 /**
  * Wires the host seam, the chat server's store and the services, and holds the one live hub every page connects to over /api/live.
  */
-import { createWriteStream, existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync, type FSWatcher } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, realpathSync, statSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { rm } from "node:fs/promises";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -49,7 +49,7 @@ import { DbOutboxLog, JsonOutboxLog, OUTBOX } from "./outbox-db.ts";
 import { boxCwd, projectCwd, projectList, usualProject } from "./projects.ts";
 import { agentPost, react, ReactionError, reactionInput, reactionList, reactionsOf, reactionText } from "./reactions.ts";
 import { memberRefusal, searchReach, sendRefusal } from "./test-reach.ts";
-import { ledgerRefusal } from "../../../packages/pi-host/src/durable/fence.ts";
+import { ledgerRefusal, OWN_TMP } from "../../../packages/pi-host/src/durable/fence.ts";
 import { parseRefuseHosts } from "../../../packages/pi-host/src/durable/fence-net.ts";
 import { CHECKOUT_ROOTS, copyRefusal, keptPath, type Overlay, parseOverlays } from "../../../packages/pi-host/src/durable/fence.ts";
 import { doneInput, markDone, threadRootOf } from "./thread-done.ts";
@@ -101,7 +101,7 @@ import { webEntry } from "./web-entry.ts";
 import { isImage, isModelImage, uploadExtension, withFileNotes } from "./files.ts";
 import { namedImages, type PostImages } from "./post-images.ts";
 import { copyState, localImagePaths, useBoxCopies, writePart, type LocalImageState } from "./box-images.ts";
-import { hasSignature, LocalImageError, localImageFile, MAX_LOCAL_IMAGE_BYTES } from "./local-image.ts";
+import { hasSignature, LocalImageError, localImageFile, MAX_LOCAL_IMAGE_BYTES, useOwnTmp } from "./local-image.ts";
 import { fileImageSize, imageSize, withSize } from "./image-size.ts";
 import { askNoticeOf, noticeOf, noticeReason } from "./notices.ts";
 import { readDropped, SpentTests } from "./spent-tests.ts";
@@ -297,6 +297,7 @@ export class App {
     readDropped(this.store, this.agentStore);
     part("agents and rooms");
     this.agents = new Agents(this.agentStore, this.store, host, config, log);
+    useOwnTmp(author => this.ownTmp(author));
     part("agent records");
     const routing = host instanceof MultiHost ? host : undefined;
     this.routing = routing;
@@ -1499,12 +1500,26 @@ export class App {
     const files: LocalImageState[] = [];
     for (const path of localImagePaths(input.text)) {
       if (box !== this.config.box) files.push(copyState(box, path));
-      else files.push(await localImageFile(path).then(() => ({ path, state: "here" as const }), (error: unknown) => {
+      else files.push(await localImageFile(path, thread).then(() => ({ path, state: "here" as const }), (error: unknown) => {
         if (error instanceof LocalImageError) return { path, state: "missing" as const, error: error.message };
         throw error;
       }));
     }
     return { files };
+  }
+
+  /**
+   * The real path of the folder a test agent on this box sees at /tmp, by its agent id or one of its thread ids (pi-host fence.ts `OWN_TMP`,
+   * which its fence makes on Linux alone); undefined for every other agent and thread, whose /tmp is this box's.
+   */
+  private ownTmp(author: string): string | undefined {
+    const record = this.agents.record(author) ?? this.agents.ofWorkThread(author) ?? this.agents.ofComm(author)?.record;
+    if (!record?.test || record.host !== this.config.box) return undefined;
+    try {
+      return realpathSync(join(this.agents.folderDirOn(record), OWN_TMP));
+    } catch {
+      return undefined;
+    }
   }
 
   /** One part of an embedded image file from a thread on another box (box-images.ts `writePart`). */

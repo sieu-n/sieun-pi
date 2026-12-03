@@ -4,7 +4,7 @@
  */
 import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { extname, isAbsolute, join } from "node:path";
+import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { boxCopy } from "./box-images.ts";
 
 const IMAGE_TYPES: Record<string, string> = {
@@ -48,9 +48,31 @@ export const matches = (header: string | undefined, tag: string): boolean =>
 /** The image file a path names, checked as GET /api/local-image serves it, with its strong tag and before any read of its bytes. */
 export type LocalImageFile = { path: string; mimeType: string; size: number; mtimeMs: number; tag: string };
 
-/** A path another box's agent embedded reads that box's copy first (box-images.ts), so the post shows the file the agent saw. */
-export async function localImageFile(path: string): Promise<LocalImageFile> {
-  const expanded = boxCopy(path) ?? (path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path);
+let ownTmpOf: (author: string) => string | undefined = () => undefined;
+
+/**
+ * How this server finds the folder a test agent on this box sees at /tmp (pi-host fence.ts `OWN_TMP`), by an agent id or one of its thread
+ * ids, set once by the App. Since 48b76793e a test agent's /tmp on Linux is `<agent folder>/.tmp`, so its post's `/tmp/shot.png` names a file
+ * in that folder, and the real /tmp may hold another file at the same path.
+ */
+export function useOwnTmp(of: (author: string) => string | undefined): void {
+  ownTmpOf = of;
+}
+
+/** The folder `author` sees at /tmp, its real path, for a test agent on this box with its own; undefined for every other author. */
+export const ownTmp = (author: string | undefined): string | undefined => (author ? ownTmpOf(author) : undefined);
+
+const inside = (path: string, root: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
+
+/**
+ * The file a path in `author`'s post names. A /tmp path of a test agent with its own /tmp reads its own folder, and a link that leads out of
+ * that folder is refused. Any other path another box's agent embedded reads that box's copy first (box-images.ts), so the post shows the
+ * file the agent saw.
+ */
+export async function localImageFile(path: string, author?: string): Promise<LocalImageFile> {
+  const tmp = ownTmp(author);
+  const own = tmp && isAbsolute(path) && inside(resolve(path), "/tmp") ? join(tmp, relative("/tmp", resolve(path))) : undefined;
+  const expanded = own ?? boxCopy(path) ?? (path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path);
   if (!isAbsolute(expanded) || expanded.includes("\0")) throw new LocalImageError(400, "Give an absolute image path.");
   let file: string;
   try {
@@ -58,6 +80,7 @@ export async function localImageFile(path: string): Promise<LocalImageFile> {
   } catch {
     throw new LocalImageError(404, "Image file not found.");
   }
+  if (own && !inside(file, tmp!)) throw new LocalImageError(403, "The image path is a link that leads out of /tmp; save the file itself in /tmp.");
   const mimeType = IMAGE_TYPES[extname(file).toLowerCase()];
   if (!mimeType) throw new LocalImageError(415, "Only PNG, JPEG, GIF, WebP and SVG files show as images.");
   const info = await stat(file);
@@ -66,8 +89,8 @@ export async function localImageFile(path: string): Promise<LocalImageFile> {
   return { path: file, mimeType, size: info.size, mtimeMs: info.mtimeMs, tag: tagOf(info.size, info.mtimeMs) };
 }
 
-export async function readLocalImage(path: string, ifNoneMatch?: string): Promise<LocalImage> {
-  const { path: file, mimeType, tag } = await localImageFile(path);
+export async function readLocalImage(path: string, ifNoneMatch?: string, author?: string): Promise<LocalImage> {
+  const { path: file, mimeType, tag } = await localImageFile(path, author);
   if (matches(ifNoneMatch, tag)) return { kind: "same", tag };
   const bytes = await readFile(file);
   if (!hasSignature(bytes, mimeType)) throw new LocalImageError(415, "The file is not the image type its name says.");
