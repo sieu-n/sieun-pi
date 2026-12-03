@@ -5,8 +5,8 @@ import { getAgentDir } from "../src/prime-values.ts";
 import { agentLines } from "../src/chat-agents.ts";
 import { agentOpsViaService, applyAgentOps } from "../src/agent-board.ts";
 import { BRIEF_CORRECTIONS, CHAT_BRIEF, CHAT_BRIEF_ENTRY, type ChatJobOf, createdRootChat, JOB_REPLY_TOOL, jobOf, jobReplyGuideline, PERSONA_TOOL, personaGuideline, pinnedBrief, skillBody, WRITING_SKILL, writingGuideline } from "../src/chat-brief.ts";
-import { CHAT_BOARD_TOOL, CHAT_FLAG, CHAT_MODE_ENTRY, DUTY_JOB_ENTRY, OWNER_THREAD_FLAG, chatModeAt, chatShellNote, createSessionNames, hasChatMarker, TELL_OWNER_DESCRIPTION, TELL_OWNER_PARAMETERS,
-  askedTodos, type TellInput, type TellTurn, topSession, withChatTool, withMessageIds, withWakeNotes } from "../src/chat-guard.ts";
+import { CHAT_BOARD_TOOL, CHAT_FLAG, CHAT_JOB_ENTRY, CHAT_MODE_ENTRY, DUTY_JOB_ENTRY, OWNER_THREAD_FLAG, chatModeAt, chatShellNote, createSessionNames, hasChatMarker, TELL_OWNER_DESCRIPTION, TELL_OWNER_PARAMETERS,
+  askedTodos, type TellInput, type TellTurn, topSession, storedJobChat, withChatTool, withMessageIds, withWakeNotes } from "../src/chat-guard.ts";
 import { historyMessages } from "../src/session-tail.ts";
 import { registerPrintedRoots } from "../src/chat-sources.ts";
 import { liveGuard } from "../src/chat-guard-live.ts";
@@ -342,10 +342,15 @@ export default function historyExtension(pi: ExtensionAPI): void {
     const name = root ? ctx.sessionManager.getSessionName()?.trim() : undefined;
     // A duty job is registered by its session id (src/chat-duty-job.ts), a create_session root by its name.
     const byId = root ? await jobs().chatOf(ctx.sessionManager.getSessionId()) : undefined;
-    const registered = byId ?? (root && name ? await jobs().chatOf(name) : undefined);
+    const entries = ctx.sessionManager.getEntries();
+    const stored = root ? storedJobChat(entries) : undefined;
+    const looked = byId ?? (root && name ? await jobs().chatOf(name) : undefined);
+    // A root the registry no longer holds, such as a duty job its next run unregistered, keeps the chat its own file recorded.
+    const registered = looked ?? stored;
     job = jobOf({ depth, marked, parentChat, registered });
-    dutyJob = job !== null && byId !== undefined;
-    const dutyMarked = depth === 0 && ctx.sessionManager.getEntries().some(entry => entry.type === "custom" && entry.customType === DUTY_JOB_ENTRY);
+    const dutyMarked = depth === 0 && entries.some(entry => entry.type === "custom" && entry.customType === DUTY_JOB_ENTRY);
+    dutyJob = job !== null && (byId !== undefined || (looked === undefined && dutyMarked));
+    if (job?.root && looked !== undefined && looked !== stored) pi.appendEntry(CHAT_JOB_ENTRY, { chat: looked });
     if (dutyJob && !dutyMarked) pi.appendEntry(DUTY_JOB_ENTRY, { v: 1 });
     fiveMinuteCache = shortCache({ depth, dutyJob: dutyJob || dutyMarked, top: top === null ? null : top.chat ? "chat" : topDuty ? "duty" : "other" });
     if (!job) return;

@@ -29,6 +29,19 @@ export const OWNER_THREAD_FLAG = "owner-thread";
 export const CHAT_MODE_ENTRY = "chat_mode";
 /** Written by a duty job when it finds its own registry entry; the duty runner unregisters a job at the next run while the job may still spawn. */
 export const DUTY_JOB_ENTRY = "sieun-duty-job";
+/**
+ * A root job's chat, written into its own session file the first time the job registry names it. The duty runner unregisters a duty job at its
+ * next run while the job goes on working, and a reload after that found no registry entry, so the job lost job_reply and poteto_mode and its
+ * whole prompt was written to the cache again: wiki dream 01a23759 on 12-03 at 01:22Z, logs/prompt-breaks.jsonl.
+ */
+export const CHAT_JOB_ENTRY = "sieun-chat-job";
+
+/** The chat the newest CHAT_JOB_ENTRY of a session's entries names, or undefined. */
+export function storedJobChat(entries: ReadonlyArray<{ type: string; customType?: string; data?: unknown }>): string | undefined {
+  const entry = entries.findLast(item => item.type === "custom" && item.customType === CHAT_JOB_ENTRY);
+  const chat = (entry?.data as { chat?: unknown } | undefined)?.chat;
+  return typeof chat === "string" && chat ? chat : undefined;
+}
 /** The board tool. Its promptGuidelines carry the brief, so it is active only in a marked root. */
 export const CHAT_BOARD_TOOL = "chat_board";
 /** The only way the chat reaches the owner on a turn the owner did not start; active with the board tool. The feed reads its calls from the transcript. */
