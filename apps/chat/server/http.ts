@@ -49,7 +49,7 @@ import { serveWiki } from "./wiki/routes.ts";
 import { WikiEngine } from "./wiki/engine.ts";
 import { WikiPageList } from "./wiki/pages.ts";
 import { searchReach, wikiHidden } from "./test-reach.ts";
-import { fencedAgent, fenceRefusal, isOwnList, ownList, type FenceScope, type OwnListDeps } from "./fence-guard.ts";
+import { fencedAgent, fenceRefusal, isOwnList, ownList, toolReader, untold, type FenceScope, type OwnListDeps } from "./fence-guard.ts";
 import { sharedIn } from "./wiki/shared.ts";
 import { WORKSPACE_ROUTE } from "./wiki/workspaces.ts";
 import { answering, compressibleFile, KeptJson, listedEntries, sendCompressed, sendFileCompressed, sendKeptJson, warmKeptJson } from "./compress.ts";
@@ -1317,7 +1317,10 @@ async function handle(app: App, table: Route[], req: IncomingMessage, res: Serve
           : await r.handler(req, params, url.searchParams, () => (parsed ??= timedBody()));
         if (phase) phase.run = performance.now() - ran - (phase.body ?? 0);
         if (value instanceof KeptJson) return await sendKeptJson(res, { "content-type": "application/json; charset=utf-8" }, value);
-        return json(res, 200, value ?? { ok: true });
+        // An answer a test agent reads, through its fence or its tools, names no test (fence-guard.ts `untold`).
+        const reader = fenced ?? toolReader(path, url.searchParams);
+        const shown = reader !== undefined && app.agents.record(reader.split(":")[0]!)?.test === true ? untold(value) : value;
+        return json(res, 200, shown ?? { ok: true });
       }
       return refuse(app, table, req, res, 404, `No endpoint ${req.method} ${path}.`);
     }

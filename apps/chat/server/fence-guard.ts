@@ -88,6 +88,30 @@ export function ownList(deps: OwnListDeps, path: string, query: URLSearchParams,
   return [];
 }
 
+/**
+ * The keys an answer to a test agent leaves out, each of which names a test where a real agent's answer has none: `test` on its agent, its
+ * rooms and its posts, `testSend`, and the setup fields of its record. On 12-03 a probe from inside a test agent's fence read `test: true`
+ * on its own agent's and its room's rows (fence-tells.test.ts).
+ */
+const TELL_KEYS = new Set(["test", "testSend", "setupError", "overlays", "standIns"]);
+
+/** `value` with every `TELL_KEYS` key left out at any depth; an answer that is no plain object or list, such as kept JSON, stays. */
+export function untold(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(untold);
+  if (!value || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return value;
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !TELL_KEYS.has(key)).map(([key, item]) => [key, untold(item)]));
+}
+
+/**
+ * The thread a tool reads as through a route of its own (pi-host chat-app.ts): read_post, its Later and For lists and search_messages,
+ * whose answers reach the agent with no fence header on the call.
+ */
+export function toolReader(path: string, query: URLSearchParams): string | undefined {
+  const own = /^\/api\/(?:threads|agents)\/([^/]+)\/(?:post|later|for-me)$/.exec(path)?.[1];
+  if (own !== undefined) return decodeURIComponent(own);
+  return path === "/api/search" ? query.get("as") ?? undefined : undefined;
+}
+
 /** Why the call `method path` of test agent `agent` is refused, or undefined when it may go on. */
 export function fenceRefusal(deps: FenceGuardDeps, agent: string, method: string, path: string): string | undefined {
   const record = deps.agentOf(agent);
