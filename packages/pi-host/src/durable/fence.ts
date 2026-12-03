@@ -348,6 +348,19 @@ const SOURCE_TREES = [
 const FENCE_TREES = [join(".prime", "agent", "pi-host", "fence")];
 /** Folders whose links lead into those trees, the skills, AGENTS.md and rules files every agent reads, which stay readable. */
 const LINK_DIRS = [join(".prime", "agent"), join(".prime", "agent", "skills"), join(".claude", "rules")];
+/**
+ * The folders of a runtime release, the folder that holds an install-manifest.json, that its skills read through a relative path and that
+ * stay readable beside a kept skill link's target: aside_browser and its box read packages/sieun-rules/src/platform-hosts.json at import.
+ * On 12-03, with the runtime absent but for the skills, every away test agent's kernel started with aside_browser unavailable (p551).
+ */
+const RELEASE_READS = [join("packages", "sieun-rules", "src")];
+/** The runtime release that holds `path` inside an absent tree, by its install-manifest.json; else undefined. */
+function releaseOf(path: string, trees: readonly string[]): string | undefined {
+  for (let dir = dirname(path); trees.some(tree => inside(dir, tree)) && dir !== dirname(dir); dir = dirname(dir)) {
+    if (existsSync(join(dir, "install-manifest.json"))) return dir;
+  }
+  return undefined;
+}
 /** Skills of sieun-pi's own tooling, whose text tells how a walk is run: neither the prompt nor the fence shows them to a test agent away from sieun-pi. */
 export const SOURCE_SKILLS = ["sw-factory"];
 
@@ -381,7 +394,9 @@ function absentOf(home: string, at: string | undefined, overlays: readonly Overl
     .filter(entry => entry.isSymbolicLink() && !SOURCE_SKILLS.includes(entry.name)).map(entry => join(dir, entry.name)));
   const paths = [process.env.PATH, process.env.PYTHONPATH].flatMap(list => list ? list.split(":") : []).filter(path => isAbsolute(path));
   // A named ledger in a tree with no ledger path of his to show it at is read at its own path (`ledgerSeen`).
-  const wanted = [...kernelCode, ...binDir ? [binDir] : [], ...linked, ...paths, ...at ? [at] : [], ...writable, ...ledger && !ledger.at.length ? [ledger.file] : []];
+  const releases = new Set(linked.filter(existsSync).map(path => releaseOf(realpathSync.native(path), trees)).filter(dir => dir !== undefined));
+  const reads = [...releases].flatMap(dir => RELEASE_READS.map(path => join(dir, path)));
+  const wanted = [...kernelCode, ...binDir ? [binDir] : [], ...linked, ...reads, ...paths, ...at ? [at] : [], ...writable, ...ledger && !ledger.at.length ? [ledger.file] : []];
   // realpathSync.native is one call a path, where realpathSync reads each part of it: the fence of each command builds this list.
   const keep = [...new Set(wanted.filter(existsSync).map(path => realpathSync.native(path)).filter(path => trees.some(tree => inside(path, tree))))];
   const parents = [...new Set(named.map(path => dirname(path)).filter(dir => dir !== home))];
