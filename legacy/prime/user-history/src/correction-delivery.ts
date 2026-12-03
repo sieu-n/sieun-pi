@@ -60,10 +60,11 @@ function firstPrompt(branch: readonly SessionEntry[]): string {
 const messageKey = (value: AgentMessage): string =>
   `${value.role}@${value.timestamp}@${(value as { toolCallId?: unknown }).toolCallId ?? ""}`;
 
-/** The id a message placed now goes after: the newest message of the context, or its compaction when it has none yet. */
+/** The id a message placed now goes after: the newest message the context holds (a failed reply it leaves out), or its compaction when it has none yet. */
 export function anchorOf(branch: readonly SessionEntry[]): string | null {
   const compact = branch.findLastIndex(entry => entry.type === "compaction");
-  return branch.slice(compact + 1).findLast(visible)?.id ?? (compact >= 0 ? branch[compact]!.id : null);
+  return branch.slice(compact + 1).findLast(entry => visible(entry) && (entry.type !== "message" || sent(entry.message)))?.id ??
+    (compact >= 0 ? branch[compact]!.id : null);
 }
 
 export function deliverCorrections(input: {
@@ -146,9 +147,23 @@ export function deliverCorrections(input: {
     for (let left = counted.length - 1 - counted.indexOf(newest!.id); end < input.messages.length && left > 0; end++) if (sent(input.messages[end]!)) left--;
     while (end < input.messages.length && !sent(input.messages[end]!)) end++;
   }
+  // A message placed after an entry the context leaves out, such as a failed reply of a credential wait or a digest a newer one replaced, goes
+  // after the newest counted entry before it. Counting it as missing put it at the start of the context: on 12-03 at 01:21Z a [context update]
+  // anchored on a failed reply went in before 5180 port metal's harness digest, and the call read only the system prompt.
+  const order = new Map(counted.map((id, index) => [id, index]));
+  const countedIndex = (after: string | null): number => {
+    if (!after) return -1;
+    const found = order.get(after);
+    if (found !== undefined) return found;
+    for (let index = branch.findIndex(entry => entry.id === after); index >= 0; index--) {
+      const earlier = order.get(branch[index]!.id);
+      if (earlier !== undefined) return earlier;
+    }
+    return -1;
+  };
   const at = (after: string | null) => {
     let index = end;
-    for (let left = counted.length - 1 - (after ? counted.indexOf(after) : -1); index > 0 && left > 0; index--) if (sent(input.messages[index - 1]!)) left--;
+    for (let left = counted.length - 1 - countedIndex(after); index > 0 && left > 0; index--) if (sent(input.messages[index - 1]!)) left--;
     return index;
   };
   const messages = [...input.messages];

@@ -31,3 +31,15 @@ test("the block stays after the brief when the context holds messages the sessio
   branch.push(...unsaved);
   assert.equal(blockAt(deliver(branch, context(branch.filter(item => item.type !== "custom")))), 1, "after they are saved");
 });
+
+test("a block anchored on a failed reply goes after the newest message before it, never at the start", () => {
+  const failed = entry("f1", { role: "assistant", content: [], stopReason: "error", errorMessage: "credential wait", timestamp: 4 });
+  const branch: SessionEntry[] = [user("brief", 1), call("a1", 2), result("r1", 3), failed];
+  const messages = context(branch).filter(value => !(value.role === "assistant" && (value as { stopReason?: string }).stopReason === "error"));
+  const placed = deliverCorrections({ messages, branch, ledger: null, job: true, brief: new Set(), append: () => {},
+    extra: [{ text: "[context update] AGENTS.md changed", after: "f1" }] });
+  const update = placed.findIndex(value => JSON.stringify(value).includes("[context update]"));
+  const r1 = placed.findIndex(value => (value as { toolCallId?: string }).toolCallId === "t2");
+  assert.equal(placed.length, 5, "the brief, a1, r1, the corrections block and the update");
+  assert.ok(update > r1, `after r1, the newest message the context holds (update at ${update}, r1 at ${r1})`);
+});
