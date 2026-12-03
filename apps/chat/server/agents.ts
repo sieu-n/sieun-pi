@@ -439,7 +439,7 @@ export class Agents {
     const record: AgentRecord = {
       id: `ag_${slug}`, slug, name: thread.name || slug, room: `dm_${slug}`, workThread: thread.id, host: thread.box ?? this.config.box,
       ...(thread.box && thread.box !== this.config.box && agentsDir ? { agentsDir } : {}), home: thread.cwd, createdAt: thread.createdAt, archived: thread.archived, ...(test ? { test: true as const } : {}),
-      ...(test && overlays?.length ? { overlays: overlays.map(o => ({ real: o.real, copy: o.copy, ...o.keep?.length ? { keep: [...o.keep] } : {} })) } : {}),
+      ...(test && overlays?.length ? { overlays: overlays.map(o => ({ real: o.real, copy: o.copy, ...o.keep?.length ? { keep: [...o.keep] } : {}, ...o.standIns ? { standIns: true as const } : {} })) } : {}),
       ...(test && corrections ? { corrections } : {}),
       ...(test && refuseHosts?.length ? { refuseHosts: [...refuseHosts] } : {}),
     };

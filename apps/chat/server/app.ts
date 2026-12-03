@@ -2098,7 +2098,7 @@ export class App {
 
   /**
    * The checkout copies a blind run's driver asks a new test agent's fence to show at real checkout paths (pi-host fence.ts `Overlay`): a
-   * list of `{ real, copy, keep? }` absolute paths, on a test agent on a Linux box alone. pi-host checks the folders when the fence is made.
+   * list of `{ real, copy, keep?, standIns? }` absolute paths, on a test agent on a Linux box alone. pi-host checks the folders when the fence is made.
    */
   private overlaysOf(input: { overlays?: unknown; test?: boolean; kind?: string; parent?: string }, box: string): Overlay[] | undefined {
     if (input.overlays === undefined) return undefined;

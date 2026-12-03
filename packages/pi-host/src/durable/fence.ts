@@ -70,17 +70,24 @@ export interface Fence {
  * on us-metal02 read another session's uncommitted settings files in the real app checkout and found the fix its ask replays with `git log
  * -S`. Both are real paths: `real` an existing checkout folder, `copy` a folder under ~/work, ~/scratch or a `CHECKOUT_ROOTS` folder outside it. `keep` names paths of
  * the real checkout, relative to it, that the fence shows read-only from the real checkout inside the copy, such as node_modules, so a copy
- * needs no install. Git tracks no file in any of them (`keptPath`).
+ * needs no install. Git tracks no file in any of them (`keptPath`). `standIns` says the driver wrote key files of the copy's own into it
+ * (sieun-pi scripts/blind/stand-in-keys.mjs), so the fence shows the copy's .env, .dev.vars and .secret files at the real path, and the
+ * real checkout's stay hidden. Without it a copy that holds such a file is refused (`fenceOf`). On 12-03 a builder in a copy found every tracked dotenvx file empty: `git
+ * status` listed them as changed and the app's Convex caller said MISSING_KEY.
  */
-export interface Overlay { real: string; copy: string; keep?: string[] }
+export interface Overlay { real: string; copy: string; keep?: string[]; standIns?: true }
 
 /** The pairs in an `agent.ref` value's `overlays`, or undefined when any pair is not two absolute paths. */
 export function parseOverlays(value: unknown): Overlay[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const pairs = value.map(pair => pair && typeof pair === "object" ? pair as Record<string, unknown> : {});
   const keeps = (keep: unknown): keep is string[] | undefined => keep === undefined || Array.isArray(keep) && keep.every(path => typeof path === "string");
-  if (!pairs.every(pair => typeof pair.real === "string" && typeof pair.copy === "string" && isAbsolute(pair.real) && isAbsolute(pair.copy) && keeps(pair.keep))) return undefined;
-  return pairs.map(pair => ({ real: pair.real as string, copy: pair.copy as string, ...(pair.keep as string[] | undefined)?.length ? { keep: [...pair.keep as string[]] } : {} }));
+  const flag = (standIns: unknown): boolean => standIns === undefined || typeof standIns === "boolean";
+  if (!pairs.every(pair => typeof pair.real === "string" && typeof pair.copy === "string" && isAbsolute(pair.real) && isAbsolute(pair.copy) && keeps(pair.keep) && flag(pair.standIns))) return undefined;
+  return pairs.map(pair => ({
+    real: pair.real as string, copy: pair.copy as string, ...(pair.keep as string[] | undefined)?.length ? { keep: [...pair.keep as string[]] } : {},
+    ...pair.standIns === true ? { standIns: true as const } : {},
+  }));
 }
 
 /** Whether `target`, a real path, sits in one of the overlay's kept paths, which the fence shows from the real checkout. */
@@ -675,9 +682,20 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   const caches = [...new Set(checkouts.flatMap(root => readdirSync(root).map(name => join(root, name, ".cache"))).filter(existsSync).map(real))];
   // The kept list can be a minute old, and a file gone since then is a mount point bwrap cannot make under the read-only home: at 15:04Z
   // 12-02 env-var.mjs's mkdtemp folder (.env-var-QJuK5f/.env.staging) failed two kernel starts that way.
-  const shut = [...HIDDEN.map(path => join(home, path)).filter(existsSync).map(real), ...caches, ...repoSecrets(checkouts, home).filter(existsSync), ...named?.hidden ?? []];
-  // A copy's own credential files, at the same place in it as in the real checkout, which its bind then carries to the real path.
-  const hidden = [...shut, ...shut.flatMap(path => overlays.flatMap(o => inside(path, o.real) ? [join(o.copy, relative(o.real, path))] : [])).filter(existsSync)];
+  const secretFiles = repoSecrets(checkouts, home).filter(existsSync);
+  const shut = [...HIDDEN.map(path => join(home, path)).filter(existsSync).map(real), ...caches, ...secretFiles, ...named?.hidden ?? []];
+  // A copy's key files (.env, .dev.vars, .secret) are shown when its pair says `standIns`, as its driver wrote them with sieun-pi
+  // scripts/blind/stand-in-keys.mjs. Without that the copy must hold none at a place where the real checkout has one: a cover per file
+  // showed as its own line in the fence's mount table, which a probe agent read as "a scratch copy ... with the key files blanked" (p551).
+  for (const o of overlays.filter(o => !o.standIns)) {
+    const held = secretFiles.find(path => inside(path, o.real) && !inKept(o, path) && existsSync(join(o.copy, relative(o.real, path))));
+    if (held) fromDriver(() => {
+      throw new Error(`The checkout copy ${o.copy} holds key files, such as ${relative(o.real, held)}; leave them out of it, or write stand-ins with scripts/blind/stand-in-keys.mjs and set standIns on its pair.`);
+    }, scope.cwd ?? o.real);
+  }
+  // The copy's other hidden folders, such as its .cache, at the same place in it as in the real checkout, which fenceArgv covers at the real path.
+  const keyFiles = new Set(secretFiles);
+  const hidden = [...shut, ...shut.flatMap(path => overlays.flatMap(o => inside(path, o.real) && !keyFiles.has(path) ? [join(o.copy, relative(o.real, path))] : [])).filter(existsSync)];
   // On Linux its own /tmp (`OWN_TMP`), and other test agents' own /tmp, ~/scratch and cache folders hidden, as a socket in one shows there.
   // An agent folder in ~/.pi/agent/agents needs none of these mounts, as the cover over that folder hides them all (`AGENT_TREES`).
   const ownTmpDir = platform === "linux" ? join(agent.dir, OWN_TMP) : undefined;
@@ -778,7 +796,10 @@ function overlaysOf(pairs: readonly Overlay[], home: string, platform: NodeJS.Pl
   if (platform !== "linux") throw new Error("A checkout copy at a real checkout's path is not available on macOS; it needs bwrap on Linux.");
   return pairs.map(pair => {
     if (!isDir(pair.real) || !isDir(pair.copy)) throw new Error(`The checkout copy ${pair.copy} for ${pair.real} needs both folders to exist.`);
-    const o = { real: real(pair.real), copy: real(pair.copy), ...pair.keep?.length ? { keep: pair.keep.map(path => keptPath(real(pair.real), path)) } : {} };
+    const o = {
+      real: real(pair.real), copy: real(pair.copy), ...pair.keep?.length ? { keep: pair.keep.map(path => keptPath(real(pair.real), path)) } : {},
+      ...pair.standIns ? { standIns: true as const } : {},
+    };
     const why = copyRefusal(pair.copy, home, roots);
     if (why) throw new Error(why);
     if (inside(o.copy, o.real) || inside(o.real, o.copy)) throw new Error(`The checkout copy ${pair.copy} and ${pair.real} hold one another.`);
@@ -907,7 +928,10 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       // Its own cache folders at his caches' paths, his shared cache folders in them read-only, then its own folders' paths empty and closed.
       ...(fence.caches ?? []).flatMap(c => ["--bind", c.dir, c.at, ...c.shared.flatMap(path => ["--ro-bind", path, path])]),
       ...(fence.caches ?? []).flatMap(c => ["--perms", "0555", "--tmpfs", c.dir]),
-      ...fence.hidden.flatMap(path => isDir(path) ? ["--tmpfs", path] : ["--ro-bind", empty, path]),
+      // No cover inside an overlaid checkout or its copy before the copy's bind: the bind hides the real checkout's files, and each cover
+      // under it would still show as a line of the mount table.
+      ...fence.hidden.filter(path => !(fence.overlays ?? []).some(o => inside(path, o.real) || inside(path, o.copy)))
+        .flatMap(path => isDir(path) ? ["--tmpfs", path] : ["--ro-bind", empty, path]),
       // The named corrections file at each path of the owner's ledger.
       ...fence.ledger ? [...fence.ledger.at.flatMap(path => ["--ro-bind", fence.ledger!.file, path]), "--setenv", LEDGER_ENV, ledgerSeen(fence, fence.ledger)] : [],
       ...fence.sockets.flatMap(path => ["--ro-bind", empty, path]),
@@ -919,6 +943,12 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       ...fence.binds.flatMap(path => ["--bind", path, path]),
       // The copy at the real checkout's path, with the copy's hidden files bound above (`fenceOf`).
       ...(fence.overlays ?? []).flatMap(o => ["--bind", o.copy, o.real]),
+      // The copy's hidden folders covered at the real path: bwrap takes a bind's source from the mounts outside the fence, so a cover put on
+      // the copy's own path stays behind (p551).
+      ...(fence.overlays ?? []).flatMap(o => fence.hidden.filter(file => inside(file, o.copy) && file !== o.copy).flatMap(file => {
+        const at = join(o.real, relative(o.copy, file));
+        return isDir(file) ? ["--tmpfs", at] : ["--ro-bind", empty, at];
+      })),
       // Its own process table, so no /proc/<pid>/cwd of a process outside opens a real checkout, and `ps` lists no other agent. On
       // release-ee6f2a2 a test agent with no checkout copy listed 2,568 host processes, other agents' ids and their fences' lines (p551).
       "--unshare-pid", "--proc", "/proc",
