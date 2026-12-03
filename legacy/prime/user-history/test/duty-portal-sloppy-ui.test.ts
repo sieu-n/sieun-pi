@@ -187,6 +187,12 @@ test("the shared EmptyScreen card and a terminal replay's code give no spot; an 
   assert.doesNotMatch(EXTRACT, /\[data-code\]/, "data-code on a refusal line names its error code, so that line is read");
 });
 
+test("@virev/ui AppChoices cards and the RangePicker trigger read as shared parts (12-03 run on /dashboard and /dashboard/api/mcp)", () => {
+  const shared = EXTRACT.match(/const SHARED = '([^']*)'/)?.[1] ?? "";
+  assert.ok(shared.includes("[data-app-choices]"), "the MCP page's Claude, ChatGPT, Claude Code and Another app cards");
+  assert.ok(shared.includes("[data-range-trigger]"), "Home's Last 30 days range button");
+});
+
 test("a run page behind its no-usage view presses the view's action before it fills the form (Email finder, 12-02 run)", () => {
   const finder = RUN_PAGES.find(spec => spec.page === "/playground/email-finder")!;
   const code = visitCode("https://x", finder.page, "/tmp/s.png", finder);

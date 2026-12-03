@@ -271,7 +271,7 @@ export const EXTRACT = `() => {
   const SKIP = 'nav, aside, [data-rail], [class*="cl-"], .scalar-app, .scalar-api-reference, .light-mode .references-layout, script, style, noscript, svg, [aria-hidden="true"], .sr-only';
   const CODE = 'pre, code, textarea, input, select, kbd, .cm-editor, [data-code-block], [contenteditable="true"]';
   const UNDER = 'input:not([type=hidden]), textarea, select, h1, h2, h3, [role=heading], [data-card-head]';
-  const SHARED = '.btn, [aria-pressed], [role=tab], [role=switch], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=option], [role=radio], [role=checkbox], [role=combobox], [data-menu-row], .split, [data-ui-text-input], [data-ui-inline-field], [data-ui-select], [role=tablist], [role=menu], [role=listbox]';
+  const SHARED = '.btn, [aria-pressed], [role=tab], [role=switch], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=option], [role=radio], [role=checkbox], [role=combobox], [data-menu-row], .split, [data-ui-text-input], [data-ui-inline-field], [data-ui-select], [role=tablist], [role=menu], [role=listbox], [data-app-choices], [data-range-trigger]';
   const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   const cache = new Map();
