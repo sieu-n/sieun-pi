@@ -4,7 +4,6 @@ import type { HeldRow } from './dup-held.mjs';
 export type Settled<T> = { value: T; error?: undefined } | { value?: undefined; error: string };
 export type WriteChecks = {
 	lint: ReturnType<typeof ratchet> | null;
-	secrets: Settled<{ path: string; line: number; rule: string }[]>;
 	held: Settled<{ added: HeldRow[]; kept: HeldRow[] }>;
 };
 type ChecksInput = { root: string; rel: string; before: string | null; after: string; also?: Record<string, string | null> };

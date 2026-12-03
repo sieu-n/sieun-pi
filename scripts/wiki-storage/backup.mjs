@@ -6,12 +6,14 @@
 //   node scripts/wiki-storage/backup.mjs [--paths-from <file>] [--no-push] [--dry-run]
 //
 // It walks both roots each run (8.4 s for 58,839 page files at load 117 on 2026-11-03), commits through a private
-// index in its own bare repo, and drops from the commit any file betterleaks flags, which it logs and retries
-// when the file changes. The Komodo job m02-wiki-backup runs it every 5 minutes on us-metal02.
+// index in its own bare repo, and drops from the commit any file betterleaks or the wiki's token list
+// (apps/wiki/src/lib/strong-tokens.mjs) flags, which it logs and retries when the file changes. The Komodo job
+// m02-wiki-backup runs it every 5 minutes on us-metal02.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, linkSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, wikiPages } from './lib.mjs';
+import { findStrongTokens } from '../../apps/wiki/src/lib/strong-tokens.mjs';
 
 const YOUNG_MS = 30_000;
 // A page file over 1 MB is a captured page or a dump, not a written page: 100 files, 257 MB of 1.1 GB on 2026-11-03.
@@ -65,6 +67,11 @@ function scan(files) {
     for (const x of JSON.parse(readFileSync(report, 'utf8')) ?? []) {
       const p = path.normalize(x.File);
       held.set(p, [...(held.get(p) ?? []), `${x.RuleID}:${x.StartLine}`]);
+    }
+    // The wiki's own token list too, because betterleaks misses a token right after a tag such as <pre> (12-03).
+    for (const [wikiPath, f] of files) {
+      const found = findStrongTokens(readFileSync(f.abs, 'utf8'));
+      if (found.length) held.set(wikiPath, [...(held.get(wikiPath) ?? []), ...found.map((x) => `${x.rule}:${x.line}`)]);
     }
     return held;
   } finally {

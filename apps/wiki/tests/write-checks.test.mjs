@@ -1,5 +1,5 @@
 /**
- * The page API's lint, secret scan, duplicate check and page gate run in a worker thread, so the server's thread keeps
+ * The page API's lint, duplicate check and page gate run in a worker thread, so the server's thread keeps
  * answering reads while a write is checked (devbox-wiki-public-down at 15:56Z on 2026-11-13, during a wiki dream run).
  */
 import './no-wiki-config.mjs';

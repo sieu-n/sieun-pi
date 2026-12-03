@@ -24,6 +24,7 @@ import { shouldSkip } from './wiki-paths';
 import { inWriteWorker } from './write-worker';
 import { resolveLink } from './wiki-index';
 import { savedLintAnswer, STANDARD_FILE } from '../prose-lint.mjs';
+import { addedStrongTokens, strongTokenRefusal } from '../strong-tokens.mjs';
 import type { HeldRow } from '../../../scripts/dup-held.mjs';
 
 const WRITABLE = /\.(md|mdx|txt|ya?ml|json|html)$/i;
@@ -48,9 +49,8 @@ export type Checked = { held: Record<string, unknown>; lint: ReturnType<typeof s
 
 /**
  * The checks a page write passes before it is saved, in order, for POST and PATCH /api/agent/page and for a move, which
- * writes the page at its new path. The prose lint refuses a write that adds errors (old debt stays editable). The secret
- * scan refuses a write that the wiki host's commit would refuse, because commit.mjs runs the same scan
- * (scripts/repo/agent/wiki-secrets.mjs, one betterleaks spawn, a median 163 ms on us-metal02). The duplicate check
+ * writes the page at its new path. The prose lint refuses a write that adds errors (old debt stays editable). The token
+ * check runs later, in writeLogged, so every page write passes it. The duplicate check
  * refuses a write that starts a held pair, because writers do not read a held note on a 200; a write that only keeps a
  * pair from before saves with the held note. A refusal throws WriteError 422 with the findings in `extra`.
  * `also` holds the other pages the same change writes (null for a removed page), such as a move's redirect stub at the
@@ -87,17 +87,6 @@ export async function checkWrite(
 			);
 		}
 	}
-	if (checks.secrets.error) console.error(`page API: the secret scan of ${rel} could not run: ${checks.secrets.error}`);
-	const secrets = checks.secrets.value ?? [];
-	if (secrets.length)
-		throw new WriteError(
-			422,
-			`secret scan: this write holds ${secrets.length} secret finding(s) ` +
-				`(${secrets.map((f) => `line ${f.line} ${f.rule}`).join(', ')}), and the wiki host never commits a page ` +
-				`that holds one. Mask each value, for example by piping the draft through node scripts/redact.mjs, ` +
-				`and write again.`,
-			{ findings: secrets.map((f) => ({ line: f.line, rule: f.rule })) },
-		);
 	if (checks.held.error !== undefined) {
 		console.error(`page API: the duplicate check of ${rel} could not run: ${checks.held.error}`);
 		return { held: {}, lint };
@@ -632,9 +621,15 @@ type WriteResult = {
 	linesRemoved: number;
 };
 
+/** A security limit (c98): a write that adds a strong token shape answers 422 naming each pattern and line, never the value. */
+export function assertNoAddedToken(before: string | null, after: string): void {
+	const added = addedStrongTokens(before, after);
+	if (added.length) throw new WriteError(422, strongTokenRefusal(added), { findings: added });
+}
+
 /**
  * Write the bytes and log the revision + diff as one step (addRevision), so a failed write leaves the page as it was.
- * Every guard has already run.
+ * Every guard has already run, except the token check, which runs here so every page write, session logs included, passes it.
  * A page the gates judge (assertPageInvariants) lands read-only through a rename, so an agent's direct file write such as
  * Python's open(path, 'w') fails with EACCES instead of skipping the gates and the revision log. Why: at 01:10:06Z on
  * 2026-11-05 a session wrote apps/crawler-v3/architecture/instagram-authed-engage/dms-and-reads.html through the code
@@ -651,6 +646,7 @@ async function writeLogged(input: {
 	summary?: string;
 	baseVersion: number | null;
 }): Promise<WriteResult> {
+	assertNoAddedToken(input.before, input.content);
 	await mkdir(path.dirname(input.full), { recursive: true });
 	const gated = input.rel.endsWith('.html') && (isCuratedPath(input.rel) || input.rel === 'index.html');
 	const diff = unifiedDiff(input.before, input.content, input.rel);

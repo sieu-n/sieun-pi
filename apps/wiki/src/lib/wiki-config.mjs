@@ -24,7 +24,7 @@ import path from 'node:path';
  * auto-sns-agent and sieun-pi found under ~/src or ~/Documents/Github, which is what a test or a dev server needs.
  */
 
-/** @typedef {{ contentRoot: string, mounts: Record<string, string>, repos: Map<string, string>, codeRepo: string | null, mirrorRepo: string | null, mirrorDir: string | null, betterleaks: string | null, backupRepo: string | null, gitStatusScript: string | null, specsDir: string | null, file: string | null }} WikiConfig */
+/** @typedef {{ contentRoot: string, mounts: Record<string, string>, repos: Map<string, string>, codeRepo: string | null, mirrorRepo: string | null, mirrorDir: string | null, backupRepo: string | null, gitStatusScript: string | null, specsDir: string | null, file: string | null }} WikiConfig */
 
 /** The real path, because the page reader refuses a root reached through a symlink (wiki-mirror.ts inspectWikiFile). */
 /** @param {string | null} p @returns {string} */
@@ -77,7 +77,6 @@ export function readWikiConfig(env = process.env, cwd = process.cwd(), home = en
 		mirrorRepo,
 		// WIKI_MIRROR_ROOT points the @code mirror at another tree, such as the committed tree wiki-health.mjs unpacks.
 		mirrorDir: expand(env.WIKI_MIRROR_ROOT) ?? (mirrorRepo ? (repos.get(mirrorRepo) ?? null) : null),
-		betterleaks: expand(json.betterleaks),
 		backupRepo: json.backupRepo ?? null,
 		gitStatusScript: expand(json.gitStatusScript),
 		specsDir: expand(env.SPECS_DIR) ?? expand(json.specsDir),

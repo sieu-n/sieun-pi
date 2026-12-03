@@ -6,6 +6,7 @@ import { base } from '$app/paths';
 import { env } from '$env/dynamic/private';
 import type { AgentVerb } from '../../params/agentVerb';
 import { codeRepoDir } from '../wiki-config.mjs';
+import { findStrongTokens, strongTokenRefusal } from '../strong-tokens.mjs';
 import { isSessionPath } from './session-artifact-index';
 import { diskPath, rootOf } from './wiki-mounts';
 import { renderWikiPage } from './render';
@@ -238,8 +239,12 @@ async function uploadAsset(c: Ctx): Promise<Response> {
 	const { root, relative } = rootOf(rel);
 	const full = path.resolve(root, relative);
 	if (full !== root && !full.startsWith(`${root}${path.sep}`)) return fail('path escapes content root', 400);
+	const bytes = Buffer.from(await file.arrayBuffer());
+	// A security limit (c98): a data file that holds a strong token shape answers 422 naming each pattern and line.
+	const tokens = bytes.subarray(0, 8192).includes(0) ? [] : findStrongTokens(bytes.toString('utf8'));
+	if (tokens.length) return json({ error: strongTokenRefusal(tokens), findings: tokens }, { status: 422 });
 	await mkdir(path.dirname(full), { recursive: true });
-	await writeFile(full, Buffer.from(await file.arrayBuffer()));
+	await writeFile(full, bytes);
 	return json({ path: rel, bytes: file.size, rawUrl: `${base}/raw/${rel}` }, { status: 201 });
 }
 
