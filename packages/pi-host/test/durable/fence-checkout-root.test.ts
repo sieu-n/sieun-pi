@@ -10,9 +10,11 @@ import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { after, test } from "node:test";
-import { CHECKOUT_ROOTS, copyRefusal, fenceArgv, fenceOf } from "../../src/durable/fence.ts";
+import { CHECKOUT_ROOTS, copyRefusal, fenceArgv, fenceBin, fenceOf } from "../../src/durable/fence.ts";
+
+fenceBin(resolve(import.meta.dirname, "../../src/durable/fence-bin"));
 
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-host-checkout-root-")));
 const home = join(dir, "home");

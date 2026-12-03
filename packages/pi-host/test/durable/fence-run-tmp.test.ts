@@ -7,9 +7,11 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { after, test } from "node:test";
-import { fenceCommand, fenceOf, secretsReady, whoami } from "../../src/durable/fence.ts";
+import { fenceBin, fenceCommand, fenceOf, secretsReady, whoami } from "../../src/durable/fence.ts";
+
+fenceBin(resolve(import.meta.dirname, "../../src/durable/fence-bin"));
 
 const linux = process.platform === "linux" && existsSync("/usr/bin/bwrap");
 const root = mkdtempSync("/tmp/frt-");

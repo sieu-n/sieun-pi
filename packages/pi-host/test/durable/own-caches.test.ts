@@ -8,9 +8,11 @@ import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { after, test } from "node:test";
-import { cached, fenceArgv, fenceOf, overlaid, refusal } from "../../src/durable/fence.ts";
+import { cached, fenceArgv, fenceBin, fenceOf, overlaid, refusal } from "../../src/durable/fence.ts";
+
+fenceBin(resolve(import.meta.dirname, "../../src/durable/fence-bin"));
 
 const home = mkdtempSync(join(tmpdir(), "own-caches-"));
 after(() => rmSync(home, { recursive: true, force: true }));

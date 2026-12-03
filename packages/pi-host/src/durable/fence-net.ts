@@ -243,7 +243,9 @@ const nets = new Map<string, Promise<FenceNet>>();
 
 /**
  * The two sockets of `agent`'s network in this process, started on first use. `tag` keeps two processes that serve the same agent, pi-host
- * and the chat server's duty helpers, on sockets of their own. `refuseHosts` are the agent's closed hosts (`parseRefuseHosts`).
+ * and the chat server's duty helpers, on sockets of their own, and `chatPort` keeps two runs of one test file apart: on 12-03 the second
+ * run's sockets replaced the first's, and its agent's chat calls reached the other run's chat server. `refuseHosts` are the agent's closed
+ * hosts (`parseRefuseHosts`).
  */
 export function fenceNet(agent: string, chatPort: number, tag = "pi-host", platform = process.platform, refuseHosts: readonly string[] = [], dir?: string): Promise<FenceNet> {
   refuseLists.set(agent, refuseHosts);
@@ -252,7 +254,7 @@ export function fenceNet(agent: string, chatPort: number, tag = "pi-host", platf
   const held = (net: Promise<FenceNet>) => (folder === undefined ? net : net.then(async got => ({ ...got, ...await holdNet(agent, got, folder) })));
   const known = nets.get(key);
   if (known) return held(known);
-  const base = join(fenceDir(), "net", `${agentKey(agent)}.${tag}`);
+  const base = join(fenceDir(), "net", agentKey(key));
   const started = platform === "linux"
     ? Promise.all([listen(chatProxy(agent, chatPort), `${base}.chat.sock`), listen(egressProxy(agent), `${base}.proxy.sock`)]).then(([chat, proxy]) => ({ chat, chatPort, proxy }))
     : Promise.all([listenTcp(chatProxy(agent, chatPort)), listenTcp(egressProxy(agent))])
