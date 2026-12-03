@@ -66,12 +66,15 @@ test("a watch answer without footprints keeps its reading, and a relay from befo
 });
 
 test("the relay answers its reading on /v1/usable and keeps it on /v1/watch when the helper fails", async () => {
-  // In the repo the helper is not installed beside relay.mjs, so python exits 2 on the missing file, as a failed helper does on a box.
+  // In the repo the helper is not installed beside relay.mjs, so python exits 2 on the missing file, as a failed helper does on a box. The
+  // reading is a stand-in: the real Linux one walks every /proc pid and took 12 to 38 s at load 580 on 12-03, so this case measured the box.
+  const reading = { platform: "linux", reading: { kind: "linux", memSomeAvg10: 0, runnablePerCore: 0.5 } };
   const dir = await mkdtemp(join(tmpdir(), "relay-watch-"));
   await writeFile(join(dir, "token"), TOKEN);
   const relayModule = "../../../../components/prime-relay/relay.mjs";
-  const { createRelay } = await import(relayModule) as { createRelay: (config: object) => Server };
-  const server = createRelay({ listen: "127.0.0.1", port: 0, daemonSocket: join(dir, "none.sock"), roots: [], token: TOKEN });
+  const { createRelay } = await import(relayModule) as { createRelay: (config: object, log: () => void, options: object) => Server };
+  const server = createRelay({ listen: "127.0.0.1", port: 0, daemonSocket: join(dir, "none.sock"), roots: [], token: TOKEN }, () => {},
+    { readUsable: async () => reading });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -79,11 +82,11 @@ test("the relay answers its reading on /v1/usable and keeps it on /v1/watch when
   try {
     const usable = await fetch(`${base}/v1/usable`, { headers });
     assert.equal(usable.status, 200);
-    assert.equal((await usable.json() as { platform: string }).platform, process.platform);
+    assert.deepEqual(await usable.json(), reading);
     const watch = await fetch(`${base}/v1/watch`, { method: "POST", body: "31\n", headers });
     assert.equal(watch.status, 200);
-    const body = await watch.json() as { usable: { platform: string }; footprints: unknown; footprintsError: string };
-    assert.equal(body.usable.platform, process.platform);
+    const body = await watch.json() as { usable: unknown; footprints: unknown; footprintsError: string };
+    assert.deepEqual(body.usable, reading);
     assert.equal(body.footprints, null);
     assert.match(body.footprintsError, /footprint helper exited \d+/);
   } finally { server.closeAllConnections(); server.close(); }

@@ -54,15 +54,25 @@ test("the shell names hashed assets that go out immutable and brotli-packed, and
 });
 
 // Guards 23:57Z on 10-23: a minute after a release started, a shell took 1.68 s while only its first frames had a deadline.
+// The deadline runs on mocked timers: under the release build's load on 12-01 the real 400 ms deadline answered after 1.1 to 6.3 s.
 test("a shell waits at most its deadline for the chat ids and the wiki origin, and goes with the chat ids listed so far", async t => {
-  const backend = { close: async () => {}, chats: { ids: () => new Promise<never>(() => {}), known: () => new Set(["chat-a"]) },
+  let asked!: () => void;
+  const idsAsked = new Promise<void>(resolve => { asked = resolve; });
+  const backend = { close: async () => {}, chats: { ids: () => { asked(); return new Promise<never>(() => {}); }, known: () => new Set(["chat-a"]) },
     threads: { firstFrames: () => new Promise<never>(() => {}) } } as unknown as ChatBackend;
   const server = await startChatServer({ backend, bundle: { js: script, css: style, version: "test" }, port: 0, capability: "cap", csrfToken: "token", stopToken: "stop",
     identity: { pid: process.pid, instanceId: "test", socketPath: "/isolated-cold-deadline.sock" }, onStop: async () => {} });
   t.after(() => server.close());
-  const started = Date.now();
-  const html = (await get(server.url + "?t=chat-a")).body.toString();
-  assert.ok(Date.now() - started < 1000, `shell after ${Date.now() - started} ms`);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let answered = false;
+  const shell = get(server.url + "?t=chat-a").then(res => { answered = true; return res; });
+  // The server sets its deadline timer before it asks for the chat ids, so from here the mocked clock drives that deadline.
+  await idsAsked;
+  t.mock.timers.tick(399);
+  for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(answered, false, "the shell went out before its deadline");
+  t.mock.timers.tick(1);
+  const html = (await shell).body.toString();
   assert.match(html, /data-chats="chat-a"/);
   assert.doesNotMatch(html, /boot-thread/);
 });
@@ -171,9 +181,12 @@ test("a URL that names a thread only in its hash loads again with ?t=, before th
 // Guards the 10-18 07:30Z Aside reads from Korea after d74e001: the shell painted at 228 to 448 ms, but the newest message only at 1.25 to 1.63 s, because its socket is a new TCP and TLS connection through tailscale serve.
 test("a shell with ?t= carries that thread's first frames inline, packed, and goes without them when they are slow", async t => {
   const snapshot = { type: "snapshot", snapshot: { messages: [{ role: "user", content: "</script><script>alert(1)</script>", timestamp: 1 }] } };
+  // Slow frames wait on this gate, which opens only after the shell went out, so the test checks the order and never a time.
   let slow = false;
+  let open!: () => void;
+  const gate = new Promise<void>(resolve => { open = resolve; });
   const backend = { close: async () => {}, chats: { ids: async () => new Set<string>() },
-    threads: { firstFrames: async (id: string) => { if (slow) await new Promise(resolve => setTimeout(resolve, 2000)); return id === "t1" ? inlineJson([snapshot as unknown as ThreadEvent]) : "[]"; } } } as unknown as ChatBackend;
+    threads: { firstFrames: async (id: string) => { if (slow) await gate; return id === "t1" ? inlineJson([snapshot as unknown as ThreadEvent]) : "[]"; } } } as unknown as ChatBackend;
   const server = await startChatServer({ backend, bundle: { js: script, css: style, version: "test" }, port: 0, capability: "cap", csrfToken: "token", stopToken: "stop",
     identity: { pid: process.pid, instanceId: "test", socketPath: "/isolated-cold-inline.sock" }, onStop: async () => {} });
   t.after(() => server.close());
@@ -186,13 +199,15 @@ test("a shell with ?t= carries that thread's first frames inline, packed, and go
   assert.doesNotMatch((await get(server.url)).body.toString(), /boot-thread/);
   // The head goes out before the server has the page, so the browser fetches app.js and opens its socket meanwhile.
   slow = true;
-  const started = Date.now();
-  const firstChunk = await new Promise<number>((resolve, reject) => {
-    const req = request(server.url + "?t=t1", res => { res.once("data", () => resolve(Date.now() - started)); res.resume(); });
+  t.after(() => open());
+  let framesOut = false;
+  void gate.then(() => { framesOut = true; });
+  await new Promise<void>((resolve, reject) => {
+    const req = request(server.url + "?t=t1", res => { res.once("data", () => resolve()); res.resume(); });
     req.on("error", reject); req.end();
   });
-  assert.ok(firstChunk < 300, `head after ${firstChunk} ms`);
-  const late = Date.now();
+  assert.equal(framesOut, false, "the head waited for the first frames");
+  // The frames never come before this shell ends, so only the deadline can end it, and it goes without them.
   assert.doesNotMatch((await get(server.url + "?t=t1")).body.toString(), /boot-thread/);
-  assert.ok(Date.now() - late < 1500);
+  assert.equal(framesOut, false);
 });

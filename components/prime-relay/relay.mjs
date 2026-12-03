@@ -133,9 +133,9 @@ function footprints(pids) {
  * helper leaves `footprints` null with its error and keeps the reading: from 10:45Z on 10-18, at load 440 on the Mac, the helper passed its 30 s
  * kill in every read, and each 500 lost the Mac's reading with it.
  */
-async function serveWatch(request, response) {
+async function serveWatch(request, response, readUsable) {
   const pids = (await readBody(request, WATCH_BODY_BYTES)).split("\n").map(line => line.trim()).filter(line => /^\d+$/.test(line)).map(Number);
-  const [usable, measured] = await Promise.all([usableRaw(), footprints(pids).then(value => ({ footprints: value }),
+  const [usable, measured] = await Promise.all([readUsable(), footprints(pids).then(value => ({ footprints: value }),
     error => ({ footprints: null, footprintsError: error instanceof Error ? error.message : String(error) }))]);
   send(response, 200, { usable, ...measured });
 }
@@ -197,18 +197,20 @@ function send(response, status, body) {
  * snapshots, `slimSnapshots`, or message update deltas, `encodeLineDeltas`, with a prompt's `ownerTurn` marked first, `ownerTurnLines`, and with a
  * create's `relayFirstPrompt` sent as soon as the create answers, `firstPromptTunnel`),
  * serves reads under the roots and the box's CPU, memory and turn queue, and writes the turn queue's lead list and settings. `markOwnerTurn`,
- * `lead`, `setPool` and `readPool` stand in for this box's pi-pool in tests.
+ * `lead`, `setPool` and `readPool` stand in for this box's pi-pool in tests, and `readUsable` for this box's usable reading, whose Linux rig
+ * read walks every /proc pid and took 12 to 38 s per test at load 580 on us-metal02 on 12-03.
  */
-export function createRelay(config, log = () => {}, { markOwnerTurn = piPoolOwnerTurn, lead = piPoolLead, setPool = piPoolSet, readPool = poolReading } = {}) {
+export function createRelay(config, log = () => {}, { markOwnerTurn = piPoolOwnerTurn, lead = piPoolLead, setPool = piPoolSet, readPool = poolReading,
+  readUsable = usableRaw } = {}) {
   const server = createServer(async (request, response) => {
     try {
       if (!authorized(request, config.token)) return send(response, 401, { error: "unauthorized" });
       const url = new URL(request.url ?? "/", "http://relay");
       if (request.method === "GET" && url.pathname === "/v1/health") return send(response, 200, { ok: true, daemon: await daemonAnswers(config.daemonSocket) ? "answering" : "down", version: VERSION });
       if (request.method === "GET" && url.pathname === "/v1/host") return send(response, 200, await hostStats(readPool));
-      if (request.method === "GET" && url.pathname === "/v1/usable") return send(response, 200, await usableRaw());
+      if (request.method === "GET" && url.pathname === "/v1/usable") return send(response, 200, await readUsable());
       if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/v1/file") return await serveFile(request, response, url, config.roots);
-      if (request.method === "POST" && url.pathname === "/v1/watch") return await serveWatch(request, response);
+      if (request.method === "POST" && url.pathname === "/v1/watch") return await serveWatch(request, response, readUsable);
       if (request.method === "POST" && url.pathname === "/v1/lead") return await serveLead(request, response, lead);
       if (request.method === "POST" && url.pathname === "/v1/pool") return await servePool(request, response, setPool, readPool);
       if (url.pathname.startsWith("/v1/history/")) return serveHistory(request, response, url, config.historySocket ?? historySocket());

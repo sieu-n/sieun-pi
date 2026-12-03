@@ -76,9 +76,15 @@ async function rig(t: TestContext, creates: unknown[]) {
 test("a resume the daemon refused while it prepared an update goes again once this box's update record ends, and a second ask joins it", async t => {
   const { id, hub, agentDir, creates } = await rig(t, [PREPARING]);
   await writeRecord(agentDir, "preparing");
+  // The wait watches the records only after it read the running one (prepareEnd). Ending the record before that read leaves no record to
+  // follow, so the wait falls back to the 100 s daemon deadline: at load 380 to 590 on 12-03 a fixed 50 ms pause lost that race.
+  const records = hub.updates!;
+  let watching = 0;
+  hub.updates = { running: () => records.running(), watch: changed => { watching++; return records.watch(changed); } };
   const first = hub.resume(id);
   await until(() => creates() === 1);
   const second = hub.resume(id, false, "open");
+  await until(() => watching === 1);
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(creates(), 1, "nothing starts again while the prepare runs");
   await writeRecord(agentDir, "failed");

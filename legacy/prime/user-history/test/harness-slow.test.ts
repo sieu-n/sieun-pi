@@ -14,6 +14,12 @@ import { chatLatency, harnessSlow, waitedOnCpu, workerMisses } from "../src/harn
 import type { UsableReading, WatchLine } from "../src/mac-usable-watch.ts";
 
 const RUN = Date.parse("2026-10-18T11:54:10Z");
+/** A promise and the call that settles it, as Promise.withResolvers, which this tsconfig's ES2023 lib leaves out. */
+const signal = (): { promise: Promise<void>; resolve: () => void } => {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+};
 const box = (runnablePerCore: number): LinuxUsable => ({ kind: "linux", memSomeAvg10: 0, memFullAvg10: 0, cpuSomeAvg10: 0, swapoutsPerS: 0, runnablePerCore, allowedCpus: 80,
   cpuCores: { harness: 50, apps: 3, owner: 0, ci: 10, system: 1 } });
 const mac: UsableReading = { pressureLevel: 1, swapoutsPerS: 0, kernelTaskPct: 20 };
@@ -59,35 +65,59 @@ test("the slow signals: a read or loop stall over 1 s, the supervisor's unanswer
 });
 
 test("the chat times each GET it answers and keeps the slowest, with the event loop's longest stall, until the watch takes them", async () => {
-  const server = createServer((req, res) => { timeRead(req, res, "/cap/"); setTimeout(() => res.end("ok"), req.url?.includes("slow") ? 120 : 1); });
+  // The slow read starts before the two fast reads and ends 120 ms after them, so it is the slowest at any box load: a fixed 120 ms against
+  // 1 ms failed when a loaded box stretched a 1 ms read of app.js past it.
+  const { promise: slowArrived, resolve: slowIn } = signal();
+  const { promise: fastDone, resolve: fastOut } = signal();
+  const server = createServer((req, res) => {
+    timeRead(req, res, "/cap/");
+    const slow = req.url?.includes("slow");
+    if (slow && req.method === "GET") { slowIn(); void fastDone.then(() => setTimeout(() => res.end("ok"), 120)); return; }
+    setTimeout(() => res.end("ok"), slow ? 120 : 1);
+  });
   await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
   const port = (server.address() as { port: number }).port;
+  const get = (path: string) => fetch(`http://127.0.0.1:${port}${path}`).then(res => res.text());
   try {
-    for (const path of ["/cap/api/labels", "/cap/api/threads?slow=1", "/cap/app.js"]) await (await fetch(`http://127.0.0.1:${port}${path}`)).text();
+    const started = performance.now();
+    const slow = get("/cap/api/threads?slow=1").then(() => performance.now() - started);
+    await slowArrived;
+    for (const path of ["/cap/api/labels", "/cap/app.js"]) await get(path);
+    fastOut();
+    const slowMs = await slow;
     await fetch(`http://127.0.0.1:${port}/cap/api/threads?slow=1`, { method: "POST" }).then(res => res.text());
     const taken = takeLatency();
     assert.equal(taken?.read, "api/threads");
-    assert.ok(taken!.readMs >= 110 && taken!.readMs < 1000, JSON.stringify(taken));
+    assert.ok(taken!.readMs >= 110 && taken!.readMs <= Math.ceil(slowMs), `${JSON.stringify(taken)}, the client waited ${slowMs} ms`);
     assert.ok(taken!.loopMs >= 0);
     assert.equal(takeLatency()?.readMs, 0, "a new window starts empty");
   } finally { server.close(); }
 });
 
+
 test("a GET that waited on another box is timed apart from this box's reads, so d7 does not count a slow relay as this box's CPU", async () => {
   // As the 10-22 15:01Z older page of a Mac chat: the handler awaits, then reads through the Mac relay, which marks the request.
+  // The relay read starts before the local read and ends 150 ms after it, so it is the slower one at any box load, and a fixed ms bound on
+  // the local read failed when a loaded box stretched its 30 ms to 149 ms.
+  const { promise: olderArrived, resolve: olderIn } = signal();
+  const { promise: labelsDone, resolve: labelsOut } = signal();
   const server = createServer((req, res) => {
     timeRead(req, res, "/cap/");
-    const remote = req.url?.includes("older");
-    void Promise.resolve().then(() => { if (remote) waitedOnHost(); }).then(() => setTimeout(() => res.end("ok"), remote ? 150 : 30));
+    if (!req.url?.includes("older")) { res.once("finish", () => labelsOut()); setTimeout(() => res.end("ok"), 30); return; }
+    olderIn();
+    void Promise.resolve().then(() => waitedOnHost()).then(() => labelsDone).then(() => setTimeout(() => res.end("ok"), 150));
   });
   await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
   const port = (server.address() as { port: number }).port;
+  const get = (path: string) => fetch(`http://127.0.0.1:${port}${path}`).then(res => res.text());
   try {
     takeLatency();
-    await Promise.all(["/cap/api/threads/a/older?cursor=m1.0", "/cap/api/labels"].map(path => fetch(`http://127.0.0.1:${port}${path}`).then(res => res.text())));
+    const older = get("/cap/api/threads/a/older?cursor=m1.0");
+    await olderArrived;
+    await Promise.all([older, get("/cap/api/labels")]);
     const taken = takeLatency()!;
     assert.equal(taken.read, "api/labels", "the local read stays this box's");
-    assert.ok(taken.readMs >= 25 && taken.readMs < 140, JSON.stringify(taken));
+    assert.ok(taken.readMs >= 25 && taken.readMs < taken.remoteMs!, JSON.stringify(taken));
     assert.equal(taken.remote, "api/threads/a/older");
     assert.ok(taken.remoteMs! >= 140, JSON.stringify(taken));
     assert.equal(takeLatency()?.remoteMs, undefined, "a new window starts empty");
@@ -99,24 +129,31 @@ test("a GET that waited on another box is timed apart from this box's reads, so 
 
 test("an Agents card read that waits on prod otel is timed as a remote wait, so d7 does not count it as this box's CPU", async () => {
   // As 10-23 08:09 to 08:18Z: api/usage/models waited 12 to 14.5 s on obs.virev.ai with the loop under 1 s, and d7 counted ten busy minutes dirty.
-  const obs = createServer((_req, res) => setTimeout(() => res.end(JSON.stringify({ results: { A: { frames: [] } } })), 150));
+  // The otel read starts before the local read and its Grafana answers 150 ms after the local read ends, so it is the slower one at any box load.
+  const { promise: usageArrived, resolve: usageIn } = signal();
+  const { promise: labelsDone, resolve: labelsOut } = signal();
+  const obs = createServer((_req, res) => void labelsDone.then(() => setTimeout(() => res.end(JSON.stringify({ results: { A: { frames: [] } } })), 150)));
   await new Promise<void>(done => obs.listen(0, "127.0.0.1", done));
   const config = join(await mkdtemp(join(tmpdir(), "otel-latency-")), "grafana.json");
   await writeFile(config, JSON.stringify({ url: `http://127.0.0.1:${(obs.address() as { port: number }).port}`, token: "t" }));
   const otel = grafanaOtel(config);
   const server = createServer((req, res) => {
     timeRead(req, res, "/cap/");
-    if (req.url?.includes("usage")) void otel.rows("SELECT 1").then(() => res.end("ok"));
-    else setTimeout(() => res.end("ok"), 30);
+    if (req.url?.includes("usage")) { usageIn(); void otel.rows("SELECT 1").then(() => res.end("ok")); return; }
+    res.once("finish", () => labelsOut());
+    setTimeout(() => res.end("ok"), 30);
   });
   await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
   const port = (server.address() as { port: number }).port;
+  const get = (path: string) => fetch(`http://127.0.0.1:${port}${path}`).then(res => res.text());
   try {
     takeLatency();
-    await Promise.all(["/cap/api/usage/models?window=24h", "/cap/api/labels"].map(path => fetch(`http://127.0.0.1:${port}${path}`).then(res => res.text())));
+    const usage = get("/cap/api/usage/models?window=24h");
+    await usageArrived;
+    await Promise.all([usage, get("/cap/api/labels")]);
     const taken = takeLatency()!;
     assert.equal(taken.read, "api/labels", "the local read stays this box's");
-    assert.ok(taken.readMs < 140, JSON.stringify(taken));
+    assert.ok(taken.readMs >= 25 && taken.readMs < taken.remoteMs!, JSON.stringify(taken));
     assert.equal(taken.remote, "api/usage/models");
     assert.ok(taken.remoteMs! >= 140, JSON.stringify(taken));
   } finally { server.close(); obs.close(); }

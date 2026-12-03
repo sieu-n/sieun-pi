@@ -3,15 +3,49 @@
 // of the job was moved under a live chat (~/work/evidence-retention/e2e/NOTE.md). A deleted job now releases what it owns whether its chat is
 // live or archived, and the sweep never opens the archived chat.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
+import type { InsideProcess } from "../src/job-leftovers.ts";
+import type { RawProcess } from "../src/mac-usable-watch.ts";
 
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+const HELPER = new URL("../src/worker-footprint.py", import.meta.url).pathname;
+/**
+ * Runs worker-footprint.py with `args` as the service does, except that its scan of /proc lists only `pids` and their ancestors. The whole-box
+ * scan read the cwd, open files, maps and environment of about 2,600 processes and took 7 to 30 s a call on us-metal02 at a load of 400 to 590
+ * on 12-03, so one `--inside` passed the helper's 30 s timeout, the sweep released nothing of the archived chat's job, and the case failed or
+ * ran past the 120 s test timeout in release-chat. The scan of the test's own processes also keeps another run's processes out of it.
+ */
+function footprint(pids: readonly number[], args: readonly string[], input = ""): Promise<unknown> {
+  const script = [
+    "import os, runpy, sys",
+    "pids = set()",
+    "for pid in map(int, sys.argv[1].split(',')):",
+    "    while pid > 1 and pid not in pids:",
+    "        pids.add(pid)",
+    "        try:",
+    "            pid = int(open(f'/proc/{pid}/stat').read().rsplit(')', 1)[1].split()[1])",
+    "        except (OSError, IndexError, ValueError):",
+    "            break",
+    "listdir = os.listdir",
+    "os.listdir = lambda path='.': [str(pid) for pid in sorted(pids)] if path == '/proc' else listdir(path)",
+    "sys.argv = [sys.argv[2], *sys.argv[3:]]",
+    "runpy.run_path(sys.argv[0], run_name='__main__')",
+  ].join("\n");
+  return new Promise((resolve, reject) => {
+    const child = execFile("/usr/bin/python3", ["-B", "-c", script, pids.join(","), HELPER, ...args], { maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+      if (error) { reject(error); return; }
+      try { resolve(JSON.parse(stdout) as unknown); } catch (failure) { reject(failure); }
+    });
+    child.stdin?.end(input);
+  });
+}
 
 /** Starts `command` detached under the user's init with `env`, as a job's nohup'd or setsid'd helper would leave it, and returns its pid. */
 function detached(command: string, cwd: string, env: Record<string, string> = {}): number {
@@ -29,6 +63,9 @@ test("a deleted job releases what it owns under a live chat and under an archive
   const calls = join(home, "systemctl-calls");
   writeFileSync(join(bin, "systemctl"), `#!/bin/sh\necho "$*" >> ${calls}\ncase "$*" in\n  *show*) printf 'ActiveState=active\\nTransient=yes\\n' ;;\nesac\n`);
   chmodSync(join(bin, "systemctl"), 0o755);
+  // No container mounts a recorded path here, and the box's docker ps took 5 to 25 s a call at a load of 400 on 12-03.
+  writeFileSync(join(bin, "docker"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(bin, "docker"), 0o755);
   process.env.PATH = `${bin}:${path}`;
   const { artifactsRoot, deletedFolders, endLeftovers, leftoverSource } = await import("../src/job-leftovers.ts");
   const { Chats } = await import("../src/chats.ts");
@@ -76,6 +113,11 @@ test("a deleted job releases what it owns under a live chat and under an archive
   const unknownTree = tree("unknown-job");
   job(unknown, "sub-u1", "deleted", sessionId(5), { paths: [unknownTree], units: ["unknown-rig.service"] });
   pids.push(stray, busy, reader);
+  const scoped: typeof leftoverSource = {
+    ...leftoverSource,
+    strays: async sessions => ((await footprint(pids, ["--session", sessions.join(",")])) as { strays: RawProcess[] }).strays,
+    inside: async dirs => ((await footprint(pids, ["--inside"], dirs.join("\n") + "\n")) as { inside: InsideProcess[] }).inside,
+  };
   await pause(50);
 
   const dir = join(home, "data");
@@ -89,7 +131,7 @@ test("a deleted job releases what it owns under a live chat and under an archive
   let now = Date.parse("2026-10-19T12:43:20Z");
   const chats = new Chats(index, threads, async () => ({ lifecycle: "live" }), "b1", loadRecord(join(dir, "extension-loads.json")), {
     ...source(dir, {}, () => now), archived: new IdIndex(join(dir, "archived-chats.json"), "Archived chat index"),
-    deletedLeftovers: async chat => endLeftovers(leftoverSource, await deletedFolders(join(artifactsRoot(), chat))),
+    deletedLeftovers: async chat => endLeftovers(scoped, await deletedFolders(join(artifactsRoot(), chat))),
   }, line => lines.push(line));
   await chats.adopt();
   await chats.archive(archived, "owner");
@@ -105,7 +147,8 @@ test("a deleted job releases what it owns under a live chat and under an archive
   for (const kept of [activeTree, busyTree, sharedHelper, report, unknownTree, archivedDir]) assert.ok(existsSync(kept), kept);
   const stops = readFileSync(calls, "utf8").split("\n").filter(line => line.startsWith("--user stop")).sort();
   assert.deepEqual(stops, ["--user stop -- archived-rig.service", "--user stop -- live-rig.service"]);
-  await pause(200);
+  // The SIGTERM is sent; the stray is gone once its reaper collects it, which a loaded box can hold back for seconds.
+  for (const end = Date.now() + 30_000; alive(stray) && Date.now() < end;) await pause(20);
   assert.ok(!alive(stray), "the archived chat's deleted job's detached process is stopped");
   assert.ok(alive(busy) && alive(reader), "no process that uses a recorded path is signalled");
   assert.deepEqual(threadCalls.filter(call => call.includes(archived)), [], "the sweep never opens, resumes, pins or unarchives the archived chat");

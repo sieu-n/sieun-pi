@@ -30,16 +30,21 @@ test("a successor's start stalls stay off its first latency line, and it runs a 
     if (successor) try { process.kill(successor, "SIGKILL"); } catch { /* gone */ }
   });
   const { port } = await new Promise<{ port: number }>(resolve => old.once("message", value => resolve(value as { port: number })));
-  old.send("go");
-  const until = Date.now() + 30_000;
   let wrote = false;
-  while (Date.now() < until && !/new latency /.test(log)) {
-    // A write during the start goes to the successor and opens its latency window, as the owner's sends do on the live chat.
-    if (!wrote && /only answers reads/.test(log)) { wrote = true; void post(port); }
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
+  // Waits on the log itself, with no deadline of its own: under a release's test load the hand-over takes seconds more than on an idle box.
+  await new Promise<void>((resolve, reject) => {
+    const read = () => {
+      // A write during the start goes to the successor and opens its latency window, as the owner's sends do on the live chat; the fixture's
+      // successor holds its start's stall until that write arrived.
+      if (!wrote && /only answers reads/.test(log)) { wrote = true; post(port).catch(reject); }
+      if (/new latency /.test(log)) { old.stderr!.off("data", read); resolve(); }
+    };
+    old.stderr!.on("data", read);
+    old.send("go");
+  });
   const latency = JSON.parse(/new latency (.*)/.exec(log)?.[1] ?? "null") as { loopMs: number } | null;
   assert.ok(wrote, log);
+  assert.ok(latency, log);
   assert.ok((latency?.loopMs ?? 0) < SLOW_READ_MS, `the first line after the take-over read the start's ${latency?.loopMs} ms stall\n${log}`);
   const settled = /took the port .*; a full GC freed -?\d+ MB in \d+ ms first, and the start's longest loop stall of (\d+) ms/.exec(log);
   assert.ok(settled, log);

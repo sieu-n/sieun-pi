@@ -21,9 +21,16 @@ if (parent) {
   const firstPass = new Promise<void>(resolve => { ready = resolve; });
   const shell = parent.shell(firstPass, line => process.stderr.write(line + "\n"), async () => true);
   const serve = answer("new");
-  const taking = shell.take((req, res) => { timeRead(req, res, "/"); serve(req, res); }, () => {});
+  let wrote!: () => void;
+  const firstWrite = new Promise<void>(resolve => { wrote = resolve; });
+  const taking = shell.take((req, res) => { timeRead(req, res, "/"); if (req.method !== "GET") wrote(); serve(req, res); }, () => {});
   // The start: seconds of main-thread work in slices, then the first pass ends.
   for (let done = 0; done < START_MS; done += 250) { busy(250); await new Promise(resolve => setImmediate(resolve)); }
+  // The stall must come after the write opened the window. Under a release's test load the write reached this process after a 3 s start had
+  // ended, and the first line read null (release of 5944367 on 12-03); so the start waits for that write instead of racing it. The loop
+  // monitor (20 ms resolution) records a delay only from its second tick, and its first tick is due before this 100 ms timer. The setImmediate
+  // after it puts the stall in the check phase, as after a slice, so the monitor's next tick, which records the stall, runs before `ready`.
+  if (STALL_MS) { await firstWrite; await new Promise(resolve => setTimeout(resolve, 100)); await new Promise(resolve => setImmediate(resolve)); }
   busy(STALL_MS);
   await new Promise(resolve => setImmediate(resolve));
   ready();

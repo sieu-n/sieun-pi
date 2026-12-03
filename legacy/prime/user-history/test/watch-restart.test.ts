@@ -13,6 +13,9 @@ function source(dataDir: string, now: () => number, reads: { count: number }): W
     title: () => null, queue: async () => ({ working: [], queued: [], workingMax: 8, treeWorkingMax: 8 }), log: line => { throw new Error(line); },
     footprints: async () => FOOTPRINTS, feed: async () => ({ kind: "linux", memSomeAvg10: 0, memFullAvg10: 0, cpuSomeAvg10: 0, swapoutsPerS: 0, runnablePerCore: 0.6, allowedCpus: 32 }),
     host: "us-metal02",
+    // The box's own reads are stubbed: with the real memoryByGroup, which reads all 474 leaf cgroups of us-metal02, the
+    // retried sample missed the old 3 s wait in 12 of 12 runs at load 600 on 12-03.
+    memory: async () => ({ groups: null }), services: async () => [], uplink: async () => false,
     // The Mac's relay as it was at 10:58Z: a read that has not answered when the service stops.
     remotes: () => [{ name: "mac", rows: [], read: () => { reads.count++; return new Promise(() => {}); } }] };
 }
@@ -91,7 +94,8 @@ test("a sample whose spawn host died under it samples again and writes the minut
       if (asked++ === 0) throw Object.assign(new Error("spawn host exited (SIGKILL)"), { code: "ESPAWNHOST" });
       return FOOTPRINTS;
     } }, 60_000);
-  for (let waited = 0; waited < 30 && !lines(dataDir, at).length; waited++) await settle();
+  // The watch's next tick and its first-sample retry fall 60 s after the start, so a line found within 50 s came from the retried sample.
+  for (const deadline = Date.now() + 50_000; Date.now() < deadline && !lines(dataDir, at).length;) await settle();
   assert.deepEqual(lines(dataDir, at).map(line => [line.at, line.workers]), [["2026-11-19T17:54:30.000Z", 1]], "the line lands before the next tick, with no stop to fill it");
   assert.equal(JSON.parse(readFileSync(join(dataDir, "mac-usable", "last-sample.json"), "utf8")).at, at);
   await stop();
