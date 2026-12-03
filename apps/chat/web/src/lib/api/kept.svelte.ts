@@ -371,6 +371,10 @@ export function kept<T>(of: Read<T>): Kept<T> {
     listening = true;
     live.onOpen(() => {
       for (const entry of entries.values()) entry.missed();
+      // A board read that answered after the socket's URL was built and before it opened named itself to no socket (`readBoard`), and the
+      // server then sent its next change whole: 1 of 3 runs of test/board/board-event-delta.spec.ts on release 1ecc097, 12-03.
+      const held = heldBoards();
+      if (held.size) live.holdsBoards(boardsParam(held));
     });
     live.on(event => {
       if (event.type === "hello") for (const entry of entries.values()) entry.settle();

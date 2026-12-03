@@ -55,3 +55,63 @@ test("an agent's board change reaches an open board as what changed, and the pag
   }), `/api/agents/${HARNESS_AGENT}/board?notes=open`);
   expect(kept).toEqual(server);
 });
+
+test("a board read that answers before the socket opens still gets the next change as what changed", async ({ page, request, chatServer }) => {
+  // The page's socket stays CONNECTING to the page until the test lets it open, so the board's HTTP read answers first, as a slow socket
+  // open after a page load or a drop does. The socket's URL was built before that read, so it names no board.
+  await page.addInitScript(() => {
+    const state = (window as unknown as { held: { urls: string[]; frames: string[]; release: () => void } }).held = { urls: [], frames: [], release: () => undefined };
+    const waiting: (() => void)[] = [];
+    // No class field: Playwright compiles this script with a helper the page does not have.
+    const states = new WeakMap<WebSocket, number>();
+    const openers = new WeakMap<WebSocket, ((this: WebSocket, event: Event) => unknown) | null>();
+    let released = false;
+    state.release = () => {
+      released = true;
+      for (const open of waiting.splice(0)) open();
+    };
+    window.WebSocket = class extends WebSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        state.urls.push(String(url));
+        this.addEventListener("message", event => state.frames.push(String(event.data)));
+        super.onopen = event => {
+          const open = () => openers.get(this)?.call(this, event);
+          if (released) open();
+          else waiting.push(open);
+        };
+      }
+      // Playwright's routed socket (helpers.ts) keeps its state by setting readyState, which the getter then reads.
+      set readyState(value: number) {
+        states.set(this, value);
+      }
+      get readyState(): number {
+        const state = states.has(this) ? states.get(this)! : super.readyState;
+        return !released && state === WebSocket.OPEN ? WebSocket.CONNECTING : state;
+      }
+      set onopen(opener: ((this: WebSocket, event: Event) => unknown) | null) {
+        openers.set(this, opener);
+      }
+      get onopen(): ((this: WebSocket, event: Event) => unknown) | null {
+        return openers.get(this) ?? null;
+      }
+    };
+  });
+  await page.goto(`/#/board/${HARNESS_AGENT}`);
+  await expect(page.getByText("Pick the day for the production cutover.").first()).toBeVisible({ timeout: 15_000 });
+  const urls = await page.evaluate(() => (window as unknown as { held: { urls: string[] } }).held.urls);
+  expect(urls.length).toBeGreaterThan(0);
+  expect(new URL(urls[0]!).searchParams.getAll("boards").join(",")).not.toContain(HARNESS_AGENT);
+  await page.evaluate(() => (window as unknown as { held: { release: () => void } }).held.release());
+  await page.waitForLoadState("networkidle");
+
+  const step = "Move the morning report to the ops channel.";
+  const added = await request.post(`${chatServer}/api/agents/${HARNESS_AGENT}/board`, { data: { actor: "agent", ops: [{ op: "plan_add", text: step }] } });
+  expect(added.ok()).toBe(true);
+  await expect(page.getByText(step).first()).toBeVisible();
+  const got = (await page.evaluate(() => (window as unknown as { held: { frames: string[] } }).held.frames))
+    .filter(text => text.startsWith('{"type":"board"') && text.includes(`"chatId":"${HARNESS_AGENT}"`));
+  const event = JSON.parse(got.at(-1)!) as { board?: unknown; delta?: { plan: { text: string }[] } };
+  expect(event.board).toBeUndefined();
+  expect(event.delta?.plan.map(item => item.text)).toContain(step);
+});
