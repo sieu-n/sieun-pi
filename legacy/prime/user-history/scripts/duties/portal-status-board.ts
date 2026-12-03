@@ -1,12 +1,13 @@
 // First, so every fetch in this process goes over HTTP/1.1 (utils/http1-fetch/http1-fetch.mjs, nodejs/node#67363).
 import "../../../../../utils/http1-fetch/http1-fetch.mjs";
+import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { type FailuresOutput, ROUTE_P90_TARGET_S, measure as measureDay } from "./customer-api-failures.ts";
 import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
-import { DAY, GRAFANA, UNMEASURED, readGrafanaAuth } from "./estate-reads.ts";
+import { DAY, GRAFANA, REPO, UNMEASURED, readGrafanaAuth } from "./estate-reads.ts";
 import { vercelToken } from "./vercel-login.ts";
 
 /**
@@ -34,9 +35,13 @@ import { vercelToken } from "./vercel-login.ts";
  * Since 11-30 this is also the helper of what was the duty "Customer API failures": main() runs customer-api-failures.ts measure() beside
  * its own and writes that output whole as `customer_day` (the last full UTC day's customer 5xx share, the three slow routes against
  * ROUTE_P90_TARGET_S and the org and operation jumps), because both duties kept one thing, real customers' calls on prod.
+ * Since 12-03 it also reads the PostHog dashboard "API portal (proposed)", the 7 charts the owner asked for in #dev-api-portal p97 (12-02,
+ * "each chart should clearly watch for a certain story"), by running auto-sns-agent's own `api-portal-proposed.mjs verify` (POSTHOG_VERIFY),
+ * so this file holds no copy of its queries. posthog_charts_matching counts the charts that answered rows and no house org.
  * The card's lights (`statusLights`), in the owner's order of p19: the endpoints failing for customers in 24 h at 0, the endpoints slower
  * than their own target in 24 h at 0, the customer calls answered 5xx on the last full UTC day at 1% or less (the level board goal p80
- * reached on 10-31), and the board's broken panels at 0. A count read over 0 calls or 0 panels, or whose source failed, reads amber "not
+ * reached on 10-31), and the broken panels at 0, which counts the Grafana board's broken panels and the PostHog charts short of
+ * POSTHOG_CHARTS in one light, because a card draws 4 lights (CARD_LIGHTS, c133). A count read over 0 calls or 0 panels, or whose source failed, reads amber "not
  * measured". vercel_hours_flags, billed_vercel_hours_day and everything in `customer_day` stay in the output for the duty's job, off the
  * card. The duty's definition is portal-status-board.duty.json beside this file.
  */
@@ -250,12 +255,51 @@ export async function checkPanels(dashboard: Dashboard, query: Query, now: numbe
   return checks;
 }
 
+/** The charts of the PostHog dashboard "API portal (proposed)": wiki apps/api-portal/posthog-proposal.html proposes 7. */
+export const POSTHOG_CHARTS = 7;
+/** auto-sns-agent's builder of that dashboard; its `verify` runs each chart and prints one JSON object. */
+export const POSTHOG_VERIFY = "ops/posthog-dashboards/api-portal-proposed.mjs";
+
+export interface PostHogChart { name: string; ok: boolean; problem?: string }
+export type ChartsRead = { dashboard: string; charts: PostHogChart[] } | { error: string };
+
+/** The verify script's stdout as charts; any other shape is an error, so a changed script reads not measured, never green. */
+export function parseChartsRead(stdout: string): ChartsRead {
+  let body: unknown;
+  try { body = JSON.parse(stdout); } catch { return { error: `posthog: ${POSTHOG_VERIFY} verify printed no JSON: ${stdout.slice(0, 200)}` }; }
+  const { dashboard, charts } = (body ?? {}) as { dashboard?: unknown; charts?: unknown };
+  if (typeof dashboard !== "string" || !Array.isArray(charts) || !charts.every(chart => typeof chart?.name === "string" && typeof chart?.ok === "boolean"))
+    return { error: `posthog: ${POSTHOG_VERIFY} verify printed no dashboard and charts list` };
+  return { dashboard, charts: charts.map(({ name, ok, problem }) => ({ name, ok, ...typeof problem === "string" ? { problem } : {} })) };
+}
+
+/** The first line of a stack's output that names an error, else its last 300 characters. */
+const errorLine = (text: string): string => (text.split("\n").find(line => /^\s*\w*Error\b/.test(line)) ?? text.trim().slice(-300)).trim().slice(0, 300);
+
+/** Runs the verify script in the auto-sns-agent checkout; a nonzero exit is an error with its stderr. */
+export const readPostHogCharts = (): Promise<ChartsRead> => new Promise(resolve => {
+  execFile("node", [POSTHOG_VERIFY, "verify"], { cwd: REPO }, (error, stdout, stderr) =>
+    resolve(error ? { error: `posthog: ${POSTHOG_VERIFY} verify failed: ${errorLine(stderr || error.message)}` } : parseChartsRead(stdout)));
+});
+
+/** `board` with posthog_charts_matching, its n (the charts read) and an item for each chart short of matching or a failed read. */
+export function withCharts(board: StatusBoardOutput, read: ChartsRead): StatusBoardOutput {
+  const failed = "error" in read;
+  const flagged: FlaggedSlice[] = failed ? [{ kind: "source_error", excerpt: read.error.slice(0, 300) }] : [
+    ...read.charts.filter(chart => !chart.ok).map(chart => ({ kind: "posthog_chart", excerpt: `PostHog chart "${chart.name}" on ${read.dashboard}: ${chart.problem ?? "no rows"}`.slice(0, 300) })),
+    ...read.charts.length < POSTHOG_CHARTS ? [{ kind: "posthog_chart", excerpt: `${read.dashboard} lists ${read.charts.length} charts, against ${POSTHOG_CHARTS}.` }] : [],
+  ];
+  return { ...board, metrics: { ...board.metrics, posthog_charts_matching: failed ? UNMEASURED : read.charts.filter(chart => chart.ok).length },
+    n: { ...Object.fromEntries(Object.entries(board.n)), posthog_charts_matching: failed ? 0 : read.charts.length }, flagged: [...board.flagged ?? [], ...flagged] };
+}
+
 export async function measure(now: number): Promise<StatusBoardOutput> {
   const errors: string[] = [];
   let rows: EndpointRow[] = [];
   let panels: PanelCheck[] = [];
+  const charts = readPostHogCharts();
   const auth = await readGrafanaAuth().catch((error: unknown) => { errors.push(`endpoints and board: grafana-read key: ${String(error)}`); return null; });
-  if (!auth) return report([], [], ["endpoints: no grafana-read key", "board: no grafana-read key", "function: no grafana-read key", ...errors]);
+  if (!auth) return withCharts(report([], [], ["endpoints: no grafana-read key", "board: no grafana-read key", "function: no grafana-read key", ...errors]), await charts);
   const query: Query = async (target, from, to) => {
     const response = await fetch(`${VIEWER}/api/ds/query`, {
       method: "POST", signal: AbortSignal.timeout(60_000), headers: { authorization: auth, "content-type": "application/json" },
@@ -294,7 +338,7 @@ export async function measure(now: number): Promise<StatusBoardOutput> {
     } catch (error) { errors.push(`endpoints: ${error instanceof Error ? error.message : String(error)}`); }
     try { panels = await checkPanels(dashboard, query, now); } catch (error) { errors.push(`board: ${error instanceof Error ? error.message : String(error)}`); }
   }
-  return report(rows, panels, errors, fn, jump);
+  return withCharts(report(rows, panels, errors, fn, jump), await charts);
 }
 
 /** The duty card's lights, headline first. A count read over 0 calls or panels, or whose source failed, has n 0 and reads amber "not measured". */
@@ -302,8 +346,20 @@ export const statusLights = (board: StatusBoardOutput, day: FailuresOutput) => [
   light("endpoints failing for customers, last 24 h", board.metrics.failing_endpoints_24h, "<=", 0, "", board.n.failing_endpoints_24h),
   light("endpoints slower than their target, last 24 h", board.metrics.slow_endpoints_24h, "<=", 0, "", board.n.slow_endpoints_24h),
   light("customer calls answered 5xx, last full UTC day", day.metrics.customer_5xx_share_pct, "<=", 1, "%", day.n.customer_5xx_share_pct),
-  light("status board panels broken", board.metrics.broken_panels_24h, "<=", 0, "", board.n.broken_panels_24h),
+  brokenLight(board),
 ];
+
+/**
+ * The broken panels: the Grafana board's broken panels plus the PostHog charts short of POSTHOG_CHARTS matching. Not measured when either
+ * read failed or read nothing, so a failed PostHog read never shows green.
+ */
+function brokenLight(board: StatusBoardOutput) {
+  const panels = board.metrics.broken_panels_24h;
+  const matching = board.metrics.posthog_charts_matching;
+  const read = panels !== undefined && panels !== UNMEASURED && matching !== undefined && matching !== UNMEASURED;
+  const n = read && board.n.broken_panels_24h && board.n.posthog_charts_matching ? board.n.broken_panels_24h + board.n.posthog_charts_matching : 0;
+  return light("panels broken on the Grafana status board and the PostHog charts", read ? panels + Math.max(0, POSTHOG_CHARTS - matching) : undefined, "<=", 0, "", n);
+}
 
 async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;

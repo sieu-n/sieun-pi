@@ -61,8 +61,8 @@ test("Portal architecture: the review's counts, and a missing status file reads 
 });
 
 test("API status board: endpoint counts over 0 calls and a failed day read are amber", () => {
-  const board = { metrics: { slow_endpoints_24h: 1, failing_endpoints_24h: 0, broken_panels_24h: 0, vercel_hours_flags: 1 },
-    n: { slow_endpoints_24h: 823, failing_endpoints_24h: 823, broken_panels_24h: 8, vercel_hours_flags: 25843 } };
+  const board = { metrics: { slow_endpoints_24h: 1, failing_endpoints_24h: 0, broken_panels_24h: 0, vercel_hours_flags: 1, posthog_charts_matching: 7 },
+    n: { slow_endpoints_24h: 823, failing_endpoints_24h: 823, broken_panels_24h: 8, vercel_hours_flags: 25843, posthog_charts_matching: 7 } };
   const day = { metrics: { customer_5xx_share_pct: 0.38, slow_route_over_target_s: -2.03, org_operation_jumps: 2, source_errors: 0 },
     n: { customer_5xx_share_pct: 1050, slow_route_over_target_s: 60, org_operation_jumps: 532, source_errors: 1 } };
   const lights = statusLights(board, day);
@@ -70,11 +70,14 @@ test("API status board: endpoint counts over 0 calls and a failed day read are a
     ["endpoints failing for customers, last 24 h", 0, "green"],
     ["endpoints slower than their target, last 24 h", 1, "red"],
     ["customer calls answered 5xx, last full UTC day", "0.38%", "green"],
-    ["status board panels broken", 0, "green"],
+    ["panels broken on the Grafana status board and the PostHog charts", 0, "green"],
   ]);
   const quiet = statusLights({ metrics: { slow_endpoints_24h: 0, failing_endpoints_24h: 0, broken_panels_24h: UNMEASURED }, n: { slow_endpoints_24h: 0, failing_endpoints_24h: 0, broken_panels_24h: 0 } },
     { metrics: { customer_5xx_share_pct: UNMEASURED }, n: { customer_5xx_share_pct: 0 } });
   assert.deepEqual(colors(quiet), ["amber", "amber", "amber", "amber"]);
+  const short = (matching: number) => statusLights({ ...board, metrics: { ...board.metrics, posthog_charts_matching: matching } }, day)[3]!;
+  assert.deepEqual([short(5).value, short(5).color], [2, "red"]);
+  assert.deepEqual([short(UNMEASURED).value, short(UNMEASURED).color], ["not measured", "amber"]);
 });
 
 test("Portal billing: a failed source and an unjudged probe never read green", () => {

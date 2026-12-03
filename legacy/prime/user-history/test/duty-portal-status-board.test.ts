@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { UNMEASURED } from "../scripts/duties/estate-reads.ts";
 import { ROUTE_P90_TARGET_S } from "../scripts/duties/customer-api-failures.ts";
-import { ENDPOINT_PANEL_ID, billedDay, billedDays, checkPanels, endpointRows, endpointTarget, functionJump, p90TargetS, panelSpanMs, report, type Charge } from "../scripts/duties/portal-status-board.ts";
+import { ENDPOINT_PANEL_ID, billedDay, billedDays, checkPanels, endpointRows, endpointTarget, functionJump, p90TargetS, panelSpanMs, parseChartsRead, report, withCharts, type Charge } from "../scripts/duties/portal-status-board.ts";
 
 test("an endpoint counts as slow over 15 s p90 and as failing over 5% of its calls failed on our side", () => {
   const out = report([
@@ -128,4 +128,21 @@ test("the jump flag of vercel_hours_flags counts a billing day over 2 times the 
   const both = report([], [], [], billedDays(charges, Date.parse("2026-11-26T09:00:00Z")).at(-1)!, until("2026-11-26")!);
   assert.equal(both.metrics.vercel_hours_flags, 2, "17.30 h is over 8 h and over 2 times the median");
   assert.deepEqual(both.flagged!.filter(slice => slice.kind.startsWith("function_time")).map(slice => slice.kind), ["function_time", "function_time_jump"]);
+});
+
+test("PostHog charts: verify's JSON counts matching charts, and a failed or odd read is not measured", () => {
+  const read = parseChartsRead(JSON.stringify({ dashboard: "https://us.posthog.com/project/354457/dashboard/2446873", at: "x",
+    charts: [{ name: "Do sign-ups reach a paid call?", ok: true, rows: [["a", 1]] }, { name: "Which paying orgs went quiet?", ok: false, rows: [["org_x"]], problem: "1 rows of house orgs" }], extraTiles: [] }));
+  const out = withCharts(report([], [], []), read);
+  assert.equal(out.metrics.posthog_charts_matching, 1);
+  assert.equal(out.n.posthog_charts_matching, 2);
+  assert.deepEqual(out.flagged?.filter(item => item.kind === "posthog_chart").map(item => item.excerpt), [
+    'PostHog chart "Which paying orgs went quiet?" on https://us.posthog.com/project/354457/dashboard/2446873: 1 rows of house orgs',
+    "https://us.posthog.com/project/354457/dashboard/2446873 lists 2 charts, against 7.",
+  ]);
+  for (const bad of ["Error: no dashboard named API portal (proposed)", JSON.stringify({ charts: [] })]) {
+    const failed = withCharts(report([], [], []), parseChartsRead(bad));
+    assert.equal(failed.metrics.posthog_charts_matching, UNMEASURED);
+    assert.equal(failed.n.posthog_charts_matching, 0);
+  }
 });
