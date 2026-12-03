@@ -127,7 +127,8 @@ test("on macOS its fence hides the owner's ledger and names the file for the boa
   assert.ok(fence.hidden.includes(owners), JSON.stringify(fence.hidden));
   assert.ok(fence.hidden.includes(join(home, ".local", "share", "prime-sync", "state")));
   assert.deepEqual(fence.ledger, { file: join(agent.dir, "corrections.json"), at: [owners] });
-  const hiddenRule = /\(deny file-read\* file-write\* ((?:\(subpath "[^"]+"\) ?)+)\)/.exec(sandboxProfile(fence))?.[1] ?? "";
+  // The last deny rule holds the hidden files; the one before it denies the absent trees (fence.ts `sandboxProfile`).
+  const hiddenRule = [...sandboxProfile(fence).matchAll(/\(deny file-read\* file-write\* ((?:\(subpath "[^"]+"\) ?)+)\)/g)].at(-1)?.[1] ?? "";
   assert.ok(hiddenRule.includes(`(subpath ${JSON.stringify(owners)})`), hiddenRule);
   assert.ok(!fence.hidden.includes(named));
   const board = spawnSync("python3", ["-c", "import board; print(board.corrections())"], {

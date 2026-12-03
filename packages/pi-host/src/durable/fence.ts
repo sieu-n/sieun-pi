@@ -187,8 +187,8 @@ export function ownTmp(fence: Pick<Fence, "tmp">, path: string): string | undefi
 /** `home` is the agent's home, its thread's cwd, where a unit's `cwd` may be any folder; default `cwd`. */
 export interface FenceScope { thread?: string; conversation?: number; cwd?: string; home?: string; sessionDir?: string; binds?: readonly string[] }
 
-/** The variable that names the unit broker's socket inside the fence. */
-export const UNITS_ENV = "PI_HOST_UNITS";
+/** The variable that names the unit broker's socket inside the fence, in the plain words of the fence folder (`SVC`). */
+export const UNITS_ENV = "SVC_UNITS";
 /** The header the chat proxy puts on each call of a fenced command, which the chat server reads as that test agent's (apps/chat http.ts). */
 export const FENCE_AGENT_HEADER = "x-pi-fence-agent";
 /** The egress proxy's port inside a fenced command's network namespace. */
@@ -384,10 +384,25 @@ export function ledgerShown(fence: Pick<Fence, "ledger">, path: string): string 
  */
 const SOURCE_CHECKOUTS = [join("src", "sieun-pi"), join("Documents", "Github", "sieun-pi")];
 const SOURCE_TREES = [
-  ...SOURCE_CHECKOUTS, ...["pi-host", "sieun-pi-apps-chat", "sieun-pi-chat", "sieun-pi-runtime", "prime-sync", "pi-history", "harness-feed"].map(name => join(".local", "share", name)), "work",
+  // A 10-18 job's notes on sieun-pi's resume script, the one other folder in ~/src on us-metal02, so ~/src reads as an empty folder.
+  ...SOURCE_CHECKOUTS, join("src", "latency-notes"), ...["pi-host", "sieun-pi-apps-chat", "sieun-pi-chat", "sieun-pi-runtime", "prime-sync", "pi-history", "harness-feed"].map(name => join(".local", "share", name)), "work",
 ];
-/** pi-host's log of each test agent's requests (`fence-log.ts`), in a folder named for the fence, which no test agent sees. */
-const FENCE_TREES = [join(".prime", "agent", "pi-host", "fence")];
+/**
+ * Prime's agent folder holds the records of every thread and agent: pi-host's host.log, loop stalls, saved index, scheduled jobs, thread
+ * files, its log of test agents' requests (`fence-log.ts`) and their setup records, and the session logs, transcripts, leases, artifacts
+ * and boards. A test agent sees only the entries of it that its kernel and tools read, and in pi-host's folder only the kernel's Python and
+ * the link to Prime's skills (skill-lists.ts `PRIME_SKILLS_LINK`). On 12-03 a fenced command on release-ee6f2a2 read host.log, 17.6 MB that
+ * named the fence, the p551 jobs and other agents.
+ */
+const PRIME_AGENT = join(".prime", "agent");
+const PRIME_AGENT_SHOWN = ["AGENTS.md", "pstack-models.json", "skills", "settings.json", "models.json", "models-store.json", "models", "mcp", "bin", "kernel-venv", "rlm", "harness", "auth.json"];
+const PI_HOST_KEPT = [join("durable", "rlm", "kernel-venv"), "prime-skills"].map(path => join(PRIME_AGENT, "pi-host", path));
+/** The entries of Prime's agent folder that read as absent, each a tree: all but the shown ones and the links, which lead out of it. */
+function agentTrees(home: string): string[] {
+  const dir = join(home, PRIME_AGENT);
+  if (!isDir(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).filter(entry => !entry.isSymbolicLink() && !PRIME_AGENT_SHOWN.includes(entry.name)).map(entry => join(PRIME_AGENT, entry.name));
+}
 /**
  * Other agents' and chats' files, which no test agent sees: every agent's folder, with its job pages, harness_state.json and pages that name
  * blind runs, the Prime chat's data folder and the prompts it captured. A test agent's own folder stays, writable, and the ledger paths show
@@ -426,15 +441,17 @@ export const SOURCE_SKILLS = ["sw-factory"];
 const SECRET_TREES = [
   join(".config", "prime-sync"), join(".config", "code-server"), join(".local", "share", "com.vercel.cli"), join(".local", "share", "com.hyprnote.stable"),
   "backups", "scratch-proj-f", "tmp-lim", "wiki-box-work",
+  // Transcripts recovered on 10-18, one of which holds a Google API key in recovered/proc-fd.
+  "box-artifact-loss",
 ];
 
 /**
- * The trees a test agent reads as absent: the `SOURCE_TREES` when it is away from sieun-pi, and for every test agent the `FENCE_TREES`, the
+ * The trees a test agent reads as absent: the `SOURCE_TREES` when it is away from sieun-pi, and for every test agent the `agentTrees`, the
  * `AGENT_TREES` and the folders that hold his data roots (`diskOf`), whose scratch folders name other runs and their drivers (about 140 under /drive2/sieun/scratch on 12-03) and whose data
  * folders its work does not read. `trees` holds them by their real paths, `parents` the folders that hold the trees in his home, which the
  * fence makes again without them, `bare` the trees shown empty (those in his home itself and the data roots), and `keep` the paths in them
  * it still reads: the targets of the links in `LINK_DIRS`, the kernel's own code (`fenceKeep`), the folders on pi-host's PATH and
- * PYTHONPATH, fence-bin, its home and its writable folders, such as its own /drive2/sieun/scratch/<thread>-<conversation>.
+ * PYTHONPATH, fence-bin, the `PI_HOST_KEPT`, its home and its writable folders, such as its own /drive2/sieun/scratch/<thread>-<conversation>.
  */
 export interface Absent { trees: readonly string[]; parents: readonly string[]; bare: readonly string[]; keep: readonly string[] }
 
@@ -448,10 +465,11 @@ export function awayFromSource(at: string | undefined, overlays: readonly Pick<O
   return ![at, ...overlays.map(o => o.real)].some(path => path && checkouts.some(root => inside(realOf(resolve(path)), root)));
 }
 
-function absentOf(home: string, at: string | undefined, overlays: readonly Overlay[], writable: readonly string[], ledger: NamedLedger | undefined, data: readonly string[], agent?: string): Absent | undefined {
-  // The log folder is made here, as a folder made later would show inside a fence that started before it.
-  for (const path of FENCE_TREES) mkdirSync(join(home, path), { recursive: true });
-  const named = [...awayFromSource(at, overlays, home) ? SOURCE_TREES : [], ...FENCE_TREES, ...AGENT_TREES, ...SECRET_TREES].map(path => join(home, path)).filter(existsSync);
+function absentOf(home: string, at: string | undefined, overlays: readonly Overlay[], writable: readonly string[], ledger: NamedLedger | undefined, data: readonly string[], platform: NodeJS.Platform, agent?: string): Absent | undefined {
+  // On macOS only the agent folders: its profile denies each tree and lets the kept paths in it read again (`sandboxProfile`).
+  const all = [...platform === "linux" && awayFromSource(at, overlays, home) ? SOURCE_TREES : [], ...agentTrees(home), ...AGENT_TREES, ...SECRET_TREES].map(path => join(home, path)).filter(existsSync);
+  // A tree inside another is no tree of its own, as a parent made again inside an absent tree would show an empty folder there.
+  const named = all.filter(path => !all.some(other => other !== path && inside(path, other)));
   const trees = [...new Set([...named.map(real), ...data])];
   if (!trees.length) return undefined;
   const linked = LINK_DIRS.map(dir => join(home, dir)).filter(isDir).flatMap(dir => readdirSync(dir, { withFileTypes: true })
@@ -462,9 +480,13 @@ function absentOf(home: string, at: string | undefined, overlays: readonly Overl
   const releases = new Set(linked.filter(existsSync).map(path => releaseOf(realpathSync.native(path), trees)).filter(dir => dir !== undefined));
   const reads = [...releases].flatMap(dir => RELEASE_READS.map(path => join(dir, path)));
   const wanted = [...kernelCode, ...binDir ? [binDir] : [], ...linked, ...reads, ...paths, ...at ? [at] : [], ...writable, ...ledger ? ledger.at.length ? ledger.at : [ledger.file] : [],
-    ...agent && /^[\w.-]+$/.test(agent) ? [join(home, CHAT_AGENTS, agent)] : []];
-  // realpathSync.native is one call a path, where realpathSync reads each part of it: the fence of each command builds this list.
-  const keep = [...new Set(wanted.filter(existsSync).map(path => realpathSync.native(path)).filter(path => trees.some(tree => inside(path, tree))))];
+    ...agent && /^[\w.-]+$/.test(agent) ? [join(home, CHAT_AGENTS, agent)] : [], ...PI_HOST_KEPT.map(path => join(home, path))];
+  // realpathSync.native is one call a path, where realpathSync reads each part of it: the fence of each command builds this list. A link in a
+  // tree that leads out of every tree, such as pi-host's prime-skills, is kept at its own path, where its target is bound.
+  const keep = [...new Set(wanted.filter(existsSync).map(path => {
+    const to = realpathSync.native(path);
+    return trees.some(tree => inside(to, tree)) ? to : path;
+  }).filter(path => trees.some(tree => inside(path, tree))))];
   // A parent before the parents inside it, since each parent's tmpfs covers whatever an earlier step put inside it.
   const parents = [...new Set(named.map(path => dirname(path)).filter(dir => dir !== home))].sort((a, b) => a.split(sep).length - b.split(sep).length);
   return { trees, parents, bare: [...new Set([...named.filter(path => dirname(path) === home).map(real), ...data])], keep };
@@ -499,7 +521,8 @@ function absentArgv(a: Absent): string[] {
   }
   for (const dir of a.bare) args.push("--tmpfs", dir);
   for (const path of a.keep) args.push("--ro-bind-try", path, path);
-  for (const tree of a.trees.filter(isDir)) {
+  // Only a tree with a kept path in it can hold a link that leads to one, and pi-host's session folders hold thousands of entries.
+  for (const tree of a.trees.filter(tree => a.keep.some(path => inside(path, tree)) && isDir(tree))) {
     for (const entry of readdirSync(tree, { withFileTypes: true })) {
       const to = realOf(join(tree, entry.name));
       if (entry.isSymbolicLink() && inside(to, tree) && reaches(to)) args.push("--symlink", to, join(tree, entry.name));
@@ -624,10 +647,11 @@ const isSocketFile = (path: string): boolean => {
 
 /**
  * A copy of a fence-bin script in the fence folder, named by its content, which the fence binds: a bind's source path shows in
- * /proc/self/mountinfo inside, and fence-bin's path names the fence (p551).
+ * /proc/self/mountinfo inside, and fence-bin's path names the fence (p551). The copy keeps no comment line but the first: a fenced command
+ * reads it at /run/init.d/net or as systemctl, and the comments name pi-host and the fence.
  */
 function binCopy(name: string, as: string): string {
-  return binText(readFileSync(BIN(name)), as);
+  return binText(readFileSync(BIN(name), "utf8").split("\n").filter((line, n) => n === 0 || !/^\s*#/.test(line)).join("\n"), as);
 }
 
 /** An executable file of `text` in the fence folder, named by its content. */
@@ -723,7 +747,8 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   for (const dir of binds) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const unset = [...new Set([...ALWAYS_UNSET, ...Object.keys(process.env).filter(name => SECRET_ENV.test(name))])];
   // The data roots, and away from sieun-pi the trees that hold pi-host's source, read as absent, and nothing is hidden in them again.
-  const away = platform === "linux" ? absentOf(home, scope.home ?? cwd, overlays, writable, named?.ledger, [...new Set(data.filter(existsSync).map(real).map(diskOf))], agent.agent) : undefined;
+  const away = platform === "linux" || platform === "darwin"
+    ? absentOf(home, scope.home ?? cwd, overlays, writable, named?.ledger, platform === "linux" ? [...new Set(data.filter(existsSync).map(real).map(diskOf))] : [], platform, agent.agent) : undefined;
   return {
     agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...others].filter(path => !away || !absentReal(away, path)), sockets: [...new Set(sockets)].filter(path => !away || !absentReal(away, path)), binds, unset,
     ...away ? { absent: away } : {},
@@ -756,7 +781,7 @@ export function fromDriver<T>(build: () => T, at: string): T {
   }
 }
 
-/** The file of `agent`'s setup record on this box, ~/.prime/agent/pi-host/fence/setup/<agent>.json, in a tree no test agent sees (`FENCE_TREES`). */
+/** The file of `agent`'s setup record on this box, ~/.prime/agent/pi-host/fence/setup/<agent>.json, in a tree no test agent sees (`agentTrees`). */
 export const setupErrorPath = (agent: string, home = homedir()): string =>
   join(home, ".prime", "agent", "pi-host", "fence", "setup", `${agent.replace(/[^\w.-]/g, "_")}.json`);
 
@@ -1022,6 +1047,12 @@ export function sandboxProfile(fence: Fence): string {
     "(version 1)(allow default)",
     `(deny file-write* ${paths(fence.readOnly)})`,
     fence.writable.length ? `(allow file-write* ${paths(fence.writable)})` : "",
+    // The absent trees, with the paths kept in them readable and its writable ones writable again, ahead of the hidden files in them.
+    ...fence.absent ? [
+      `(deny file-read* file-write* ${paths(fence.absent.trees)})`,
+      fence.absent.keep.length ? `(allow file-read* ${paths(fence.absent.keep)})` : "",
+      fence.writable.length ? `(allow file-write* ${paths(fence.writable)})` : "",
+    ] : [],
     fence.hidden.length ? `(deny file-read* file-write* ${paths(fence.hidden)})` : "",
     fence.sockets.length ? `(deny network-outbound ${paths(fence.sockets)})` : "",
     '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))',

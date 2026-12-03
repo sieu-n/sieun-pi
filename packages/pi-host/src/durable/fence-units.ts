@@ -229,10 +229,10 @@ export function unitBroker(agent: string, fenceFor: (scope: FenceScope) => Fence
         const body = parseRequest(await read(request));
         const answer = request.url === "/run" ? await brokerRun(body, agent, fenceFor)
           : request.url === "/ctl" ? await brokerCtl(body, agent, fenceFor)
-          : refuse("pi-host", `no route ${request.url}`);
+          : refuse("systemd", `no route ${request.url}`);
         response.end(JSON.stringify(answer));
       } catch (error) {
-        response.end(JSON.stringify(refuse("pi-host", error instanceof Error ? error.message : String(error))));
+        response.end(JSON.stringify(refuse("systemd", error instanceof Error ? error.message : String(error))));
       }
     });
     // A `systemd-run --wait` holds its request for as long as its unit runs.

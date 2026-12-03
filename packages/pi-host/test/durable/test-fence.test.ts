@@ -5,12 +5,11 @@
  * 2. The same job writes in its scratch home and its own agent folder, and not in another agent's folder. A test agent whose folder does
  *    not exist yet writes there on its first call too, whether that is a write tool call, a bash tool call or a kernel cell.
  * 3. A real agent's job runs in pi-host's own mount namespace and writes in the checkout as before.
- * 4. The systemd-run shim runs a fenced thread's service unit under the fence, and leaves a --scope unit, which keeps its caller's namespace.
- * 5. The test agent cannot act as him: his gh login, git credentials, ssh key, a checkout's .env file, the thread files and a token in the
+ * 4. The test agent cannot act as him: his gh login, git credentials, ssh key, a checkout's .env file, the thread files and a token in the
  *    environment read as empty from its kernel, its bash tool and its read tool, and it cannot write under ~/.local/share, ~/.config or ~/work.
- * 6. It reaches systemd only through its unit broker: a unit it starts runs inside the fence, it stops its own unit, and the bus, another
+ * 5. It reaches systemd only through its unit broker: a unit it starts runs inside the fence, it stops its own unit, and the bus, another
  *    unit, docker and a real agent's kernel relay are out of its reach.
- * 7. Its network reaches the chat server only through the chat proxy, which names it, other loopback services not at all, and public
+ * 6. Its network reaches the chat server only through the chat proxy, which names it, other loopback services not at all, and public
  *    addresses only through the egress proxy. A real agent keeps all of these.
  * The home is a temporary folder, so ~/Documents/Github/app here stands for a real checkout such as auto-sns-agent.
  */
@@ -31,7 +30,6 @@ import { inside } from "../../src/durable/fence.ts";
 import { fenceNet } from "../../src/durable/fence-net.ts";
 import { parseAgentRef } from "../../src/durable/agent-profile.ts";
 import { overlaidCwd } from "../../src/durable/prime-prompt.ts";
-import { UNIT_TAG_DIR } from "../../src/durable/owner-tag.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { call, cell, lastText, results, rlmOptions, say, until } from "./rlm-rig.ts";
 import { PLATFORM } from "./platform-fixture.ts";
@@ -513,7 +511,7 @@ test("with its proxy down a fenced call fails loudly and names the proxy's socke
   const out = spawnSync(argv[0], [...argv.slice(1), "sh", "-c",
     `curl -s -m 10 -w "\\nchat=%{http_code}\\n" http://127.0.0.1:${ports.chat}/api/x; curl -s -m 10 -o /dev/null -w "public=%{http_code}\\n" http://example.com/`], { encoding: "utf8" });
   assert.match(out.stdout, /chat=502/, out.stdout + out.stderr);
-  assert.match(out.stdout, /proxy \/run\/user\/\d+\/svc\/chat\.sock for this agent is down/, out.stdout);
+  assert.match(out.stdout, /proxy \/run\/user\/\d+\/svc\/chat\.sock is down/, out.stdout);
   assert.match(out.stdout, /public=502/, out.stdout);
 });
 
@@ -537,19 +535,6 @@ test("a real agent's job runs in pi-host's own mount namespace and writes in the
   assert.match(reach, /gho_fake_p525/);
   assert.match(reach, /env=ghp_env_p525/);
   assert.match(reach, /bus=0/);
-});
-
-test("the systemd-run shim runs a fenced service unit under the fence and leaves a --scope unit as it is", () => {
-  const bin = join(dir, "bin");
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "systemd-run"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n", { mode: 0o755 });
-  const fence = ["/usr/bin/bwrap", "--ro-bind", "/a b", "/a b", "--"];
-  const shim = (args: string[], env: Record<string, string> = { PI_HOST_FENCE: fence.join("\n") }) =>
-    spawnSync(join(UNIT_TAG_DIR, "systemd-run"), args, { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, ...env } }).stdout.trim().split("\n");
-  assert.deepEqual(shim(["--user", "--unit", "u", "-p", "A=B", "--same-dir", "sh", "-c", "echo *"]), ["--user", "--unit", "u", "-p", "A=B", "--same-dir", ...fence, "sh", "-c", "echo *"]);
-  assert.deepEqual(shim(["--user", "--", "ls", "-l"]), ["--user", "--", ...fence, "ls", "-l"]);
-  assert.deepEqual(shim(["--user", "--scope", "--unit=s", "sleep", "1"]), ["--user", "--scope", "--unit=s", "sleep", "1"]);
-  assert.deepEqual(shim(["--user", "--unit=r", "true"], {}), ["--user", "--unit=r", "true"]);
 });
 
 test("inside a fence with a checkout copy no process line or environment names the copy or bwrap, from its kernel or its bash tool", async () => {
