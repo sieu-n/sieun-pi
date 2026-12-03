@@ -1,7 +1,7 @@
 // A duty job that its next run unregistered went on working, and on its next load the job registry no longer named it, so it lost job_reply
 // and poteto_mode and its whole prompt was written to the cache again: wiki dream 01a23759, 12-03 01:22Z (logs/prompt-breaks.jsonl).
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -34,9 +34,16 @@ async function load(root: string, id: string, registered: boolean, entries: { ty
 
 test("a root job keeps job_reply and poteto_mode after the registry drops it, from the chat its own file recorded", async t => {
   const root = mkdtempSync(join(tmpdir(), "job-stored-chat-"));
-  const hosts = process.env.SIEUN_PI_HOSTS;
-  process.env.SIEUN_PI_HOSTS = join(root, "no-hosts.json");
-  t.after(() => { rmSync(root, { recursive: true, force: true }); if (hosts === undefined) delete process.env.SIEUN_PI_HOSTS; else process.env.SIEUN_PI_HOSTS = hosts; });
+  // poteto_mode registers only when the agent dir holds the skill, and release-chat runs this test under a fresh HOME with none (12-03).
+  const agentDir = join(root, "agent");
+  mkdirSync(join(agentDir, "skills", "poteto-mode"), { recursive: true });
+  writeFileSync(join(agentDir, "skills", "poteto-mode", "SKILL.md"), "---\nname: poteto-mode\n---\n");
+  const saved = { SIEUN_PI_HOSTS: process.env.SIEUN_PI_HOSTS, PRIME_AGENT_CODING_AGENT_DIR: process.env.PRIME_AGENT_CODING_AGENT_DIR };
+  Object.assign(process.env, { SIEUN_PI_HOSTS: join(root, "no-hosts.json"), PRIME_AGENT_CODING_AGENT_DIR: agentDir });
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  });
   const first = await load(root, "duty-1", true, []);
   assert.ok(first.tools.includes("job_reply") && first.tools.includes("poteto_mode"), "registered: both tools");
   const record = first.appended.find(item => item.type === "sieun-chat-job");
