@@ -1407,10 +1407,9 @@ class RefillOpenedCell(unittest.TestCase):
         state["providers"][P]["admissions"] = {"x": [[NOW, "busy0"], [cell, "busy1"]] + [[cell + n * sp, f"busy{n}"] for n in (2, 3, 4)]}
         vending.IntentWriter(state).set_priority(demoted, "normal", NOW)
         self.assertEqual(vending.refill(state, P, "x", [x, out], CFG, NOW), ["first", "later"])
-        self.assertEqual(vending._wakes, [["first", "later"]])
+        self.assertEqual(vending._wakes[-1], ["--each", "first", "later"], "each booked tree is woken")
         d = request(state, first, [x, out], NOW + 1)
-        self.assertEqual((type(d), d.slot_at), (sched.Wait, cell + sp), "the woken tree takes the opened cell")
-        self.assertEqual(vending._wakes[-1], ["later"], "the cell it left opens to the next tree in line")
+        self.assertEqual((type(d), d.slot_at), (sched.Wait, cell + sp), "the first tree in line is booked into the opened cell")
         d = request(state, later, [x, out], NOW + 2)
         self.assertEqual((type(d), d.slot_at), (sched.Wait, cell + 5 * sp))
         d = request(state, demoted, [x, out], cell + sp)
@@ -1425,11 +1424,13 @@ class RefillOpenedCell(unittest.TestCase):
         leaver, first = put(state, tree_key("leaver"), on="y", priority="high"), put(state, tree_key("first"), on="y")
         state["sessions"]["leaver"]["wait"] = {P: {"account": "x", "slot_at": cell + sp, "since": NOW - 300}}
         state["sessions"]["first"]["wait"] = {P: {"account": "x", "slot_at": cell + 3 * sp, "since": NOW - 1200}}
-        state["providers"][P]["admissions"] = {"x": [[NOW, "busy0"], [cell, "busy1"], [cell + 2 * sp, "busy2"]]}
+        state["providers"][P]["admissions"] = {"x": [[NOW, "busy0"], [cell, "busy1"], [cell + 2 * sp, "busy2"]],
+                                               "z": [[cell, "busyz1"], [cell + sp, "busyz2"]]}
         z = acct("z", five=10, tier="max 5x")
         d = request(state, leaver, [x, out, z], NOW + 1)
         self.assertEqual((type(d), d.account.id), (sched.Admit, "z"))
-        self.assertEqual(vending._wakes, [["first"]], "the tree entered z ahead of its x cell, which opens to the next tree")
+        self.assertEqual(vending._wakes, [["--each", "first"]], "the tree entered z ahead of its x cell, which goes to the next tree")
+        self.assertEqual(state["sessions"]["first"]["wait"][P]["slot_at"], cell + sp)
 
     def test_a_tree_that_leaves_its_cell_as_it_falls_due_opens_it(self):
         """11-01 on claude16: 01a115e2, high, held the 04:00:00Z cell, and at 04:00:01Z R6 kept it waiting on claude-virev18. The
@@ -1449,7 +1450,7 @@ class RefillOpenedCell(unittest.TestCase):
                                                "x": [[cell + n * sp, f"busy{n}"] for n in (1, 2, 3)]}
         d = request(state, leaver, [x, own, out], cell + 1)
         self.assertEqual((type(d), d.slot_account.id, d.budget), (sched.Wait, "own", True), d)
-        self.assertEqual(vending._wakes, [["first", "later"]], "the due cell it left opens to the first tree in line")
+        self.assertEqual(vending._wakes, [["--each", "first"]], "the due cell it left goes to the first tree in line")
         d = request(state, first, [x, own, out], cell + 2)
         self.assertEqual((type(d), d.account.id), (sched.Admit, "x"), "the woken tree takes the cell")
         d = request(state, later, [x, own, out], cell + 3)
@@ -1467,7 +1468,34 @@ class RefillOpenedCell(unittest.TestCase):
         with unittest.mock.patch.object(sched, "score", lambda a, *rest: {"z": 2.0, "x": 1.0}.get(a.id, 0.0)):
             d = request(state, leaver, [x, z, out], cell + 1)
         self.assertEqual((type(d), d.account.id), (sched.Admit, "z"), d)
-        self.assertEqual(vending._wakes, [["first"]], "the tree entered z as its x cell fell due, which opens to the next tree")
+        self.assertEqual(vending._wakes, [["--each", "first"]], "the tree entered z as its x cell fell due, which goes to the next tree")
+
+    def test_an_opened_cell_goes_to_the_first_tree_in_line_whatever_account_it_waits_for(self):
+        """12-03 on us-metal02: at 00:28:00Z a claude-virev4 cell opened, and pi-durable:27d3518a, low and waiting since 22:31:42Z
+        for claude-virev4's 01:16Z cell, took it on its 30 s poll. 35 low trees that waited since before it, such as
+        pi-durable:5b4bb008 (since 22:31:00Z, waiting for claude-virev6's 01:16Z cell with claude-virev4 in its room), waited 10 to
+        22 min more. The wake reached none of them, since a pi-durable tree asks only on its own poll, and only trees that waited for
+        claude-virev4 were in its line. The opened cell is now booked for the first tree in line, whatever account it waits for."""
+        state = empty_state()
+        x, y = acct("x", five=10, tier="max 5x"), acct("y", five=10, tier="max 5x")
+        z, out = acct("z", five=10, tier="max 5x"), acct("out", five=100, five_reset_in=FIVE)
+        accounts = [x, y, z, out]
+        sp = sched.slot_spacing(x, CFG)
+        cell = math.ceil(NOW / sp) * sp
+        leaver, ahead, behind = (put(state, tree_key(n), on="out", priority="low") for n in ("leaver", "ahead", "behind"))
+        state["sessions"]["leaver"]["wait"] = {P: {"account": "x", "slot_at": cell + sp, "since": NOW - 7000}}
+        state["sessions"]["ahead"]["wait"] = {P: {"account": "y", "slot_at": cell + 6 * sp, "since": NOW - 6000}}
+        state["sessions"]["behind"]["wait"] = {P: {"account": "x", "slot_at": cell + 6 * sp, "since": NOW - 5900}}
+        state["providers"][P]["admissions"] = {
+            "x": [[cell + n * sp, f"busy-x{n}"] for n in (-1, 0, 2, 3, 4, 5)],
+            "y": [[cell + n * sp, f"busy-y{n}"] for n in range(-1, 6)],
+            "z": [[cell + n * sp, f"busy-z{n}"] for n in range(8)]}
+        d = request(state, leaver, accounts, NOW + 1)
+        self.assertEqual((type(d), d.account.id), (sched.Admit, "z"), "the leaver enters z ahead of its x cell")
+        d = request(state, behind, accounts, cell + sp)
+        self.assertIsInstance(d, sched.Wait, "the tree ranked behind finds the opened x cell taken when it asks first")
+        d = request(state, ahead, accounts, cell + sp + 20)
+        self.assertEqual((type(d), d.account.id), (sched.Admit, "x"), "the first tree in line enters the opened x cell")
 
     def test_a_tree_raised_to_high_is_first_in_line_for_an_earlier_cell(self):
         """10-29 on claude-virev10: 01a11d24 parked as normal at 04:02:04Z for 04:24:00Z and went high at 04:02:26Z; high trees

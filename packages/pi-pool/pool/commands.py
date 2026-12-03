@@ -211,8 +211,8 @@ def cmd_priority(rest):
         now = time.time()
         vending.IntentWriter(state).set_priority(key, positional[0], now, labeled)
         # A class change moves the tree in line: a tree that drops one opens its cell to the trees now ahead of it, and a
-        # tree that gains one may take an earlier cell. Each tree in line that would get an earlier cell is woken in
-        # order (`refill`). On 10-29 01a11d24 went from normal to high at 04:02:26Z and slept until its 04:24:00Z cell,
+        # tree that gains one may take an earlier cell. Each tree in line that would get an earlier cell is booked into
+        # it in order and woken (`refill`). On 10-29 01a11d24 went from normal to high at 04:02:26Z and slept until its 04:24:00Z cell,
         # while high trees that parked after it entered claude-virev10 from 04:06Z.
         if positional[0] != prev:
             cfg = base.config()

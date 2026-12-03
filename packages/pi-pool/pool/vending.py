@@ -868,7 +868,7 @@ def refill_left(state, tree, provider, accounts, cfg, now, entered=None):
     current = (held is not None and tree.wait[0] != entered
                and int(tree.wait[1] // sched.slot_spacing(held, cfg)) >= int(now // sched.slot_spacing(held, cfg)))
     if tree.wait[1] > now + OWN_CELL_EARLY_SEC or current:
-        refill(state, provider, tree.wait[0], accounts, cfg, now)
+        refill(state, provider, tree.wait[0], accounts, cfg, now, tree.wait[1])
 
 
 # The root of a pi-durable thread's tree (packages/pi-host/src/durable/README.md). Its provider waits for a slot only on the
@@ -909,29 +909,54 @@ OWN_CELL_EARLY_SEC = 2
 _wakes = []
 
 
-def refill(state, provider, account_id, accounts, cfg, now):
-    """A cell on `account_id` opened ahead of trees that wait for later ones: the tree that held it left it, or ranks lower since
-    `pi-pool priority`. Each tree that waits for the account and whose next request would get an earlier cell than its own, first in
-    line first, goes on a list that `flush_wakes` hands to `pi-pool wake-slot`, which wakes the first tree on it whose session
-    answers. That tree asks at once and takes the cell (`decide` gives a tree that asks early the earliest cell its rank opens), and
-    the cell it leaves opens to the next tree in line the same way. A tree whose session cannot be woken keeps its own cell, and the
-    opened one goes to the tree that asks next, as before. On 10-28 01a18453 went from high to normal at 21:23:27Z, which opened its
-    21:26:00Z claude-virev5 cell, and 01a15c6c, asking at 21:24:00Z, took it while 01a11af8, normal and waiting since 21:04:11Z
-    (01a15c6c since 21:04:40Z), slept until its 21:44:00Z cell. Returns the trees in line."""
-    waiters = sorted((sched.PRIORITY_RANK.get(rec.get("priority") or "normal", 1), w["since"], k)
-                     for k, rec in state["sessions"].items()
-                     for w in [(rec.get("wait") or {}).get(provider) or {}]
-                     if w.get("account") == account_id and w["slot_at"] > now + OWN_CELL_EARLY_SEC)
-    line = []
-    for _, _, k in waiters:
-        rec = state["sessions"][k]
-        d, tree = decision(state, registry.SessionKey(k, rec.get("uuid"), rec.get("active_id")), provider, accounts, cfg, now)
-        if isinstance(d, sched.Admit) or (isinstance(d, sched.Wait) and d.slot_at < tree.wait[1]):
-            line.append(k)
-    if line:
-        _wakes.append(line)
-        base.log("cell_opened", provider=provider, account=next((a.label for a in accounts if a.id == account_id), account_id), line=line)
-    return line
+def refill(state, provider, account_id, accounts, cfg, now, opened_at=None):
+    """A cell on `account_id` opened ahead of trees that wait for later ones: the tree that held it left it (`opened_at`, its time),
+    or ranks lower since `pi-pool priority` (`opened_at` None). R5 gives the cell by priority, then wait start, whatever account each
+    tree waits for, so the first tree in that order whose next request would enter `account_id` now or get an earlier cell on it is
+    booked into that cell at once, as `book_line` books a read's cells, and a tree ranked behind it that asks first finds the cell
+    taken. The cell the booked tree held opens in turn and goes the same way, so each step reads only the trees whose cell is later
+    than the one that opened. `flush_wakes` wakes each booked tree.
+    Until 12-03 the cell went to whichever tree asked first. A wake reaches no pi-durable tree, which asks on its own 30 s poll, and
+    the trees woken were only those that waited for `account_id`. At 00:28:00Z on 12-03 pi-durable:27d3518a, low and waiting since
+    22:31:42Z for claude-virev4's 01:16Z cell, took the claude-virev4 cell that opened at 00:28:00Z, while 35 low trees waiting since
+    before it, such as pi-durable:5b4bb008 (since 22:31:00Z, claude-virev6's 01:16Z cell, room claude-virev4), waited 10 to 22 min
+    more (d7 queue_holds_30 35). On 10-28 01a18453 went from high to normal at 21:23:27Z, which opened its 21:26:00Z
+    claude-virev5 cell, and 01a15c6c, asking at 21:24:00Z, took it while 01a11af8, normal and waiting since 21:04:11Z (01a15c6c
+    since 21:04:40Z), slept until its 21:44:00Z cell. Returns the trees booked, in line order."""
+    labels = {a.id: a.label for a in accounts}
+    booked, todo, seen = [], [(account_id, opened_at)], set()
+    while todo:
+        account_id, opened_at = todo.pop(0)
+        if (account_id, opened_at) in seen:
+            continue
+        seen.add((account_id, opened_at))
+        # A tree whose cell is due enters it anyway, and one whose cell is not after the opened cell gains nothing from it.
+        waiters = sorted((sched.PRIORITY_RANK.get(rec.get("priority") or "normal", 1), w["since"], k)
+                         for k, rec in state["sessions"].items()
+                         for w in [(rec.get("wait") or {}).get(provider) or {}]
+                         if w.get("account") and w["slot_at"] > now + OWN_CELL_EARLY_SEC
+                         and (opened_at is None or w["slot_at"] > opened_at))
+        for _, _, k in waiters:
+            rec = state["sessions"][k]
+            key = registry.SessionKey(k, rec.get("uuid"), rec.get("active_id"))
+            d, tree = decision(state, key, provider, accounts, cfg, now)
+            if isinstance(d, sched.Admit) and d.account.id == account_id:
+                slot_at = now
+            elif isinstance(d, sched.Wait) and d.slot_account.id == account_id and d.slot_at < tree.wait[1]:
+                slot_at = d.slot_at
+            else:
+                continue
+            HookWriter(state).set_wait(key, provider, account_id, slot_at, now)
+            rebook_displaced(state, key, provider, account_id, slot_at, accounts, cfg, now)
+            booked.append(k)
+            # `cells` names the booked tree's new cell, which d7 reads as its cell until it asks again (`book_line`).
+            base.log("cell_opened", provider=provider, account=labels.get(account_id, account_id), line=[k], booked=True,
+                     cells={k: round(slot_at, 1)})
+            todo.append((tree.wait[0], tree.wait[1]))
+            break
+    if booked:
+        _wakes.append(["--each", *booked])
+    return booked
 
 
 def book_line(state, provider, account_ids, accounts, cfg, now):
@@ -948,7 +973,7 @@ def book_line(state, provider, account_ids, accounts, cfg, now):
                      for k, rec in state["sessions"].items()
                      for w in [(rec.get("wait") or {}).get(provider) or {}]
                      if w.get("account") and w["slot_at"] > now + OWN_CELL_EARLY_SEC)
-    booked, by_account, left = [], {}, set()
+    booked, by_account, left = [], {}, []
     for _, _, k in waiters if read else ():
         rec = state["sessions"][k]
         key = registry.SessionKey(k, rec.get("uuid"), rec.get("active_id"))
@@ -963,7 +988,7 @@ def book_line(state, provider, account_ids, accounts, cfg, now):
         booked.append(k)
         by_account.setdefault(account_id, {})[k] = slot_at
         if tree.wait[0] != account_id:
-            left.add(tree.wait[0])
+            left.append((tree.wait[0], tree.wait[1]))
     if booked:
         _wakes.append(["--each", *booked])
     labels = {a.id: a.label for a in accounts}
@@ -973,8 +998,9 @@ def book_line(state, provider, account_ids, accounts, cfg, now):
     for account_id, cells in by_account.items():
         base.log("cell_opened", provider=provider, account=labels.get(account_id, account_id), line=list(cells), booked=True,
                  cells={k: round(at, 1) for k, at in cells.items()})
-    for held in sorted(left - read):
-        refill(state, provider, held, accounts, cfg, now)
+    for held, at in sorted(left):
+        if held not in read:
+            refill(state, provider, held, accounts, cfg, now, at)
     return booked
 
 

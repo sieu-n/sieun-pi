@@ -421,6 +421,13 @@ this, the first tree that asked took those cells: at 08:32:28Z on 11-03 01a1a06a
 since 08:27:18Z, started a read of claude-virev4 and entered it a second later, while six
 trees of its priority waiting since 08:23:29Z to 08:27:16Z slept 10 to 15 min more.
 
+A cell also opens when the tree that held it enters another account or waits for a later cell,
+or drops a class. The pool books that cell at once for the first tree in line whose next request
+would take it, whatever account that tree waits for, and the cell that tree held opens the same
+way (`vending.refill`). Until 12-03 the opened cell went to whichever tree asked first, since a
+wake reaches no pi-durable tree: at 00:28:00Z on 12-03 pi-durable:27d3518a took a claude-virev4
+cell while 35 trees of its priority that waited since before it waited 10 to 22 min more.
+
 A tree that asks no more within `WAIT_STALE_SEC` (15 min) of its slot gives up its cell, so
 the cell holds no one, but it keeps its wait start for `PLACE_KEEP_SEC` (3 h) after the slot.
 When it asks again it ranks where it ranked before. A run cut while it waits comes back when
