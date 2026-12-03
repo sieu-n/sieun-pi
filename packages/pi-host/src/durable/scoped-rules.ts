@@ -1,19 +1,16 @@
 /**
- * A repo's path-scoped `.claude/rules` files in a durable thread. A rule file with `paths:` front matter reaches a context the first time
- * one of its tool calls writes a file the globs match. Until 12-01 pi-host called only `SessionRules.startup`, so a thread got the unscoped
- * files in its `rules` section and no scoped file ever: in the 14 days to 11-29, 2,004 of 2,928 conversations named a path one of
- * auto-sns-agent's 19 scoped files matches (~/work/p467-prompt-slop/rule-files/use.md).
+ * A repo's path-scoped `.claude/rules` files in a durable thread. A rule file with `paths:` front matter reaches a context at the first tool
+ * call that touches a file or folder the globs match, a read included, as in Claude Code and a Prime session (`packages/pi-claude-rules`).
+ * Until 12-01 pi-host called only `SessionRules.startup`, so a thread got the unscoped files in its `rules` section and no scoped file ever.
  *
- * A read loads nothing, which differs from Claude Code and a Prime session (`packages/pi-claude-rules`), where a read loads the rule too.
- * A job that only reads under a path cannot break that path's rules, and of 58 sampled jobs that touched a scoped path 22 never wrote
- * under it (agent factory's ruling of 12-01, c250, ~/work/p467-prompt-slop/scoped-loader/REPORT.md).
+ * From 12-01 to 12-03 a rule loaded only on the first write under its paths (c250). That came too late: in five fresh-builder runs on
+ * apps/api-portal on 12-03 the rule file arrived after both files were written in 5 of 5, since a builder writes several files in one
+ * ipython cell seconds apart, and each builder had read files under apps/api-portal minutes before its first write (board step p559).
  *
- * What a call wrote (`writtenPaths`) comes from two records, with no reading of the cell's or the command's text beyond the paths it names:
+ * What a call touched (`touchedPaths`) comes from two records, with no reading of the cell's or the command's text beyond the paths it names:
  *
- * 1. A file the call names whose change time is at or after the call's start. That covers the write and edit tools, a shell command such
- *    as `sed -i`, a redirect or a formatter, and a cell that spells the path it writes. A folder does not count, since its change time
- *    moves when any session adds a file to it. On us-metal02 (ext4, Linux 7.0) a file's change time sat at most 0.35 ms before a clock
- *    read taken just before the write, in 3,000 writes, and a call starts its write later than that after its `beforeTool` hook.
+ * 1. The paths the call names (claude-rules' `touchedPaths`): a `path` or `file_path` argument, as the read, write and edit tools have, and
+ *    each word with a slash in a shell command or a cell, read against the folder it runs in, that names a file or folder that exists.
  * 2. For an ipython cell, the write journal: sieun-rules' kernel-journal.py records every file a kernel, or a Python it starts, opens for
  *    writing in a shared checkout, by session, in `<checkout>/.cache/agent-writes/<UTC day>/<session>.jsonl`. It names the files a cell
  *    wrote through a path it did not spell, such as a name an earlier cell set: 647 of 1,289 journal records of 100 sampled jobs. The
@@ -36,7 +33,7 @@
  */
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, ROOT_CONVERSATION_ID, type Harness, type HookApi, type ToolExecutionResult, type ToolHookCall } from "@earendil-works/pi-durable";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { render, SessionRules } from "../../../pi-claude-rules/src/core/rules.ts";
@@ -102,7 +99,7 @@ export function journalWrites(root: string, session: string, since: number, now:
   return [...out];
 }
 
-/** What `writtenPaths` needs to know about one call: when it started, and where its conversation's kernel journals. */
+/** What `touchedPaths` needs to know about one call: when it started, and where its conversation's kernel journals. */
 export interface CallRun {
   /** The clock when the call's `beforeTool` hook ran. */
   since: number;
@@ -113,16 +110,13 @@ export interface CallRun {
 }
 
 /**
- * The files a call wrote: those it names that changed since it started, and for an ipython cell those its session's journal names. `at`
- * gives the path where the file is on this box, the copy's for a test agent's overlaid checkout (`overlayPaths`).
+ * The files and folders a call touched: those it names, and for an ipython cell those its session's journal says it wrote. `at` gives the
+ * path where the file is on this box, the copy's for a test agent's overlaid checkout (`overlayPaths`).
  */
-export function writtenPaths(call: ToolHookCall, ctx: Record<string, unknown>, run: CallRun, now = Date.now(), at: (path: string) => string = path => path): string[] {
+export function touchedPaths(call: ToolHookCall, ctx: Record<string, unknown>, run: CallRun, now = Date.now(), at: (path: string) => string = path => path): string[] {
   const host = hostRules();
   const named = host.touched(call.name, call.arguments ?? {}, ctx).map(at);
-  const out = new Set(named.filter(path => {
-    const stat = statSync(path, { throwIfNoEntry: false });
-    return stat?.isFile() === true && stat.ctimeMs >= run.since;
-  }));
+  const out = new Set(named);
   if (call.name === "ipython") {
     const roots = new Set([typeof ctx.cwd === "string" ? at(ctx.cwd) : ctx.cwd as string, at(cellStart(ctx)), ...named.map(path => dirname(path))].map(dir => host.rootOf(dir)).filter(root => root !== null));
     for (const root of roots) for (const path of journalWrites(root, run.session, run.journalSince ?? run.since, now)) out.add(path);
@@ -146,7 +140,7 @@ export function overlayPaths(overlays: readonly Overlay[] | undefined): { at: (p
 }
 
 /**
- * `result` with each rule file the call's writes bring into its context for the first time, or undefined when there is none. `ctx` is the
+ * `result` with each rule file the call's paths bring into its context for the first time, or undefined when there is none. `ctx` is the
  * pi context of the call's conversation: its `cwd`, and its `rlmSessionDir`, where the kernel reports its cwd.
  */
 export async function scopedRules(harness: Harness, call: ToolHookCall, result: ToolExecutionResult, api: HookApi, ctx: Record<string, unknown>, run: CallRun, context: Context): Promise<ToolExecutionResult | undefined> {
@@ -157,10 +151,10 @@ export async function scopedRules(harness: Harness, call: ToolHookCall, result: 
   if (api.conversationId === ROOT_CONVERSATION_ID && agent?.role === "comm") return undefined;
   // A test agent with a checkout copy gets the copy's rule files, named by the real path its fence shows them at.
   const paths = overlayPaths(agent?.test ? agent.overlays : undefined);
-  const written = writtenPaths(call, ctx, run, Date.now(), paths.at);
-  if (!written.length) return undefined;
+  const touched = touchedPaths(call, ctx, run, Date.now(), paths.at);
+  if (!touched.length) return undefined;
   const view = typeof ctx.cwd === "string" ? { ...ctx, cwd: paths.at(ctx.cwd) } : ctx;
-  const matched = hostRules().rulesFor(written, view, new Set()).map(rule => ({ ...rule, file: paths.back(rule.file) }));
+  const matched = hostRules().rulesFor(touched, view, new Set()).map(rule => ({ ...rule, file: paths.back(rule.file) }));
   if (!matched.length) return undefined;
   const summary = await contextSummary(harness, api.conversationId, context);
   if (!summary) return undefined;

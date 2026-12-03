@@ -10,9 +10,9 @@
  *    and the thread keeps the call as the model wrote it.
  * 2. `afterTool` emits `tool_result`, and a handler's `content`, such as a repo guard note, replaces the result's output.
  * 3. A handler that throws is logged and skipped, so a guard bug fails open as it does in Prime.
- * 4. `afterTool` then adds each path-scoped `.claude/rules` file the call's writes bring into its context for the first time
- *    (`scoped-rules.ts`), with the same pi context, so an ipython cell's paths are read in the kernel's cwd. `beforeTool` notes when the
- *    call started, which tells a file the call wrote from one it read. A failure there is logged and the result goes out without the rule.
+ * 4. `afterTool` then adds each path-scoped `.claude/rules` file the call's paths bring into its context for the first time, a read's
+ *    included (`scoped-rules.ts`), with the same pi context, so an ipython cell's paths are read in the kernel's cwd. `beforeTool` notes
+ *    when the call started, from which the cell's write journal is read. A failure there is logged and the result goes out without the rule.
  */
 import { defineExtension, hook, ToolTask, type Extension, type Harness, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { harnessSessionOf } from "./agent-profile.ts";

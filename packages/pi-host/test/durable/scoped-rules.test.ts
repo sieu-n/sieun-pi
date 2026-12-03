@@ -1,8 +1,7 @@
 /**
- * A durable thread gets a path-scoped `.claude/rules` file the first time one of its conversations writes a file the rule's paths match,
- * and never for a read (`scoped-rules.ts`, board step p467). Before it pi-host loaded only the unscoped files: in the 14 days to 11-29,
- * 2,004 of 2,928 conversations named a path one of auto-sns-agent's 19 scoped files matches and none got the file
- * (~/work/p467-prompt-slop/rule-files/use.md).
+ * A durable thread gets a path-scoped `.claude/rules` file at the first call of one of its conversations that touches a path the rule's
+ * paths match, a read included (`scoped-rules.ts`, board steps p467 and p559). From 12-01 to 12-03 only a write loaded it, and in five
+ * builder runs on 12-03 it came after the builder had written both files.
  *
  * The fixture repo holds one unscoped rule, one rule scoped to the .ts files under src and one scoped to the big folder that is 45 KB,
  * near the 50 KB pi-durable keeps of a result's output.
@@ -120,9 +119,10 @@ async function thread(id: string, cwd: string, steps: Step[], options: { child?:
   return { harness: open, root, requests, ask, entries, held };
 }
 
-test("a read adds nothing, the first write under a rule's path adds the rule to that result once, and the request after it sends the same system message and the same earlier messages", async () => {
+test("a read outside the paths adds nothing, the first read under a rule's path adds the rule to that result once, and the request after it sends the same system message and the same earlier messages", async () => {
   const cwd = repo("once");
   const t = await thread("5c0ed000-0000-4000-8000-0000000000a1", cwd, [
+    () => call("read", { path: "docs/readme.md" }),
     () => call("read", { path: "src/a.ts" }),
     () => call("bash", { command: "wc -l src/a.ts && cat src/b.ts" }),
     () => round(write("docs/notes.md", "# Notes\n")),
@@ -131,17 +131,15 @@ test("a read adds nothing, the first write under a rule's path adds the rule to 
     () => call("bash", { command: "sed -i s/2/4/ src/b.ts" }),
   ]);
   const out = await t.ask("go");
-  assert.equal(out.length, 6);
-  assert.equal(out[0]!.text, "export const a = 1;\n", "a read of a matching file adds nothing");
-  assert.equal(rulesIn(out[1]!.text), 0, "nor does a shell command that only reads matching files");
-  assert.equal(rulesIn(out[2]!.text), 0, "nor a write no scoped rule matches");
-  assert.ok(out[3]!.text.endsWith(`${tsRule(cwd)}`) && !out[3]!.isError, out[3]!.text);
-  assert.equal(rulesIn(out[3]!.text), 1, "the edit's result ends with the rule, as claude-rules renders it, in the harness's own tags");
-  assert.equal(rulesIn(out[4]!.text) + rulesIn(out[5]!.text), 0, "a second write and a shell write under the same rule add nothing");
+  assert.equal(out.length, 7);
+  assert.equal(out[0]!.text, "# Fixture\n", "a read no scoped rule matches adds nothing");
+  assert.equal(out[1]!.text, `export const a = 1;\n${tsRule(cwd)}`, "the read's result ends with the rule, as claude-rules renders it, in the harness's own tags");
+  assert.equal(rulesIn(out[1]!.text), 1);
+  assert.equal(out.slice(2).reduce((sum, result) => sum + rulesIn(result.text), 0), 0, "a second read, a shell read and writes under the same rule add nothing");
   assert.equal(readFileSync(join(cwd, "src/b.ts"), "utf8"), "export const b = 4;\n");
   assert.deepEqual(await t.held(), ["ts.md"]);
 
-  const [, , , before, afterwards, last] = t.requests as Message[][];
+  const [, before, afterwards, , , , last] = t.requests as Message[][];
   const system = JSON.stringify(sectionsOf(before!));
   assert.match(sectionsOf(before!).rules!, /Always name the file you changed\./, "the unscoped rule is in the rules section");
   assert.doesNotMatch(system, /Use strict types\./, "and the scoped one is in no section");
@@ -152,16 +150,25 @@ test("a read adds nothing, the first write under a rule's path adds the rule to 
   await t.harness.close(context);
 });
 
-test("a shell command that writes a file it names loads the rule, and one that fails to write loads none", async () => {
+test("a shell command that reads a file under a rule's path loads the rule, and a second one adds nothing", async () => {
+  const cwd = repo("shell-read");
+  const t = await thread("5c0ed000-0000-4000-8000-0000000000ab", cwd, [
+    () => call("bash", { command: "cat src/a.ts" }),
+    () => call("bash", { command: "wc -l src/b.ts" }),
+  ]);
+  const out = await t.ask("go");
+  assert.equal(out[0]!.text, `export const a = 1;\n${tsRule(cwd)}`);
+  assert.equal(rulesIn(out[1]!.text), 0);
+  await t.harness.close(context);
+});
+
+test("a shell command that writes a new file it names, with no touch before, loads the rule", async () => {
   const cwd = repo("shell");
   const t = await thread("5c0ed000-0000-4000-8000-0000000000aa", cwd, [
-    () => round(edit("src/a.ts", "no such text", "x")),
     () => call("bash", { command: "printf 'export const d = 4;\\n' > src/d.ts" }),
   ]);
   const out = await t.ask("go");
-  assert.equal(out[0]!.isError, true);
-  assert.equal(rulesIn(out[0]!.text), 0, "an edit that changed nothing");
-  assert.equal(out[1]!.text, tsRule(cwd), "a redirect into a new file under src");
+  assert.equal(out[0]!.text, tsRule(cwd), "a redirect into a new file under src");
   await t.harness.close(context);
 });
 
@@ -187,7 +194,7 @@ test("a rule of 45 KB reaches the model whole beside 21 KB of the command's own 
   await t.harness.close(context);
 });
 
-test("another conversation of the same thread gets the rule on its own first write", async () => {
+test("another conversation of the same thread gets the rule on its own first touch", async () => {
   const cwd = repo("child");
   const t = await thread("5c0ed000-0000-4000-8000-0000000000a4", cwd, [
     () => round(edit("src/a.ts", "a = 1", "a = 2")),
@@ -200,8 +207,8 @@ test("another conversation of the same thread gets the rule on its own first wri
     return id !== undefined && results(await t.entries(id)).length === 2 ? id : undefined;
   });
   const child = results(await t.entries(childId));
-  assert.equal(child[0]!.text, "export const a = 2;\n", "the child's read loads nothing");
-  assert.ok(child[1]!.text.endsWith(`${tsRule(cwd)}`), "and its write loads the rule the root already holds");
+  assert.equal(child[0]!.text, `export const a = 2;\n${tsRule(cwd)}`, "the child's read loads the rule the root already holds");
+  assert.equal(rulesIn(child[1]!.text), 0, "and its write adds nothing more");
   assert.deepEqual([await t.held(), await t.held(childId)], [["ts.md"], ["ts.md"]], "each conversation keeps its own list");
   await until("the root's turn for the child's answer", async () => t.requests.length >= 4);
   await t.harness.close(context);
@@ -295,29 +302,43 @@ test("an edited rule file reaches the next context without a restart, and a runn
   await second.harness.close(context);
 });
 
-test("an ipython cell that reads loads nothing, one that writes through a name an earlier cell set loads the rule from the kernel's write journal, and a thread at home outside the repo gets the repo's unscoped rule with it", async () => {
+test("an ipython cell that opens a file under a rule's path loads the rule, one that writes through a name an earlier cell set loads it from the kernel's write journal, and a thread at home outside the repo gets the repo's unscoped rule at its first touch of the repo", async () => {
   await testPython();
   const rlm = await DurableRlm.load(rlmOptions(dir));
   const cwd = repo("kernel");
+  const reader = "5c0ed000-0000-4000-8000-0000000000ac";
   const id = "5c0ed000-0000-4000-8000-0000000000a9";
   try {
+    const r = await thread(reader, cwd, [
+      () => cell("print(open('src/a.ts').read())"),
+      () => cell("print(open('src/b.ts').read())"),
+    ], { rlm });
+    const read = await r.ask("go");
+    assert.equal(read.length, 2);
+    assert.ok(read[0]!.text.includes("export const a = 1;") && read[0]!.text.includes(`[info] ${ruleText(cwd, "ts.md", "src/**/*.ts", "Use strict types.")}`), read[0]!.text);
+    assert.equal(rulesIn(read[1]!.text), 0, "a second cell that reads under the same rule adds nothing");
+    assert.deepEqual(await r.held(), ["ts.md"]);
+    await r.harness.close(context);
+
     const t = await thread(id, cwd, [
-      () => cell(`import os\nos.chdir(${JSON.stringify(cwd)})\ntarget = os.path.join('src', 'b' + '.ts')\nprint(open('src/a.ts').read())`),
-      () => cell("print(open('src/a.ts').read(), len(open('.claude/rules/ts.md').read()))"),
+      () => cell(`import os\nos.chdir(${JSON.stringify(cwd)})\ntarget = os.path.join('src', 'b' + '.ts')\nprint(open('docs/readme.md').read())`),
+      () => cell("print(len(open('.claude/rules/ts.md').read()))"),
       () => cell("open(target, 'w').write('export const b = 3;\\n')\nprint('wrote')"),
       () => cell("open('src/a.ts', 'w').write('export const a = 9;\\n')\nprint('wrote again')"),
     ], { rlm, threadCwd: dir });
     const out = await t.ask("go");
     assert.equal(out.length, 4);
-    assert.match(out[1]!.text, /export const a = 1;/);
-    assert.equal(rulesIn(out[0]!.text) + rulesIn(out[1]!.text), 0, "two cells that read a matching file in the kernel's cwd");
+    assert.ok(out[0]!.text.includes(`[info] Contents of ${join(cwd, ".claude/rules/always.md")} (rule from .claude/rules). Follow it:\n\nAlways name the file you changed.`), "the repo's unscoped rule, which this thread's rules section lacks, at the cell's read of a repo file");
+    assert.equal(rulesIn(out[0]!.text), 1, "and no scoped rule, as docs/readme.md matches none");
+    assert.equal(rulesIn(out[1]!.text), 0, "a read of the rule file itself matches no glob");
     assert.equal(readFileSync(join(cwd, "src/b.ts"), "utf8"), "export const b = 3;\n");
     assert.ok(out[2]!.text.includes(`[info] ${ruleText(cwd, "ts.md", "src/**/*.ts", "Use strict types.")}`), out[2]!.text);
-    assert.ok(out[2]!.text.includes(`[info] Contents of ${join(cwd, ".claude/rules/always.md")} (rule from .claude/rules). Follow it:\n\nAlways name the file you changed.`), "the repo's unscoped rule, which this thread's rules section lacks");
+    assert.equal(rulesIn(out[2]!.text), 1);
     assert.equal(rulesIn(out[3]!.text), 0, "a later write the cell spells adds nothing more");
     assert.deepEqual((await t.held()).sort(), ["always.md", "ts.md"]);
     await t.harness.close(context);
   } finally {
+    await rlm.closeThread(reader, "idle");
     await rlm.closeThread(id, "idle");
     await rlm.shutdown();
   }
