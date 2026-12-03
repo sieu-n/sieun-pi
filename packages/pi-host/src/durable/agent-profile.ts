@@ -155,12 +155,13 @@ function workSteps(work: string, room: string): string[] {
  * The step that has a comm thread shape its posts the way rule 5 of ~/.prime/agent/AGENTS.md (sieun-pi config/AGENTS.md) asks. Without
  * it a comm thread followed the chat brief's line that a diagram the owner asks for lives on a wiki page: on 11-03 the owner asked vent in #vent-dev "idk can you explain in
  * diagram", and vent's comm thread answered in prose and handed a wiki page to its work thread, reasoning that a mermaid block would not
- * render in the room.
+ * render in the room. Until 12-03 it sent a design's longer form to a page and cited c83, which says a design is never spelled out in chat,
+ * while the design line of the steps (c278, 12-02) shows it in the post at any length (d10, 12-03).
  */
 function richPostStep(): string {
   return "Shape each post for the eye, as rule 5 of ~/.prime/agent/AGENTS.md says. The room renders markdown, links, images and a ```mermaid block as a drawn diagram. " +
     "When someone asks for a diagram or a picture, or a flow reads shorter as one, draw it yourself as a ```mermaid block in your post, and one short sentence beside it. " +
-    "This replaces c104's line that an explanation goes on a wiki page. A diagram or explanation he asks for goes in the post, and so does a design, with its longer form on a page (c83).";
+    "This replaces c104's line that an explanation goes on a wiki page. A diagram or explanation he asks for goes in the post, and so does a design, as the design line above says (c278).";
 }
 
 /**

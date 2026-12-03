@@ -182,7 +182,7 @@ export function jobReplyGuideline(job: ChatJobOf, session: string): string[] {
 
 /**
  * The bullets of a job's guideline that hold however it reports: its scratch and rig folders, what to record with board.own, no repo copy
- * (c193), no unbacked cap, and English (c159). `jobReplyGuideline` puts them after a chat job's report line, and pi-host puts them after
+ * (c193) and English (c159). The line on unbacked caps left on 12-03 (d10): global rule 7, c72 and c47 hold it. `jobReplyGuideline` puts them after a chat job's report line, and pi-host puts them after
  * the report line of an agent's job that runs in its own thread (prime-prompt.ts `rootJobGuideline`). Until 12-02 they were one bullet of
  * 266 words, and before that they opened with MERGE_RULE_SHORT, which repeated global rule 8 of config/AGENTS.md (duty d10).
  */
@@ -196,7 +196,6 @@ export function jobWorkLines(session: string): string[] {
     "Record a throwaway path outside your folder and each `systemd-run` unit with `board.own(path, unit=...)`.",
     "Never copy the repo (a clone, a `git archive` export, a worktree or a copy of the checkout) to run a test or check (c193). " +
       "Run it in the existing checkout, scoped to the files you changed, or leave it to CI. Commit the repo's own way, such as auto-sns-agent's commit.mjs or a private index in sieun-pi, which needs no tree copy.",
-    "No cap, throttle, timeout, rate or caution line without a measurement, a vendor limit or an incident cited next to the number; remove unbacked ones.",
     "Work, reason and write in English, including reports, logs, files, commits, docs and wiki pages, even pages made for the owner. " +
       "Quote the owner's words as-is. Replies to the owner are in English too, even when he writes in Korean, unless he asks for Korean (c159).",
   ];

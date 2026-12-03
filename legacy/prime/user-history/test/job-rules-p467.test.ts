@@ -20,8 +20,8 @@ test("a job's block holds c257, c261, c230, c103 and c4, and no longer c49, c193
   const block = jobLedgerPrompt(ledger);
   assert.deepEqual(shown(block), ["c103", "c230", "c257", "c261", "c4"]);
   const first = block.split("\n")[0]!;
-  assert.match(first, /c37: nothing goes out without the owner's ok on a For you todo/);
-  assert.match(first, /c79: never ask a vendor's support for help/);
+  assert.match(first, /get the owner's ok on a For you todo \(c37\)/);
+  assert.match(first, /Never ask a vendor's support for help, and never ask the owner to approve that \(c79\)/);
 });
 
 test("a job's block prints c4 for a ledger that folded c270 into it", () => {
@@ -37,7 +37,8 @@ test("a comm thread's block holds no c257, c261, c49 or rule about work it hands
   const ledger: Ledger = { corrections: ["c49", "c257", "c261", "c230", "c193", "c103", "c4", "c37", "c79", "c61", "c62"].map(id => rule(id)) };
   const block = commLedgerPrompt(ledger);
   assert.deepEqual(shown(block), ["c62"]);
-  assert.match(block.split("\n")[0]!, /c37: nothing goes out[^;]*; c79: never ask a vendor's support for help/);
+  // Global rule 8, which a comm thread keeps, holds c37 and c79, so its block's first line names neither.
+  assert.doesNotMatch(block.split("\n")[0]!, /c37|c79/);
 });
 
 test("a work block prints a kept record the brief names once it took in a record the block printed", () => {

@@ -433,8 +433,12 @@ export function newRulesPrompt(ledger: Ledger, held: { after: number; since: str
  * devops guy's comm blocks still held both lines.
  */
 export const WORK_RULES: ReadonlySet<string> = new Set(["c230", "c103", "c4", "c20", "c31"]);
-export const OUTSIDE_ACTION_RULE = "Before any outside action (an email, a ticket or support reply, a customer message, a post) check these rules; " +
-  "c37: nothing goes out without the owner's ok on a For you todo; c79: never ask a vendor's support for help, and never ask the owner to approve that.";
+/**
+ * c37 and c79 in a job's block. "a post" read as any post, and a comm thread's every turn is a post to the owner (d10, 12-03), so it names
+ * a post outside our rooms, as global rule 8 does.
+ */
+export const OUTSIDE_ACTION_RULE = "Before an outside action, such as an email, a ticket or support reply, a customer message or a post outside our rooms, " +
+  "get the owner's ok on a For you todo (c37). Never ask a vendor's support for help, and never ask the owner to approve that (c79).";
 /**
  * The rules a job reads as short lines: acting directly, never being the blocker, dropping cautious settings, the model and no model
  * fallback, writing, Convex, staging, finding the real cause (c257) and one checked path for a fact (c261). Outside sends (c37) and vendor
@@ -461,9 +465,11 @@ export const COMM_THEMES: ReadonlySet<string> = new Set(["post", "reply"]);
  * Rules with a `COMM_THEMES` word that a comm thread does not act on: c210 says how the wip 👀 was built (the prompt asks for it, the server
  * sets none), and comm role step 8 already tells the thread to put 👀 on and take it off. d10 found it in vent's comm block on 12-02.
  * c50 and c257 repeat global rules 8 and 12, which a comm thread reads with both ids, and c261 is global rule 11, which a comm thread goes
- * without since 940b71e6a (d10, 12-02: in 6,772 comm messages c50 was named 0 times and c257 3 times).
+ * without since 940b71e6a (d10, 12-02: in 6,772 comm messages c50 was named 0 times and c257 3 times). c207 left on 12-03 (d10): role steps
+ * 3, 4 and 9 and the comm brief hold each of its clauses, the one-minute first reply, 👀 until the result, no relay and no plan opener, with
+ * the words of c224 and c234, which it took in.
  */
-export const COMM_SKIPS: ReadonlySet<string> = new Set(["c210", "c50", "c257", "c261"]);
+export const COMM_SKIPS: ReadonlySet<string> = new Set(["c210", "c207", "c50", "c257", "c261"]);
 /**
  * Whether a comm thread's block holds the rule's line: one of a job's rules other than `WORK_RULES`, or a rule with a `COMM_THEMES` word,
  * and in both cases none of `COMM_SKIPS` by its own id or a merged one.
@@ -477,7 +483,8 @@ export const forComm = (entry: Pick<Correction, "id" | "theme" | "mergedFrom">):
  * owner-facing posts.
  */
 export function commLedgerPrompt(ledger: Ledger | null): string {
-  return [`[corrections] The owner's corrections that bind your posts and hand-overs, live from the ledger; every other correction holds too. ${OUTSIDE_ACTION_RULE} ${READ_RULE}`,
+  // No OUTSIDE_ACTION_RULE: global rule 8, which a comm thread keeps (pi-host global-rules.ts), holds c37 and c79 with his words.
+  return [`[corrections] The owner's corrections that bind your posts and hand-overs, live from the ledger; every other correction holds too. ${READ_RULE}`,
     ...(ledger ? liveRules(ledger).filter(forComm).map(shortLine) : [])].join("\n");
 }
 

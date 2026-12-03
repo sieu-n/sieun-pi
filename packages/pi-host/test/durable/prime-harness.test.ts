@@ -17,7 +17,7 @@ import { fauxAssistantMessage, fauxProvider, getCurrentSystemPrompt, type Messag
 import { createModels } from "@earendil-works/pi-ai/models";
 import type { ContextView, EntryRecord } from "@earendil-works/pi-durable";
 import { messageIdNote } from "../../../../legacy/prime/user-history/src/shared/chat-feed.ts";
-import { digestFlags, digestQueryTerms, formatDigest, memoryQuery, mergedHarnessState, nearestLocal, nextDelivery, placeDeliveries, RECALL_PREFIX, threadHarnessDir, withDigests, type DigestDelivery } from "../../src/durable/prime-harness.ts";
+import { digestFlags, digestPrefix, digestQueryTerms, formatDigest, memoryQuery, mergedHarnessState, nearestLocal, nextDelivery, placeDeliveries, RECALL_PREFIX, threadHarnessDir, withDigests, type DigestDelivery } from "../../src/durable/prime-harness.ts";
 import { withTurnWrappers } from "../../src/durable/prime-chat.ts";
 import { roomIdNote } from "../../src/durable/room-post.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
@@ -118,7 +118,8 @@ function agentStore(name: string) {
     nextDelivery({ state: from, flags, input: [input], recent: ["the harbor ledger and the orchard report"], delivered, after: 5, now: Date.parse(at) + 60_000, agent: "test agent", memoryDir: local });
   const first = nextDelivery({ state, flags, input: ["hello"], recent: [], delivered: [], after: 0, now: Date.parse(at), agent: "test agent", memoryDir: local });
   assert.ok(first);
-  assert.ok(first.text.startsWith(HARNESS_DIGEST_PREFIX));
+  assert.ok(first.text.startsWith(digestPrefix("test agent")));
+  assert.doesNotMatch(first.text, /produced across this session/, "an agent's digest names the agent's memory, which outlives the session");
   const sent = (update: DigestDelivery | undefined) => [...(update?.text ?? "").matchAll(/^- \[agent:([^\]]+)\] /gm)].map(match => match[1]);
   return { local, state, entry, next, first, sent };
 }
@@ -254,7 +255,7 @@ test("a job's digest shows 10 entries in full and the next 30 as title and 200 c
   assert.doesNotMatch(comm, /recent refinements|refine_1|Call contract: /);
   assert.deepEqual(whole.split("\n").filter(line => !comm.split("\n").includes(line)).filter(line => !/^Call contract: |^recent refinements: 1$|^- \[refine_1\] /.test(line)), []);
   const commRoot = nextDelivery({ state, flags, recent: [], agent: "test agent", memoryDir: local, comm: true, input: ["hello"], delivered: [], after: 0, now: Date.parse(minute(60)) });
-  assert.equal(commRoot?.text, HARNESS_DIGEST_PREFIX + comm + HARNESS_DIGEST_SUFFIX);
+  assert.equal(commRoot?.text, digestPrefix("test agent") + comm + HARNESS_DIGEST_SUFFIX);
 
   // Fewer entries than 10: all in full, and the heading says so.
   const few = join(dir, "job-digest-few", "harness");
@@ -265,7 +266,7 @@ test("a job's digest shows 10 entries in full and the next 30 as title and 200 c
   // The root of an agent's job thread gets the same digest as its first message, and a later input on a cut entry's subject brings it in full.
   const root = { state, flags, recent: [], agent: "test agent", memoryDir: local, job: true };
   const first = nextDelivery({ ...root, input: ["hello"], delivered: [], after: 0, now: Date.parse(minute(60)) });
-  assert.equal(first?.text, HARNESS_DIGEST_PREFIX + job + HARNESS_DIGEST_SUFFIX);
+  assert.equal(first?.text, digestPrefix("test agent") + job + HARNESS_DIGEST_SUFFIX);
   const update = nextDelivery({ ...root, input: ["What does a GeoNode top-up cost?"], delivered: [first!], after: 5, now: Date.parse(minute(61)) });
   assert.match(update?.text ?? "", /^\[harness-digest update\][\s\S]*\n- \[agent:geonode_terms\] memory: GeoNode plan terms: .*A top-up buys 50 GB for \$38\.50, and past 0 GB the proxy answers 466\.$/m);
 

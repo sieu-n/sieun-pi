@@ -139,6 +139,16 @@ test("a comm thread's earlier turns lose thinking and long tool texts once the c
   assert.deepEqual(leanHistory(next, cold + 5 * MIN).slice(0, lean.length), lean, "the next request trims the same part the same way");
 });
 
+test("a cold comm request drops the digest updates of earlier turns and keeps the one before the current input", () => {
+  const digest = (text: string): Message => ({ role: "user", content: [{ type: "text", text: `[harness-digest update]\n\n<harness_update>\n${text}` }] } as unknown as Message);
+  const cold = t0 + 3 * 60 * MIN;
+  const now: Message[] = [head, digest("old"), user("one", t0), answer("done", t0 + 2000), digest("new"), user("two", cold)];
+  const lean = leanHistory(now, cold + 1000);
+  assert.deepEqual(lean, [head, user("one", t0), answer("done", t0 + 2000), digest("new"), user("two", cold)]);
+  const next = [...now, answer("ok", cold + 2000), user("three", cold + 5 * MIN)];
+  assert.deepEqual(leanHistory(next, cold + 5 * MIN).slice(0, lean.length), lean, "the next request drops the same update");
+});
+
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]).toString("base64");
 const TIFF = Buffer.from("MM\0*\0\0\0\x08rest", "latin1").toString("base64");
 const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString("base64");

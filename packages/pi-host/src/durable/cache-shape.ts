@@ -137,8 +137,8 @@ const cutArgs = (value: unknown): unknown =>
  * requests trim the same part the same way and read the cache. A comm thread answers in its room and hands work to its work thread, so an
  * old search result or hand-over script does nothing for its next post: on 11-22 its earlier turns' thinking, tool results and tool calls
  * were 1.08M, 0.93M and 0.48M of the 3.0M characters of real comm threads' histories, and cold comm turns cost $1.16 on average.
- * The turn the point falls in stays whole, since Anthropic needs a running tool loop's thinking. Of the earlier turns, only the newest that fit
- * KEEP_CHARS stay (`keepRecent`).
+ * The turn the point falls in stays whole, since Anthropic needs a running tool loop's thinking. The earlier turns lose their digest updates,
+ * and of them only the newest that fit KEEP_CHARS stay (`keepRecent`).
  */
 export function leanHistory(messages: readonly Message[], now: number): readonly Message[] {
   const point = foldPoint(messages, now);
@@ -148,7 +148,7 @@ export function leanHistory(messages: readonly Message[], now: number): readonly
   }
   if (start <= 0) return messages;
   let changed = false;
-  const out = messages.map((message, index): Message => {
+  const mapped = messages.map((message, index): Message => {
     if (index >= start) return message;
     if (message.role === "assistant") {
       const content: typeof message.content = message.content.flatMap((part): typeof message.content =>
@@ -167,8 +167,26 @@ export function leanHistory(messages: readonly Message[], now: number): readonly
     }
     return message;
   });
-  return keepRecent(changed ? out : messages, start);
+  // A digest update ranked memory for an input the thread already answered, and the full digest it updates is often gone (`keepRecent`).
+  const isUpdate = (message: Message): boolean => {
+    if (message.role !== "user") return false;
+    const first = typeof message.content === "string" ? message.content : message.content[0];
+    return typeof first === "string" ? first.startsWith(DIGEST_UPDATE_HEAD) : first?.type === "text" && first.text.startsWith(DIGEST_UPDATE_HEAD);
+  };
+  // The update that rides on the input at `start` goes with that turn.
+  let own = start;
+  while (own > 1 && isUpdate(mapped[own - 1]!)) own--;
+  const stale = (message: Message, index: number): boolean => index < own && isUpdate(message);
+  const dropped = mapped.filter(stale).length;
+  if (!changed && !dropped) return keepRecent(messages, start);
+  return keepRecent(dropped ? mapped.filter((message, index) => !stale(message, index)) : mapped, start - dropped);
 }
+
+/**
+ * The first line of a digest update (`prime-harness.ts`). In comm thread 5d50e997 on 12-02, three of 11-23 to 11-25 sat in the earlier turns
+ * of each cold request, 12,626 of the 60,000 characters `keepRecent` keeps, each saying it changed a digest the request no longer held (d10, 12-03).
+ */
+const DIGEST_UPDATE_HEAD = "[harness-digest update]";
 
 /**
  * About how much of a comm thread's earlier turns a cold request keeps, in characters of their messages after the trim, about 17k tokens.

@@ -154,7 +154,7 @@ export function nextDelivery(input: {
     : memory ? storeDelta(input.state, deliveredTexts, latest.at) : formatHarnessDigestDelta(input.state, deliveredTexts, latest.at);
   if (delta === "" && !recall.length) return undefined;
   const digest = formatDigest(input.state, { ...input.flags, queryTerms: digestQueryTerms(input.input, input.recent, input.goal) }, input.agent, memory, input.job, input.comm);
-  const full = HARNESS_DIGEST_PREFIX + digest + HARNESS_DIGEST_SUFFIX;
+  const full = digestPrefix(memory && input.agent) + digest + HARNESS_DIGEST_SUFFIX;
   if (!latest) return { after: input.after, at: input.now, text: full, digest, stateFingerprint };
   if (delta === undefined && latest.stateFingerprint !== stateFingerprint) return { after: input.after, at: input.now, text: full, digest, stateFingerprint, stacked: true };
   const recallText = recall.length ? [`Agent ${input.agent}'s memory entries that match this input:`, ...recall.map(entry => agentLine(entry))].join("\n") : "";
@@ -162,6 +162,15 @@ export function nextDelivery(input: {
   const text = memory && !delta ? RECALL_PREFIX + recallText + HARNESS_DIGEST_DELTA_SUFFIX
     : HARNESS_DIGEST_DELTA_PREFIX + [recallText, delta ?? ""].filter(Boolean).join("\n\n") + HARNESS_DIGEST_DELTA_SUFFIX;
   return { after: input.after, at: input.now, text, digest, stateFingerprint, stacked: true };
+}
+
+/**
+ * The head of a full digest: Prime's, or in an agent's thread one that names the agent's memory. Prime's second line, "The persistent
+ * memories produced across this session so far:", sat five lines above `agentScopeLines`, which says every thread of the agent reads
+ * them in any later week (d10, 12-03). The first line stays, since prompt-view.ts and prompt-sample.ts match on it.
+ */
+export function digestPrefix(agent?: string): string {
+  return agent ? `[harness-digest]\n\nAgent ${agent}'s memory and the global entries every agent shares:\n\n<harness_state>\n` : HARNESS_DIGEST_PREFIX;
 }
 
 /** The head of an agent's recall update: Prime's first line, which prompt-view.ts and prompt-sample.ts match on, and no claim of a change. */

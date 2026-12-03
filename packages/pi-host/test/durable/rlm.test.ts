@@ -183,7 +183,7 @@ test("a kernel freed when idle comes back on the next call with Prime's restore 
   await idle.shutdown();
   const read = out[1]!.text;
   assert.ok(!read.includes("ipython_kernel_reset"), read);
-  assert.match(read, /^\[python-state-restored\]\nYour Python kernel state was revived from your previous session\. These names are available again: [^\n]*\bx\b[^\n]*\n\n42\n$/);
+  assert.match(read, /^\[python-state-restored\]\nYour Python kernel state was revived from your previous session\. \d+ names are available again; run dir\(\) to list them\.\n\n42\n$/);
 });
 
 test("a kernel whose run sleeps out a retry is freed, and the cell after the retry revives its state", async () => {
@@ -211,7 +211,7 @@ test("a kernel whose run sleeps out a retry is freed, and the cell after the ret
   const out = results(await entriesOf(harness));
   await harness.close(context);
   await idle.shutdown();
-  assert.match(out[1]!.text, /^\[python-state-restored\]\n[^\n]*\bx\b[^\n]*\n\n42\n$/);
+  assert.match(out[1]!.text, /^\[python-state-restored\]\n[^\n]*\b\d+ names are available again[^\n]*\n\n42\n$/);
 });
 
 test("runHoldsKernel keeps the kernel of a run that sends or runs a tool, and frees one that sleeps in a retry or a deferred poll", () => {
@@ -273,7 +273,7 @@ test("a marker another pi-host left after an idle free brings no reset note, and
   await harness.close(context);
   await rlm.closeThread("stale", "idle");
   assert.ok(!out[1]!.text.includes("ipython_kernel_reset"), out[1]!.text);
-  assert.match(out[1]!.text, /^\[python-state-restored\][^\n]*\n[^\n]*\bx\b[^\n]*\n\n42\n$/);
+  assert.match(out[1]!.text, /^\[python-state-restored\][^\n]*\n[^\n]*\b\d+ names are available again[^\n]*\n\n42\n$/);
   assert.ok(out[2]!.text.startsWith(KERNEL_RESET), out[2]!.text);
   assert.match(out[2]!.text, /\n42\n$/);
 });

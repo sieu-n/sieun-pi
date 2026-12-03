@@ -16,7 +16,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
 import { Harness, ROOT_CONVERSATION_ID, type EntryRecord } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { NEW_CORRECTIONS_LEAD, NEW_CORRECTIONS_SECTION, newCorrectionLines, newCorrectionsText } from "../../src/durable/prime-prompt.ts";
+import { CHANGED_CORRECTIONS_LEAD, NEW_CORRECTIONS_LEAD, NEW_CORRECTIONS_SECTION, newCorrectionLines, newCorrectionsText } from "../../src/durable/prime-prompt.ts";
 import { threadRegistry } from "../../src/durable/registry.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
 
@@ -55,7 +55,9 @@ const count = (text: string, part: string) => text.split(part).length - 1;
 test("the new lines are the rule lines the held block lacks, under one lead sentence, and nothing when the block holds them all", () => {
   const held = "[corrections] header\n- c2 Second rule.\n- c1 First rule.";
   assert.deepEqual(newCorrectionLines(held, "[corrections] header, reworded\n- c3 Third rule.\n- c2 Second rule.\n- c1 First rule."), ["- c3 Third rule."]);
-  assert.equal(newCorrectionsText(held, "[corrections] header\n- c3 Third rule.\n- c1 First rule, reworded."), `${NEW_CORRECTIONS_LEAD}\n- c3 Third rule.\n- c1 First rule, reworded.`);
+  // A reworded line says it replaces the line with its id, apart from the new ones.
+  assert.equal(newCorrectionsText(held, "[corrections] header\n- c3 Third rule.\n- c1 First rule, reworded."), `${NEW_CORRECTIONS_LEAD}\n- c3 Third rule.\n${CHANGED_CORRECTIONS_LEAD}\n- c1 First rule, reworded.`);
+  assert.equal(newCorrectionsText(held, "[corrections] header\n- c1 First rule, reworded."), `${CHANGED_CORRECTIONS_LEAD}\n- c1 First rule, reworded.`);
   assert.equal(newCorrectionsText(held, held), "");
   assert.equal(newCorrectionsText(held, "[corrections] header\n- c1 First rule."), "", "a retired rule sends nothing");
   assert.equal(newCorrectionsText(held, ""), "");
@@ -170,7 +172,7 @@ test("a job gets a changed job rule at its next request, and a correction no job
   assert.match(childPrompts[0]!, /^- c31 Jobs run on the chat's model\.$/m);
   assert.doesNotMatch(childPrompts[0]!, /corrections update/);
   assert.doesNotMatch(childPrompts[1]!, /corrections update|c901/, "a job's block holds only the job rules, so c901 sends it nothing");
-  assert.ok(childPrompts[2]!.includes(`${NEW_CORRECTIONS_LEAD}\n- c31 Jobs run on Opus with high thinking.`));
+  assert.ok(childPrompts[2]!.includes(`${CHANGED_CORRECTIONS_LEAD}\n- c31 Jobs run on Opus with high thinking.`), "a reworded rule says it replaces the line with its id");
   assert.match(childPrompts[2]!, /^- c31 Jobs run on the chat's model\.$/m, "the block is as first sent");
   await harness.close(context);
 });

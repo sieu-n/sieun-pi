@@ -492,7 +492,9 @@ export function formatCell(r: CellResult): string {
 
 export function restoreLine(r: RestoreResult): string {
   const lines = ["[python-state-restored]"];
-  if (r.restored.length) lines.push(`Your Python kernel state was revived from your previous session. These names are available again: ${r.restored.join(", ")}.`);
+  // A count, as the Prime chat's notice gives (prime-notices.ts shortState): contact finder's work thread held 26 full lists, about
+  // 12,800 tokens, on 12-01, and used none of them (d10, 12-03).
+  if (r.restored.length) lines.push(`Your Python kernel state was revived from your previous session. ${r.restored.length} names are available again; run dir() to list them.`);
   else lines.push("Your previous Python kernel state could not be revived; the kernel is starting fresh.");
   if (r.failed.length) lines.push(`These could not be restored and must be recreated if needed: ${r.failed.map(f => f.name).join(", ")}.`);
   return lines.join("\n");

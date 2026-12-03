@@ -107,6 +107,10 @@ const FINAL_ANSWER = "When you are done, stop calling tools and state your final
 const PROGRESS = /As the user-facing root agent, when work follows a plan[^\n]*unnecessary updates\./;
 const EDIT_LINE = /^For targeted existing-file edits, prefer the pre-imported async `edit` skill/m;
 const CREATE_SESSION = /^From a daemon-backed depth-0 session, use `await rlm\.create_session\(/m;
+const DELEGATION = /^When delegation is available and useful/m;
+const UV_INSTALL = /^Install additional packages with `uv pip install/m;
+/** The two lines a comm root keeps with a part cut out: the harness CRUD list and the call contract. */
+const TRIMMED = /^(Continual harness state is available as|RLM-native call contract:)/;
 
 /** An `edit` Python skill in the fixture's copy, so Prime's builder writes its line in the base prompt. */
 function withEditSkill(agentDir: string): void {
@@ -134,22 +138,26 @@ test("a comm root gets its own brief with no poteto-mode line, no spawn guide an
   assert.equal(comm.guidance, `# Additional Guidance\n\n${COMM_BRIEF.map(line => `- ${line}`).join("\n")}`);
   // The chat reads Prime's lines for a user-facing chat that codes; the comm root, which posts, changes no file and starts no thread, goes without them.
   assert.ok(chat.preamble!.includes(FINAL_ANSWER));
-  for (const line of [PROGRESS, EDIT_LINE, CREATE_SESSION]) assert.match(chat.preamble!, line);
+  for (const line of [PROGRESS, EDIT_LINE, CREATE_SESSION, DELEGATION, UV_INSTALL]) assert.match(chat.preamble!, line);
   assert.ok(!comm.preamble!.includes(FINAL_ANSWER));
-  for (const line of [PROGRESS, EDIT_LINE, CREATE_SESSION]) assert.doesNotMatch(comm.preamble!, line);
+  for (const line of [PROGRESS, EDIT_LINE, CREATE_SESSION, DELEGATION, UV_INSTALL]) assert.doesNotMatch(comm.preamble!, line);
+  // The comm root keeps the memory calls and the skill-module contract, and goes without skill, subagent and prompt note writes and the spawn sentence.
+  assert.match(chat.preamble!, /`rlm\.harness\.create_skill\(\.\.\.\)`/);
+  assert.match(comm.preamble!, /`rlm\.harness\.delete_memory\(\.\.\.\)` and `rlm\.harness\.overview\(\)`/);
+  assert.doesNotMatch(comm.preamble!, /create_skill|create_subagent|create_prompt_note|record_refinement|Spawn a reusable delegation spec/);
+  assert.match(comm.preamble!, /use `<skill_import> \.\.\.` from shell\. Do not invent non-native wrappers/);
   assert.doesNotMatch(comm.preamble!, /\n\n\n/, "a cut leaves no doubled blank line");
   // Nothing else goes: the comm root's base prompt is the chat's with the spawn guide's lines and the cut lines gone, in the same order.
   const chatLines = chat.preamble!.split("\n");
   let at = 0;
   for (const line of comm.preamble!.split("\n")) {
+    if (TRIMMED.test(line)) continue;
     at = chatLines.indexOf(line, at) + 1;
     assert.ok(at > 0, `a line the chat's base prompt lacks: ${line.slice(0, 80)}`);
   }
-  const cut = (line: string) => line === FINAL_ANSWER || [PROGRESS, EDIT_LINE, CREATE_SESSION].some(pattern => pattern.test(line));
+  const cut = (line: string) => line === FINAL_ANSWER || [PROGRESS, EDIT_LINE, CREATE_SESSION, DELEGATION, UV_INSTALL, TRIMMED].some(pattern => pattern.test(line));
   const gone = chatLines.filter(line => line && !comm.preamble!.includes(line) && !cut(line));
   assert.ok(gone.length > 0 && gone.every(line => /rlm\.spawn|\bchild|children/.test(line)), gone.map(line => line.slice(0, 60)).join(" | "));
-  // The builder has no switch for the harness call contract, so a comm root still reads it (docs/prime-pi-prompt-parity.md).
-  assert.match(comm.preamble!, /Spawn a reusable delegation spec with `await rlm\.spawn/);
 });
 
 test("a comm root reads only the global rules it acts on, under their numbers, and a chat root reads the whole file", async () => {
@@ -196,6 +204,10 @@ test("a cut throws when Prime's words are gone, so a change of Prime's text fail
   assert.deepEqual(baseCuts({ depth: 1, comm: true }), []);
   assert.deepEqual(baseCuts({ depth: 0, work: true, keepBase: true }), []);
   assert.equal(baseCuts({ depth: 0, rootJob: true }).length, 1);
+  // A warm context keeps a line its base prompt still shows, and loses the lines it was already cut without.
+  const warm = baseCuts({ depth: 0, comm: true, shownBase: "x\nWhen delegation is available and useful, assign ...\n" }).map(cut => cut.from);
+  assert.ok(!warm.includes("\nWhen delegation is available and useful"));
+  assert.equal(warm.length, cuts.length - 1);
 });
 
 const systemEntries = (entries: readonly EntryRecord[]) => entries.filter(entry => entry.kind === "pi.system").map(entry => (entry.model?.[0] as { sections?: Record<string, string | null> }).sections ?? {});

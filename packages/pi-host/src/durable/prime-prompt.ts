@@ -47,9 +47,9 @@ import { goalObjective } from "./goal.ts";
 import { harnessDelivery, harnessDigest } from "./digest-worker.ts";
 import { RlmChildDoc } from "./children.ts";
 import { contextSummary } from "./context-summary.ts";
-import { digestFlags, HarnessDigestDoc, keptDeliveries, queryText, withDigests } from "./prime-harness.ts";
+import { digestFlags, digestPrefix, HarnessDigestDoc, keptDeliveries, queryText, withDigests } from "./prime-harness.ts";
 import { follower, holdsUpdates, UPDATED_SECTIONS, updateSection } from "./section-updates.ts";
-import { HARNESS_DIGEST_PREFIX, HARNESS_DIGEST_SUFFIX } from "./vendor/prime-harness.ts";
+import { HARNESS_DIGEST_SUFFIX } from "./vendor/prime-harness.ts";
 
 /**
  * Which tools Prime's builder is told the session has. It gates the REPL parts of Prime's text on `ipython`.
@@ -91,6 +91,13 @@ export const PINNED_SECTIONS: ReadonlySet<PromptKey> = new Set(["guidance", "har
  */
 export const NEW_CORRECTIONS_SECTION = "corrections-new";
 export const NEW_CORRECTIONS_LEAD = "[corrections update] The owner recorded or reopened these corrections after the block above was sent, and they bind like the rest of it.";
+/**
+ * The lead of the ledger lines whose id the block above holds with other words. A ledger edit or merge rewords a line, and before 12-03 it
+ * came under NEW_CORRECTIONS_LEAD beside the old line with no word on which binds: contact finder's work thread held 20 such ids among 35
+ * new lines, and its c4 lines disagreed on whether a sign-in may go on For you (d10, 12-03).
+ */
+export const CHANGED_CORRECTIONS_LEAD = "[corrections update] These corrections changed wording after the block above was sent. Each line replaces the line with the same id there.";
+const correctionId = (line: string): string | undefined => /^- (c\d+) /.exec(line)?.[1];
 /** The rule lines of `current`, a corrections block built now, that `held`, the block a conversation shows, lacks. */
 export function newCorrectionLines(held: string, current: string): string[] {
   const have = new Set(held.split("\n"));
@@ -98,8 +105,11 @@ export function newCorrectionLines(held: string, current: string): string[] {
 }
 /** The `corrections-new` text for a conversation that shows `held`: the lead and each new line, or an empty string with none. */
 export function newCorrectionsText(held: string, current: string): string {
+  const heldIds = new Set(held.split("\n").map(correctionId));
   const lines = newCorrectionLines(held, current);
-  return lines.length ? [NEW_CORRECTIONS_LEAD, ...lines].join("\n") : "";
+  const changed = lines.filter(line => heldIds.has(correctionId(line)));
+  const added = lines.filter(line => !heldIds.has(correctionId(line)));
+  return [...added.length ? [NEW_CORRECTIONS_LEAD, ...added] : [], ...changed.length ? [CHANGED_CORRECTIONS_LEAD, ...changed] : []].join("\n");
 }
 
 export interface PromptPart { key: PromptKey; text: string; source: string }
@@ -147,6 +157,8 @@ export interface PrimePromptInput {
   work?: boolean;
   /** Keep the base prompt whole in an agent's root: a running context that shows Prime's lines keeps them until it moves (`conversationPromptInput`). */
   keepBase?: boolean;
+  /** The base prompt a warm agent root shows: a cut whose first words it still holds waits until the context moves (`baseCuts`). */
+  shownBase?: string;
   /** More texts whose cited ids the corrections block leaves out beside the brief's: a work root's agent brief and role text (`workCites`). */
   cites?: readonly string[];
   /** Extra parts not to build, such as pinned ones a conversation already shows. */
@@ -399,12 +411,23 @@ const COMM_CUTS: readonly BaseCut[] = [
   { from: "\nFor targeted existing-file edits, prefer the pre-imported async `edit` skill", to: "\n",
     when: at => ipythonOnly(at) && at.skills.some(skill => !skill.disableModelInvocation && skill.python?.importName === "edit") },
   { from: "\n\nFrom a daemon-backed depth-0 session, use `await rlm.create_session(", to: "\n", when: ipythonOnly },
+  // In the 14 days to 12-03, 94 comm threads ran 0 `rlm.spawn(`, 0 `refine.run(`, 0 `uv pip install` and 0 skill, subagent or prompt note
+  // writes in 7,893 replies, and 427 `rlm.harness` memory calls, so the memory calls stay (~/work/d10-261203/dm-comm-api-portal-measure.py).
+  { from: "\nWhen delegation is available and useful", to: "\n" },
+  { from: "\nInstall additional packages with `uv pip install", to: "\n", when: ipythonOnly },
+  { from: ", `rlm.harness.create_skill(...)`", to: " and `rlm.harness.overview()`", when: ipythonOnly },
+  { from: " Continual harness skill entries are Python REPL skills", to: " Do not invent non-native wrappers", when: ipythonOnly },
+  { from: "\n\nTreat continual harness refinement as a small", to: "\n",
+    when: at => ipythonOnly(at) && at.skills.some(skill => !skill.disableModelInvocation && skill.python?.importName === "refine") },
 ];
 
 /** The cuts of `input`'s base prompt: none for a Prime chat, a chat's job or a context that keeps its base prompt whole. */
-export function baseCuts(input: Pick<PrimePromptInput, "depth" | "comm" | "work" | "rootJob" | "keepBase">): readonly BaseCut[] {
+export function baseCuts(input: Pick<PrimePromptInput, "depth" | "comm" | "work" | "rootJob" | "keepBase" | "shownBase">): readonly BaseCut[] {
   if (input.depth !== 0 || input.keepBase) return [];
-  return input.comm ? COMM_CUTS : input.work || input.rootJob ? [PROGRESS_CUT] : [];
+  const cuts = input.comm ? COMM_CUTS : input.work || input.rootJob ? [PROGRESS_CUT] : [];
+  // A warm context keeps each line its base prompt still shows, so a cut added later reaches it only when it moves.
+  const shown = input.shownBase;
+  return shown === undefined ? cuts : cuts.filter(cut => !shown.includes(cut.from));
 }
 
 /** `text` without each cut's span: from its `from` up to its `to` (not included, or the end of the text when `to` is a line break it lacks). */
@@ -578,7 +601,7 @@ async function extraParts(input: PrimePromptInput, tools: readonly string[], { s
       ...(input.query ? { query: input.query } : {}), ...(input.agent ? { agent: input.agent } : {}), ...(input.depth > 0 || input.rootJob ? { job: true } : {}),
       ...(input.comm ? { comm: true } : {}),
     });
-    out.push({ key: "harness", text: HARNESS_DIGEST_PREFIX + digest + HARNESS_DIGEST_SUFFIX, source: "Prime's formatHarnessStateForPrompt (vendor/prime-harness.ts) over <agentDir>/harness and the local store, with the agent's block in an agent's thread (prime-harness.ts formatDigest) (Prime: [harness-digest] message)" });
+    out.push({ key: "harness", text: digestPrefix(input.agent) + digest + HARNESS_DIGEST_SUFFIX, source: "Prime's formatHarnessStateForPrompt (vendor/prime-harness.ts) over <agentDir>/harness and the local store, with the agent's block in an agent's thread (prime-harness.ts formatDigest) (Prime: [harness-digest] message)" });
   }
   // The legacy chat's corrections block, which its context hook puts in once per context.
   const ledger = input.skip?.has("corrections") ? undefined : readLedger(input.ledgerDir ?? chatDataDir(input.agentDir));
@@ -767,6 +790,7 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
     ...(rootJob ? { rootJob } : {}),
     // A context that shows Prime's progress paragraph keeps its base prompt whole until it moves, as it keeps its depth, so a warm cache holds.
     ...(typeof shown.preamble === "string" && shown.preamble.includes(PROGRESS_CUT.from) && !at.moves ? { keepBase: true } : {}),
+    ...(typeof shown.preamble === "string" && !at.moves ? { shownBase: shown.preamble } : {}),
     ...(spawnedBy ? { spawnedBy } : {}),
     ...(depth >= (options.maxDepth ?? spawnDepthLimit()) ? { spawns: false } : {}),
     tools: options.tools ?? "prime",

@@ -61,8 +61,8 @@ function fixture(name: string) {
 const persona = (agentDir: string) => `Work in poteto-mode: read ${join(agentDir, "skills/poteto-mode/SKILL.md")} before your first step.`;
 const guidance = (lines: readonly string[]) => `# Additional Guidance\n\n${lines.map(line => `- ${line}`).join("\n")}`;
 const JOB_BLOCK = "[corrections] The owner's corrections that bind jobs, live from the ledger; every other correction holds in this job too. " +
-  "Before any outside action (an email, a ticket or support reply, a customer message, a post) check these rules; c37: nothing goes out without the owner's ok on a For you todo; " +
-  "c79: never ask a vendor's support for help, and never ask the owner to approve that. Read one in full with board.corrections(\"c12\") in Python, or all with board.corrections().";
+  "Before an outside action, such as an email, a ticket or support reply, a customer message or a post outside our rooms, get the owner's ok on a For you todo (c37). " +
+  "Never ask a vendor's support for help, and never ask the owner to approve that (c79). Read one in full with board.corrections(\"c12\") in Python, or all with board.corrections().";
 const CHAT_BLOCK = "[corrections] The owner's corrections in force, live from the ledger. Read one in full with board.corrections(\"c12\") in Python, or all with board.corrections().";
 
 type Row = { id: string; at: string; rule: string; [key: string]: unknown };
@@ -125,7 +125,7 @@ test("the rules that cannot be undone are in what a job root gets (c37, c193, c2
   const parts = await primePromptParts(conversationPromptInput({ agentDir: f.agentDir, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir },
     { conversationId: 1 as never, cwd: f.cwd, agent: { agent: "ag_vent", dir: f.folder, role: "job" } }));
   const text = Object.fromEntries(parts.map(part => [part.key, part.text]));
-  assert.match(text.corrections!, /c37: nothing goes out without the owner's ok on a For you todo/, "no outside send, in the corrections block");
+  assert.match(text.corrections!, /get the owner's ok on a For you todo \(c37\)/, "no outside send, in the corrections block");
   assert.match(text.guidance!, /Never copy the repo \(a clone, a `git archive` export, a worktree or a copy of the checkout\) to run a test or check \(c193\)\./, "no repo copy, in the job lines");
   assert.match(text.context!, /No crawl or platform read leaves without a paid proxy[\s\S]*c229, c230\)/, "no crawl without the paid proxy, in config/AGENTS.md rule 9");
   assert.match(text.context!, /Never change the owner's keychain, his login items or his running apps on his Mac over ssh[\s\S]*\(c237\)/, "nothing on his Mac, in config/AGENTS.md rule 6");
