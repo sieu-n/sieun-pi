@@ -18,9 +18,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
-import { light } from "./light.ts";
 import { isMain } from "./main-module.ts";
-import type { Light } from "../../web/src/lib/api/shared/duty.ts";
 
 /** One Prime 429 on a held account: when, the session, the account, and since when the pool held it. */
 export interface Held429 { at: number; session: string; account: string; heldSince: number }
@@ -122,11 +120,11 @@ export async function readPool429s(now = Date.now(), log = POOL_LOG(), windowMs 
   return counter.result();
 }
 
-/** What the count adds to an Area review: its metric and light, and one item when it is above 0 with its first lines. */
-export function pool429Review(agentId: string, read: Pool429s, command = `node ${join(homedir(), ".local/share/sieun-pi-apps-chat/current/apps/chat/scripts/duties/pool-429s.ts")}`): { metrics: Record<string, number>; flagged: Flag[]; lights: Light[] } {
-  const label = "Prime 429s on held accounts, 24 h";
+/** What the count adds to an Area review: its metric, and one item when it is above 0 with its first lines. It has no light of its own, since
+ * a duty card shows one headline and at most 3 supporting lights (c133, c75). */
+export function pool429Review(agentId: string, read: Pool429s, command = `node ${join(homedir(), ".local/share/sieun-pi-apps-chat/current/apps/chat/scripts/duties/pool-429s.ts")}`): { metrics: Record<string, number>; flagged: Flag[] } {
   if (read.notMeasured) {
-    return { metrics: {}, lights: [light(label, undefined, "<=", 0)], flagged: [{ kind: "source_error", sig: `${agentId}:prime_429s_on_held:not_measured`, excerpt: `prime_429s_on_held_24h was not measured: ${read.notMeasured}` }] };
+    return { metrics: {}, flagged: [{ kind: "source_error", sig: `${agentId}:prime_429s_on_held:not_measured`, excerpt: `prime_429s_on_held_24h was not measured: ${read.notMeasured}` }] };
   }
   const count = read.onHeld.length;
   const flagged: Flag[] = [];
@@ -138,7 +136,7 @@ export function pool429Review(agentId: string, read: Pool429s, command = `node $
         `${count > QUOTED ? `The first ${QUOTED}` : "In full"}: ${quote}. Find which caller got that account's token while it was held. \`${command}\` prints every line.`,
     });
   }
-  return { metrics: { prime_429s_on_held_24h: count }, lights: [light(label, count, "<=", 0, "", read.lines)], flagged };
+  return { metrics: { prime_429s_on_held_24h: count }, flagged };
 }
 
 if (isMain(import.meta.url)) {

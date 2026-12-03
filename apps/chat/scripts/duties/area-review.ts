@@ -40,7 +40,7 @@
  *   public_files_with_private_emails, for agent factory only, with a light of its own: the files at sieun-pi's origin/main, a public GitHub
  *     repo, that hold a Claude pool login or one of the owner's addresses (public-emails.ts). Job p526 found 60 on 12-02, and the cleanup of
  *     12-03 took it to 0. A count above 0 is one flagged item that names the files.
- *   prime_429s_on_held_24h, for agent factory only, a light of its own: the Prime 429s of the last 24 h on accounts pi-pool already held as
+ *   prime_429s_on_held_24h, for agent factory only, a metric with no light: the Prime 429s of the last 24 h on accounts pi-pool already held as
  *     limited more than 60 s earlier, from pi-pool's log on this box (pool-429s.ts). The target is 0; before p545 (12-03) such 429s were
  *     2,268 of 2,751 Prime 429s in 7 days.
  *
@@ -288,7 +288,7 @@ export const OWN_CHECKS: OwnChecks = {
     return {
       metrics: { ...web.metrics, ...specs.metrics, ...kernels.metrics, ...tests.metrics, ...emails.metrics, ...pool429s.metrics },
       flagged: [...web.flagged, ...specs.flagged, ...kernels.flagged, ...tests.flagged, ...emails.flagged, ...pool429s.flagged],
-      lights: [...specs.lights, ...tests.lights, ...emails.lights, ...pool429s.lights],
+      lights: [...specs.lights, ...tests.lights, ...emails.lights],
     };
   },
 };
@@ -347,7 +347,23 @@ export async function runAreaReview(options: { agent: string; db?: string; agent
     const own = await checks[role]?.(agent.id);
     if (own) out = { ...out, lights: [...out.lights, ...own.lights ?? []], metrics: { ...out.metrics, ...own.metrics }, flagged: [...out.flagged, ...own.flagged] };
   }
-  return out;
+  return { ...out, lights: cardLights(out.lights) };
+}
+
+/** How many lights a duty card shows after its headline (owner rules c133, c75: one headline and at most 3 supporting lights). */
+export const SUPPORTING_LIGHTS = 3;
+const COLOR_RANK: Readonly<Record<Light["color"], number>> = { red: 0, amber: 1, green: 2 };
+
+/**
+ * The card's lights: the headline first, then the SUPPORTING_LIGHTS worst of the rest, red before amber before green and in their order
+ * within a colour. Every number a dropped light showed stays in the review's metrics and flagged items. On 12-03 agent factory's card
+ * showed 5 lights.
+ */
+export function cardLights(lights: readonly Light[]): Light[] {
+  const [headline, ...rest] = lights;
+  if (!headline) return [];
+  const worst = rest.map((one, at) => ({ one, at })).sort((a, b) => COLOR_RANK[a.one.color] - COLOR_RANK[b.one.color] || a.at - b.at);
+  return [headline, ...worst.slice(0, SUPPORTING_LIGHTS).map(({ one }) => one)];
 }
 
 /**

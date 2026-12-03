@@ -46,15 +46,14 @@ test("a Prime 429 counts when the pool held its account from a report more than 
   assert.equal(read.lines, 10);
   const review = pool429Review("ag_agent-factory", read, "node pool-429s.ts");
   assert.deepEqual(review.metrics, { prime_429s_on_held_24h: 2 });
-  assert.deepEqual(review.lights.map(one => [one.label, one.value, one.color]), [["Prime 429s on held accounts, 24 h", 2, "red"]]);
   assert.match(review.flagged[0]!.excerpt, /^2 Prime 429s in the last 24 h hit an account the pool already held as limited, .* In full: 2026-12-02T17:34:40\.000Z 01a23759-15a4-77a8-be75-7aa817284ba5 on virev19@example\.com, held since 2026-12-02T17:32:39\.000Z; .* `node pool-429s\.ts` prints every line\.$/);
 });
 
-test("a day with none reads 0 green with no item, and a box without pi-pool's log reads not measured", async () => {
+test("a day with none reads 0 with no item, and a box without pi-pool's log leaves the key out with one item", async () => {
   const quiet = pool429Review("ag_agent-factory", countHeld429s(LOG.slice(0, 4), NOW - DAY_MS));
-  assert.deepEqual([quiet.metrics, quiet.flagged, quiet.lights.map(one => one.color)], [{ prime_429s_on_held_24h: 0 }, [], ["green"]]);
+  assert.deepEqual([quiet.metrics, quiet.flagged], [{ prime_429s_on_held_24h: 0 }, []]);
   const away = pool429Review("ag_agent-factory", await readPool429s(NOW, "/nonexistent/pi-pool.log"));
-  assert.deepEqual([away.metrics, away.lights.map(one => [one.value, one.color]), away.flagged.map(flag => flag.kind)], [{}, [["not measured", "amber"]], ["source_error"]]);
+  assert.deepEqual([away.metrics, away.flagged.map(flag => flag.kind)], [{}, ["source_error"]]);
 });
 
 test("the read starts at the first line of the lookback by binary search and counts the same as the whole text", async () => {
