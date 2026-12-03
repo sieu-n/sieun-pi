@@ -821,7 +821,12 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
         return refused(error);
       }
     }),
-    route("GET", "/api/corrections", async () => readJson(join(app.config.sharedDir, "corrections.json"), { corrections: [] })),
+    // A test agent's fenced call reads the ledger its driver named at its create, in place of the owner's (pi-host fence.ts `NamedLedger`).
+    route("GET", "/api/corrections", async req => {
+      const fenced = fencedAgent(req.headers);
+      const named = fenced ? app.agents.record(fenced)?.corrections : undefined;
+      return readJson(named ?? join(app.config.sharedDir, "corrections.json"), { corrections: [] });
+    }),
   ];
 }
 

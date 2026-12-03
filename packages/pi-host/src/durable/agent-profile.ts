@@ -31,13 +31,14 @@ import { getHarnessStatePath, getLocalHarnessStateDir } from "./vendor/prime-har
  * the id of its main comm thread once it has one, its DM's or else its first room's; `job` is a job filed under it; `comm` speaks for the
  * agent in room `room` (a DM `dm_<slug>`, a channel `ch_` or a Solo room `so_`) and hands work to the work thread `work`. `test` marks a walk's
  * throwaway agent (apps/chat `POST /api/agents {test: true}`), whose refine keeps every lesson in its own store (`refine.ts`). `overlays`, on a
- * test agent alone, names the checkout copies its fence shows at real checkout paths (`fence.ts` `Overlay`).
+ * test agent alone, names the checkout copies its fence shows at real checkout paths (`fence.ts` `Overlay`). `corrections`, on a test agent
+ * alone, is the absolute path of the ledger its prompt, its board skill and its fence show in place of the owner's (`fence.ts` `NamedLedger`).
  */
 export type AgentRef = (
   | { agent: string; dir: string; role: "work"; comm?: string }
   | { agent: string; dir: string; role: "job" }
   | { agent: string; dir: string; role: "comm"; room: string; work: string }
-) & { test?: true; overlays?: Overlay[] };
+) & { test?: true; overlays?: Overlay[]; corrections?: string };
 export type AgentRole = AgentRef["role"];
 export const AGENT_REF_DOC = "agent.ref";
 
@@ -46,12 +47,14 @@ const isId = (value: unknown): value is string => typeof value === "string" && v
 /** The ref in a chat.doc value, or undefined for any other shape. */
 export function parseAgentRef(value: unknown): AgentRef | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const { agent, dir, role, comm, room, work, test, overlays } = value as Record<string, unknown>;
+  const { agent, dir, role, comm, room, work, test, overlays, corrections } = value as Record<string, unknown>;
   if (!isId(agent) || typeof dir !== "string" || !isAbsolute(dir)) return undefined;
   // A real agent's ref with overlays reads as no ref, as does a test agent's with a pair that is not two absolute paths.
   const pairs = overlays === undefined ? undefined : test === true ? parseOverlays(overlays) : undefined;
   if (overlays !== undefined && !pairs) return undefined;
-  const flag = test === true ? { test, ...pairs ? { overlays: pairs } : {} } : {};
+  // Likewise a ref with a corrections file that is not a test agent's or not an absolute path.
+  if (corrections !== undefined && (test !== true || typeof corrections !== "string" || !isAbsolute(corrections))) return undefined;
+  const flag = test === true ? { test, ...pairs ? { overlays: pairs } : {}, ...corrections ? { corrections } : {} } : {};
   if (role === "job") return { agent, dir, role, ...flag };
   if (role === "work") {
     if (comm === undefined) return { agent, dir, role, ...flag };

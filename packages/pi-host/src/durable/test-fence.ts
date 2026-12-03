@@ -24,7 +24,7 @@ import { err, FileError, type Result } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { AgentRef } from "./agent-profile.ts";
 import { CHAT_URL_ENV, DEFAULT_CHAT_URL } from "./chat-app.ts";
-import { type Fence, fenceArgv, fenceBin, fenceOf, type FenceScope, inside, overlaid, realOf, refusal, secretsReady } from "./fence.ts";
+import { type Fence, fenceArgv, fenceBin, fenceOf, type FenceScope, inside, ledgerShown, overlaid, realOf, refusal, secretsReady } from "./fence.ts";
 import { fenceNet } from "./fence-net.ts";
 import { brokerSocket, unitBroker } from "./fence-units.ts";
 
@@ -36,7 +36,7 @@ fenceBin(resolve(import.meta.dirname, "fence-bin"));
  * The fence of a test agent's threads for one scope, with its unit broker and its own network on Linux; undefined for any other thread.
  * `chatUrl` is the chat server the scope's kernel or command calls, whose port the fence forwards to the chat proxy.
  */
-export async function testFence(agent: Pick<AgentRef, "agent" | "dir" | "test" | "overlays"> | undefined, scope: FenceScope & { chatUrl?: string } = {}, home = homedir(), platform = process.platform): Promise<Fence | undefined> {
+export async function testFence(agent: Pick<AgentRef, "agent" | "dir" | "test" | "overlays" | "corrections"> | undefined, scope: FenceScope & { chatUrl?: string } = {}, home = homedir(), platform = process.platform): Promise<Fence | undefined> {
   if (!agent?.test) return undefined;
   await secretsReady(home);
   const fence = fenceOf(agent, scope, home, platform);
@@ -62,6 +62,8 @@ export class FencedEnv extends NodeExecutionEnv {
 
   /** The path the tool reads or writes: the copy's for a path in an overlaid checkout, else the path as given. */
   private at(path: string): string {
+    const ledger = this.fence.ledger && ledgerShown(this.fence, resolve(this.cwd, path));
+    if (ledger) return ledger;
     return this.fence.overlays?.length ? overlaid(this.fence, resolve(this.cwd, path)) : path;
   }
 

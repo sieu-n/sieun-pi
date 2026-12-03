@@ -4,7 +4,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { type Dirent, existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
@@ -34,6 +34,8 @@ export interface Fence {
   units?: string;
   /** On Linux, its own network namespace with only these two ways out (`fence-net.ts`). */
   net?: FenceNet;
+  /** The corrections ledger a driver named for the agent, shown in place of the owner's (`ledgerOf`). */
+  ledger?: NamedLedger;
   /** On Linux, scratch copies a driver binds at real checkout paths, writable, with the real checkout seen nowhere (`Overlay`). */
   overlays?: readonly Overlay[];
 }
@@ -186,6 +188,65 @@ export const fencedTmp = (agent: string): string => join(fenceDir(), "t", create
 export const whoami = (): string => join(fenceDir(), "whoami");
 
 /**
+ * The variable that names a fenced command's corrections ledger, which the board skill's `corrections()` reads first and
+ * legacy/prime/user-history correction-cites.ts reads too.
+ */
+export const LEDGER_ENV = "CORRECTIONS_LEDGER";
+
+/**
+ * A corrections file a blind run's driver named at a test agent's create (apps/chat `POST /api/agents {test: true, corrections}`), in the
+ * shape of the owner's ledger: `file` its real path, and `at` each path of the owner's ledger on this box, where the fence shows `file`
+ * instead. On 12-03 a builder run's `board.corrections("c281")` gave it the rule its ask replays, with the room, the post id and the owner's
+ * words on "the hand-written crawl gate list".
+ */
+export interface NamedLedger { file: string; at: readonly string[] }
+
+/** prime-sync's checkout of the shared state, which holds every correction as its own file (components/prime-sync sync.py `sync_state`). */
+const LEDGER_SYNC = join(".local", "share", "prime-sync", "state");
+
+/**
+ * Why `file` cannot be a named ledger, in a line that starts "A new agent's corrections file", or undefined when it can: it is an absolute
+ * path under ~/work or ~/scratch, and it parses as the owner's ledger does, a JSON object whose `corrections` list holds records with a
+ * string `id` and `rule`. apps/chat checks it at the create and pi-host at each fence.
+ */
+export function ledgerRefusal(file: string, home = homedir()): string | undefined {
+  const lead = `A new agent's corrections file ${file}`;
+  if (!isAbsolute(file)) return `${lead} is no absolute path.`;
+  const roots = ["work", "scratch"].map(name => realOf(join(home, name)));
+  const at = realOf(file);
+  if (!roots.some(root => inside(at, root) && at !== root)) return `${lead} is not under ~/work or ~/scratch.`;
+  let list: unknown;
+  try {
+    list = (JSON.parse(readFileSync(at, "utf8")) as { corrections?: unknown } | null)?.corrections;
+  } catch (error) {
+    return `${lead} cannot be read as JSON: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
+  }
+  const record = (entry: unknown): boolean => !!entry && typeof entry === "object" && typeof (entry as { id?: unknown }).id === "string" && typeof (entry as { rule?: unknown }).rule === "string";
+  if (!Array.isArray(list) || !list.every(record)) return `${lead} is no ledger: it needs a corrections list of records, each with an id and a rule.`;
+  return undefined;
+}
+
+/**
+ * The named ledger and the paths it hides: the file must pass `ledgerRefusal`, else this throws,
+ * so the agent's kernel fails to start rather than read the owner's ledger. The ledger paths are those pi-host's prompt and the board skill
+ * read: AGENT_CHAT_SHARED_DIR, AGENT_CHAT_DATA_DIR and ~/.prime/agent/browser-chat. On macOS no file can be shown at another path, so
+ * those paths are hidden and the board skill reads the file by `LEDGER_ENV`.
+ */
+function ledgerOf(file: string, home: string, platform: NodeJS.Platform): { ledger: NamedLedger; hidden: string[] } {
+  const why = ledgerRefusal(file, home);
+  if (why) throw new Error(why);
+  const dirs = [process.env.AGENT_CHAT_SHARED_DIR, process.env.AGENT_CHAT_DATA_DIR, join(home, ".prime", "agent", "browser-chat")];
+  const at = [...new Set(dirs.flatMap(dir => dir ? [join(dir, "corrections.json")] : []).filter(existsSync).map(real))];
+  const sync = [join(home, LEDGER_SYNC)].filter(existsSync).map(real);
+  return { ledger: { file: real(file), at }, hidden: [...sync, ...platform === "linux" ? [] : at] };
+}
+
+/** The named ledger's file for a path of the owner's ledger, which pi-host's file tools read outside the fence; else undefined. */
+export function ledgerShown(fence: Pick<Fence, "ledger">, path: string): string | undefined {
+  return fence.ledger?.at.includes(realOf(path)) ? fence.ledger.file : undefined;
+}
+
+/**
  * The secret files of his checkouts: each checkout's tree to depth 6, without node_modules, .git and .cache. `secretsReady` walks them off
  * the loop and keeps the list, and `fenceOf` serves the kept list and starts a new walk behind it once the list is a minute old. Before,
  * `fenceOf` walked them with readdirSync on pi-host's loop once a minute: from 08:30Z to 10:28Z 12-02 that walk was 58 of 67 loop stall
@@ -306,8 +367,9 @@ function fenceFile(name: string, text: string): string {
  * folder (`testGlobalHarnessDir`) after building its fence, so that kernel (thread 66f08f46, 12-01) and a write tool call that came before
  * any kernel (thread 49fccf61, 12-02, working-memory.md) got EROFS in the agent's own folder.
  */
-export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonly Overlay[] }, scope: FenceScope = {}, home = homedir(), platform = process.platform): Fence {
+export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonly Overlay[]; corrections?: string }, scope: FenceScope = {}, home = homedir(), platform = process.platform): Fence {
   const overlays = overlaysOf(agent.overlays ?? [], home, platform);
+  const named = agent.corrections ? ledgerOf(agent.corrections, home, platform) : undefined;
   const readOnly = [home, ...DATA_ROOTS].filter(existsSync).map(real);
   const scratch = scope.thread ? `${scope.thread}-${scope.conversation ?? 1}` : undefined;
   const made = [agent.dir, ...scratch ? [join(home, "scratch", scratch)] : []];
@@ -327,7 +389,7 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   const caches = [...new Set(checkouts.flatMap(root => readdirSync(root).map(name => join(root, name, ".cache"))).filter(existsSync).map(real))];
   // The kept list can be a minute old, and a file gone since then is a mount point bwrap cannot make under the read-only home: at 15:04Z
   // 12-02 env-var.mjs's mkdtemp folder (.env-var-QJuK5f/.env.staging) failed two kernel starts that way.
-  const shut = [...HIDDEN.map(path => join(home, path)).filter(existsSync).map(real), ...caches, ...repoSecrets(checkouts, home).filter(existsSync)];
+  const shut = [...HIDDEN.map(path => join(home, path)).filter(existsSync).map(real), ...caches, ...repoSecrets(checkouts, home).filter(existsSync), ...named?.hidden ?? []];
   // A copy's own credential files, at the same place in it as in the real checkout, which its bind then carries to the real path.
   const hidden = [...shut, ...shut.flatMap(path => overlays.flatMap(o => inside(path, o.real) ? [join(o.copy, relative(o.real, path))] : [])).filter(existsSync)];
   const inTmp = platform === "linux" ? tmpSockets() : { dirs: [], sockets: [] };
@@ -342,6 +404,7 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   return {
     agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...inTmp.dirs], sockets: [...new Set(sockets)], binds, unset,
     ...overlays.length ? { overlays } : {},
+    ...named ? { ledger: named.ledger } : {},
   };
 }
 
@@ -382,6 +445,8 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       ...fence.readOnly.flatMap(path => ["--ro-bind", path, path]),
       ...fence.writable.flatMap(path => ["--bind", path, path]),
       ...fence.hidden.flatMap(path => isDir(path) ? ["--tmpfs", path] : ["--ro-bind", empty, path]),
+      // The named corrections file at each path of the owner's ledger.
+      ...fence.ledger ? [...fence.ledger.at.flatMap(path => ["--ro-bind", fence.ledger!.file, path]), "--setenv", LEDGER_ENV, fence.ledger.file] : [],
       ...fence.sockets.flatMap(path => ["--ro-bind", empty, path]),
       ...(existsSync(SSH_CONFIG_D) ? ["--tmpfs", SSH_CONFIG_D] : []),
       "--tmpfs", RUN,
@@ -419,7 +484,7 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       // and every board, wiki and message call of a Mac test agent failed on release-65797a7 (p525 Mac walk, 12-02). The profile still
       // refuses every other loopback port.
       "NO_PROXY=127.0.0.1,localhost,::1", "no_proxy=127.0.0.1,localhost,::1", "NODE_USE_ENV_PROXY=1", ...tmp ? [`TMPDIR=${realOf(tmp)}/`] : []] : [];
-    return ["/usr/bin/env", ...fence.unset.flatMap(name => ["-u", name]), ...vars, SANDBOX_EXEC, "-p", sandboxProfile(fence)];
+    return ["/usr/bin/env", ...fence.unset.flatMap(name => ["-u", name]), ...vars, ...fence.ledger ? [`${LEDGER_ENV}=${fence.ledger.file}`] : [], SANDBOX_EXEC, "-p", sandboxProfile(fence)];
   }
   throw new Error(`This agent's commands need a sandbox, and pi-host has none for ${platform}.`);
 }

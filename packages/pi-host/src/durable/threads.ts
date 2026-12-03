@@ -787,7 +787,7 @@ export class DurableThreads {
         // threads on 11-29 and 11-30, so each began with the chat's brief and corrections block.
         const starter = await threadAgent((await this.thread(id)).harness, context);
         if (starter) {
-          const test = starter.test ? { test: true, ...starter.overlays ? { overlays: starter.overlays } : {} } : {};
+          const test = starter.test ? { test: true, ...starter.overlays ? { overlays: starter.overlays } : {}, ...starter.corrections ? { corrections: starter.corrections } : {} } : {};
           await this.docPut(created.id, AGENT_REF_DOC, { agent: starter.agent, dir: starter.dir, ...test, role: "job" });
         }
         await this.submit(created.id, { text: input.prompt, entry: { kind: "agent.message", data: { from: id, via: "rlm.create_session" } } });

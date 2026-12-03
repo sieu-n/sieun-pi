@@ -138,6 +138,8 @@ export interface PrimePromptInput {
   brief?: readonly string[];
   /** The folder of the corrections ledger (`corrections.json`); default `chatDataDir(agentDir)`. */
   ledgerDir?: string;
+  /** A test agent's named ledger file (`AgentRef.corrections`), read in place of the one in `ledgerDir`. */
+  ledgerFile?: string;
   /** The conversation's local harness store (`conversationHarnessDir`), merged over the global one in the digest. */
   harnessDir?: string;
   /** The thread's agent (`agentName`) when `harnessDir` is its store, which the digest shows as the agent's memory (`formatDigest`). */
@@ -604,7 +606,7 @@ async function extraParts(input: PrimePromptInput, tools: readonly string[], { s
     out.push({ key: "harness", text: digestPrefix(input.agent) + digest + HARNESS_DIGEST_SUFFIX, source: "Prime's formatHarnessStateForPrompt (vendor/prime-harness.ts) over <agentDir>/harness and the local store, with the agent's block in an agent's thread (prime-harness.ts formatDigest) (Prime: [harness-digest] message)" });
   }
   // The legacy chat's corrections block, which its context hook puts in once per context.
-  const ledger = input.skip?.has("corrections") ? undefined : readLedger(input.ledgerDir ?? chatDataDir(input.agentDir));
+  const ledger = input.skip?.has("corrections") ? undefined : readLedger(input.ledgerFile ?? ledgerPath(input.ledgerDir ?? chatDataDir(input.agentDir)));
   const whole = ledger === undefined ? undefined : input.comm ? commLedgerPrompt(ledger) : input.depth === 0 && !input.rootJob ? ledger && ledgerPrompt(ledger, input.brief || input.cites ? briefCorrections([...input.brief ?? CHAT_BRIEF, ...input.cites ?? []]) : BRIEF_CORRECTIONS) : jobLedgerPrompt(ledger, input.task ?? "");
   // A job's block ends with the lines its task picked (`jobLedgerPrompt`), so the block differed between two jobs of one agent: in the 3 hours
   // from 16:40Z on 11-29, 92 of 195 job starts wrote the whole shared block again for them (~/work/p467-prompt-slop/job/REPORT.md). In a
@@ -639,9 +641,12 @@ export function writingSection(file: ContextFile): string {
   return `# Writing standard\n\n${writingGuideline(file.path, file.content)}`;
 }
 
-function readLedger(dir: string): Ledger | null {
+/** The ledger file of a folder. */
+const ledgerPath = (dir: string): string => join(dir, "corrections.json");
+
+function readLedger(file: string): Ledger | null {
   try {
-    return parseLedger(JSON.parse(readFileSync(join(dir, "corrections.json"), "utf8")));
+    return parseLedger(JSON.parse(readFileSync(file, "utf8")));
   } catch {
     return null;
   }
@@ -652,18 +657,18 @@ function readLedger(dir: string): Ledger | null {
  * or change time moved. corrections.json was 233 KB on 11-30.
  */
 const ledgers = new Map<string, { stamp: string; ledger: Ledger | null }>();
-function ledgerNow(dir: string): Ledger | null {
+function ledgerNow(file: string): Ledger | null {
   let stamp: string;
   try {
-    const stat = statSync(join(dir, "corrections.json"));
+    const stat = statSync(file);
     stamp = `${stat.mtimeMs}:${stat.size}`;
   } catch {
     return null;
   }
-  const kept = ledgers.get(dir);
+  const kept = ledgers.get(file);
   if (kept?.stamp === stamp) return kept.ledger;
-  const ledger = readLedger(dir);
-  ledgers.set(dir, { stamp, ledger });
+  const ledger = readLedger(file);
+  ledgers.set(file, { stamp, ledger });
   return ledger;
 }
 
@@ -779,6 +784,7 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
     ...(harnessDir ? { harnessDir } : {}),
     ...(at.agent ? { agent: agentName(at.agent) } : {}),
     ...(at.agent?.overlays?.length ? { overlays: at.agent.overlays } : {}),
+    ...(at.agent?.test && at.agent.corrections ? { ledgerFile: at.agent.corrections } : {}),
     ...(at.query ? { query: at.query } : {}),
     ...(at.task ? { task: at.task } : {}),
     ...(brief ? { agentBrief: brief } : {}),
@@ -902,14 +908,15 @@ export function primePrompt(options: PrimePromptOptions): Extension {
     if (held === undefined) return (await build(input, context)).has("corrections") ? "" : undefined;
     const shown = input.shown[NEW_CORRECTIONS_SECTION] ?? (await moves(input, context) ? "" : undefined);
     if (shown === undefined) return undefined;
-    const ledger = ledgerNow(options.ledgerDir ?? chatDataDir(options.agentDir));
+    const named = await threadAgent(input.read, context);
+    const ledger = ledgerNow(named?.test && named.corrections ? named.corrections : ledgerPath(options.ledgerDir ?? chatDataDir(options.agentDir)));
     if (!ledger) return shown;
     const root = input.conversationId === ROOT_CONVERSATION_ID;
     // The block hides the rules the context's own brief cites. That brief is pinned too, so the ids are read off the guidance the context
     // shows: a work thread that began with the chat brief keeps the chat's set until its next compaction, and gets no line for a rule
     // its brief still holds in full.
     // A work root's block also hides the ids its agent's brief and role text cite (`workCites`), as its first build did.
-    const agent = root ? await threadAgent(input.read, context) : undefined;
+    const agent = root ? named : undefined;
     const cites = agent?.role === "work" ? workCites(agent, input.agent.instructions) : [];
     const brief = typeof input.shown.guidance === "string" || cites.length ? briefCorrections([...typeof input.shown.guidance === "string" ? [input.shown.guidance] : CHAT_BRIEF, ...cites]) : BRIEF_CORRECTIONS;
     const chat = root ? ledgerPrompt(ledger, brief) ?? "" : "";

@@ -353,9 +353,11 @@ def sends(match: str | None = None, since: str | None = None, chat: str | None =
 
 def corrections(id: str | None = None) -> str:  # noqa: A002
     """The owner's corrections in force, one full rule per line; with id ("c12"), that entry in full with the owner's words and what enforces it."""
-    path = _agent_dir() / "browser-chat" / "corrections.json"
+    # A ledger the environment names, such as the one a walk's driver gave its agent (pi-host fence.ts LEDGER_ENV), wins over the chat's.
+    named = os.environ.get("CORRECTIONS_LEDGER", "").strip()
+    path = Path(named) if named else _agent_dir() / "browser-chat" / "corrections.json"
     try:
-        if _chat_host():
+        if not named and _chat_host():
             text = _call("api/agent/corrections")
             path = Path("chat host:corrections.json")
             if text is None:

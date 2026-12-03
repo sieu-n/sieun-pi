@@ -36,9 +36,9 @@ export type AgentRef = (
   | { agent: AgentId; dir: string; role: "work"; comm?: string }
   | { agent: AgentId; dir: string; role: "job" }
   | { agent: AgentId; dir: string; role: "comm"; room: RoomId; work: string }
-) & { test?: true; overlays?: Overlay[] };
+) & { test?: true; overlays?: Overlay[]; corrections?: string };
 
-const REF_KEYS = ["agent", "dir", "role", "comm", "room", "work", "test"] as const;
+const REF_KEYS = ["agent", "dir", "role", "comm", "room", "work", "test", "corrections"] as const;
 
 /** Whether a doc value is this ref, field by field, so key order does not count; `overlays` by its pairs and their kept paths in order. */
 export const sameRef = (a: unknown, b: AgentRef): boolean => {
@@ -49,9 +49,9 @@ export const sameRef = (a: unknown, b: AgentRef): boolean => {
   return REF_KEYS.every(key => have[key] === want[key]) && pairs(have.overlays) === pairs(want.overlays);
 };
 
-/** The test flag and overlays a test agent's refs carry, and nothing for a real agent. */
-const testFields = (record: AgentRecord): { test?: true; overlays?: Overlay[] } =>
-  record.test ? { test: true as const, ...record.overlays?.length ? { overlays: record.overlays } : {} } : {};
+/** The test flag, overlays and named corrections ledger a test agent's refs carry, and nothing for a real agent. */
+const testFields = (record: AgentRecord): { test?: true; overlays?: Overlay[]; corrections?: string } =>
+  record.test ? { test: true as const, ...record.overlays?.length ? { overlays: record.overlays } : {}, ...record.corrections ? { corrections: record.corrections } : {} } : {};
 
 export type HarnessKind = HarnessEntryView["kind"];
 /** Prime's `_KINDS`, in the order its `save` writes them. */

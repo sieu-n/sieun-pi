@@ -5,7 +5,7 @@ import { createWriteStream, existsSync, mkdirSync, readFileSync, statSync, watch
 import { rm } from "node:fs/promises";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { dirname, extname, join } from "node:path";
+import { dirname, extname, isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { StopTimes } from "./stop-times.ts";
 import type { IncomingMessage } from "node:http";
@@ -47,6 +47,7 @@ import { DbOutboxLog, JsonOutboxLog, OUTBOX } from "./outbox-db.ts";
 import { boxCwd, projectCwd, projectList, usualProject } from "./projects.ts";
 import { agentPost, react, ReactionError, reactionInput, reactionList, reactionsOf, reactionText } from "./reactions.ts";
 import { memberRefusal, searchReach, sendRefusal } from "./test-reach.ts";
+import { ledgerRefusal } from "../../../packages/pi-host/src/durable/fence.ts";
 import { keptPath, type Overlay, parseOverlays } from "../../../packages/pi-host/src/durable/fence.ts";
 import { doneInput, markDone, threadRootOf } from "./thread-done.ts";
 import { markPin, pinInput, pinnedPosts } from "./pins.ts";
@@ -2006,10 +2007,11 @@ export class App {
    */
   async createAgent(input: {
     name?: string; brief?: string; model?: string; thinkingLevel?: string; cwd?: string; kind?: "chat" | "job"; parent?: string; test?: boolean; host?: string;
-    overlays?: unknown;
+    overlays?: unknown; corrections?: unknown;
   }, owner = false): Promise<AgentSummary> {
     const box = input.host ?? this.config.box;
     const overlays = this.overlaysOf(input, box);
+    const corrections = this.correctionsOf(input, box);
     let cwd: string;
     let agentsDir: string | undefined;
     // A root job filed under an agent on the same box works in that agent's home. A walk's test agent, made for no app, and every agent
@@ -2036,7 +2038,7 @@ export class App {
         if (input.parent) this.agents.alias(thread.id, input.parent);
         return;
       }
-      record = this.agents.add(thread, agentsDir, input.test === true, overlays);
+      record = this.agents.add(thread, agentsDir, input.test === true, overlays, corrections);
     });
     this.threads.put(created);
     // The answer does not wait for the new thread's first agent.ref: the outbox holds a send into the thread until it lands (outbox.ts
@@ -2072,6 +2074,21 @@ export class App {
       }
     };
     return pairs.map(pair => ({ ...pair, ...pair.keep ? { keep: pair.keep.map(path => kept(pair.real, path)) } : {} }));
+  }
+
+  /**
+   * The corrections ledger a blind run's driver names for a new test agent, shown in place of the owner's in its prompt, its board skill and
+   * its fence (pi-host fence.ts `NamedLedger`): an absolute path under ~/work or ~/scratch to a file in the owner's ledger format. A file on
+   * this server's box is checked here (`ledgerRefusal`); pi-host checks it again at each fence and starts no kernel without it.
+   */
+  private correctionsOf(input: { corrections?: unknown; test?: boolean; kind?: string; parent?: string }, box: string): string | undefined {
+    if (input.corrections === undefined) return undefined;
+    if (input.test !== true || input.kind === "job" || input.parent) throw new Error("A new agent's corrections file is for a test agent only, made with test: true.");
+    const file = input.corrections;
+    if (typeof file !== "string" || !isAbsolute(file)) throw new Error("A new agent's corrections is the absolute path of a ledger file under ~/work or ~/scratch.");
+    const why = box === this.config.box ? ledgerRefusal(file) : undefined;
+    if (why) throw new Error(why);
+    return file;
   }
 
   /**
