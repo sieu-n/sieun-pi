@@ -295,7 +295,9 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   // By its real path: ~/Documents/Github/sieun-pi links to ~/src/sieun-pi on us-metal02, and bwrap failed to make the mount point under the
   // link, so no test agent's kernel started there on 12-02 (release-5b2e3f4). Each real folder once, as both names reach the same one.
   const caches = [...new Set(checkouts.flatMap(root => readdirSync(root).map(name => join(root, name, ".cache"))).filter(existsSync).map(real))];
-  const shut = [...HIDDEN.map(path => join(home, path)).filter(existsSync).map(real), ...caches, ...repoSecrets(checkouts, home)];
+  // The kept list can be a minute old, and a file gone since then is a mount point bwrap cannot make under the read-only home: at 15:04Z
+  // 12-02 env-var.mjs's mkdtemp folder (.env-var-QJuK5f/.env.staging) failed two kernel starts that way.
+  const shut = [...HIDDEN.map(path => join(home, path)).filter(existsSync).map(real), ...caches, ...repoSecrets(checkouts, home).filter(existsSync)];
   // A copy's own credential files, at the same place in it as in the real checkout, which its bind then carries to the real path.
   const hidden = [...shut, ...shut.flatMap(path => overlays.flatMap(o => inside(path, o.real) ? [join(o.copy, relative(o.real, path))] : [])).filter(existsSync)];
   const inTmp = platform === "linux" ? tmpSockets() : { dirs: [], sockets: [] };
