@@ -61,6 +61,12 @@ export interface CommHost {
    * that a run started after an input's admission has a conversation id above that submission's id.
    */
   jobs(work: string, after: number): Promise<{ id: number; live: boolean }[]>;
+  /**
+   * The newest entry of `work`'s root before entry `answer` that ends a run (an assistant message that called no tool), or 0 when none
+   * does: the jobs of the run that `answer` ends were made after it. A hand-over steered into a run after its job started has a
+   * submission above that job's conversation, so the run's jobs are read from here.
+   */
+  runStart(work: string, answer: number): Promise<number>;
   /** Resolves when `work`'s root has no run. */
   idle(work: string, context: Context): Promise<void>;
   /**
@@ -160,10 +166,13 @@ type HandState =
   }
   | Follow;
 /**
- * A hand-over whose run started a job: the jobs it follows and the newest root entry already read (`seen`). `answer` and `text` are the
- * answer the notice carries: the newest run's that a followed job started, else the hand-over's own run's.
+ * A hand-over whose run started a job: the jobs it follows, the entry its jobs are read after (`from`, the end of the run before its run;
+ * a checkpoint from before 12-03 has none and reads after `submission`) and the newest root entry already read (`seen`). `answer` and
+ * `text` are the answer the notice carries: the newest run's that a followed job started, else the hand-over's own run's.
  */
-type Follow = { phase: "follow"; submission: SubmissionId; heard: number; edited?: number; jobs: number[]; seen: number; answer: number; text: string };
+type Follow = {
+  phase: "follow"; submission: SubmissionId; from?: number; heard: number; edited?: number; jobs: number[]; seen: number; answer: number; text: string;
+};
 /** One entry of a work thread's root, as the follow phase reads it: an input and its sender, or the answer that ends a run. */
 export type RootItem = { kind: "input"; entry: number; from?: string } | { kind: "answer"; entry: number; text: string };
 
@@ -233,7 +242,7 @@ function unlessAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
  * followed too. A run for another hand-over's task or an owner's input changes neither, so the notice never carries text written for it.
  */
 async function readFollow(host: CommHost, work: string, s: Follow): Promise<{ next: Follow; live: boolean }> {
-  const jobs = await host.jobs(work, s.submission);
+  const jobs = await host.jobs(work, s.from ?? s.submission);
   const next: Follow = { ...s, jobs: [...s.jobs] };
   let ours = false;
   let start: number | undefined;
@@ -298,15 +307,21 @@ function handTask(host: CommHost): Task<HandInput, HandState, null, object> {
         const work = task.input.work;
         const notice = workNotice(host.name(work), s, await replied(host, runtime, work, s, ctx));
         if (notice?.startsWith("[work-done: no-reply") && !s.followed && s.submission !== undefined && s.answer !== undefined) {
-          // The run that settled the task started a job, so the result is still to come and its last text says only that.
-          const read = await across(host, runtime.signal, () => host.jobs(work, s.submission!));
-          const jobs = "value" in read ? read.value.filter(job => job.id <= s.answer!).map(job => job.id) : [];
+          // The run that settled the task started a job, so the result is still to come and its last text says only that. The run's jobs
+          // are read from the end of the run before it, so a hand-over steered in after the job started follows it too: on 12-02 such
+          // hand-overs sent the run's first line at once in 4 runs (~/work/p467-prompt-slop/rows/work-done-notice/after-one-day.md).
+          const answer = s.answer;
+          const read = await across(host, runtime.signal, async () => {
+            const from = await host.runStart(work, answer);
+            return { from, jobs: (await host.jobs(work, from)).filter(job => job.id <= answer).map(job => job.id) };
+          });
+          const { from, jobs } = "value" in read ? read.value : { from: s.submission, jobs: [] };
           if (jobs.length) {
             await runtime.commit(() => ({
               status: "running",
               checkpoint: {
-                phase: "follow", submission: s.submission!, heard: s.heard, ...(s.edited === undefined ? {} : { edited: s.edited }),
-                jobs, seen: s.answer!, answer: s.answer!, text: s.text,
+                phase: "follow", submission: s.submission!, from, heard: s.heard, ...(s.edited === undefined ? {} : { edited: s.edited }),
+                jobs, seen: answer, answer, text: s.text,
               },
             }), ctx);
             return;

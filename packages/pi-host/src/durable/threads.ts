@@ -835,6 +835,19 @@ export class DurableThreads {
         }
         return jobs;
       },
+      runStart: async (work, answer) => {
+        const open = await this.thread(work);
+        let cursor: Parameters<Conversation["entries"]>[2];
+        do {
+          const page = await open.root.entries({ order: "descending", maxEntryId: (answer - 1) as EntryId }, PAGE_MAX, cursor, context);
+          for (const entry of page.items) {
+            const message = entry.model?.[0] as (Message & { stopReason?: string }) | undefined;
+            if (message?.role === "assistant" && message.stopReason !== "toolUse") return entry.id;
+          }
+          cursor = page.next;
+        } while (cursor !== undefined);
+        return 0;
+      },
       idle: async (work, idleContext) => (await this.thread(work)).root.waitForIdle(idleContext),
       since: async (work, after) => {
         const open = await this.thread(work);

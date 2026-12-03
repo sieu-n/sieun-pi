@@ -10,7 +10,8 @@
  *    comm thread's room sends none, a hand-over cut by a pi-host restart sends its notice once, and hand-overs whose runs end on the same
  *    answer or the same text send one notice. A task whose run starts a job sends no notice when that run ends: the notice comes once
  *    when the job is over, with the text of the run the job's report or message started and never an owner run's, none comes when a later
- *    run reports or edits, and a restart between the two runs sends it once.
+ *    run reports or edits, a hand-over steered into the run after its job started follows it too, and a restart between the two runs
+ *    sends it once.
  * 4. A second comm thread of the agent, for a Solo room, gets the group instructions, hands the same work thread tasks, and gets the notice
  *    of its own hand-over while the DM comm thread gets none; a report the work thread sends it by the name in the task's header counts as
  *    its reply.
@@ -82,6 +83,15 @@ function workModel(messages: Message[]): ReturnType<typeof say> {
   if (text.includes("[child-exited: no-reply child:edited part]")) return say("edited page built");
   if (text.includes("[child-exited: no-reply child:part]")) return say("page built from the part");
   if (text.includes("part halfway")) return say("the part is halfway");
+  // A run that starts a job, then gets a second hand-over steered in while its cell still runs, and ends on one line for both.
+  if (text.includes("[child-exited: no-reply child:steered part]")) return say("page built from the steered part");
+  if (text.includes("build the steered extra")) return say("I started a job for the page and noted the extra");
+  if (text.includes("build the steered page")) {
+    return answered ? say("I started a job for the page") : cell(`await rlm.spawn("make the steered part", name="steered part")\nimport asyncio\nawait asyncio.sleep(8)`);
+  }
+  if (text.includes("make the steered part")) {
+    return answered ? say("part made") : cell(`import os, asyncio\nwhile not os.path.exists(${JSON.stringify(gate.path)}):\n    await asyncio.sleep(0.1)`);
+  }
   if (text.includes("make the halfway part")) {
     return answered ? say("part made") : cell(`await agent_message.send("part halfway", receiver_role="parent")\nimport os, asyncio\nwhile not os.path.exists(${JSON.stringify(gate.path)}):\n    await asyncio.sleep(0.1)`);
   }
@@ -112,7 +122,8 @@ function commModel(messages: Message[]): ReturnType<typeof say> {
   if (text === "do the report") return answered ? say("handed") : send("write the report", () => ids.work);
   if (text === "do the room page") return answered ? say("handed") : send("build the room page", () => ids.work);
   if (text === "do the room report") return answered ? say("handed") : send("write the room report", () => ids.work);
-  for (const kind of ["job", "reported", "edited", "halfway"]) if (text === `do the ${kind} page`) return answered ? say("handed") : send(`build the ${kind} page`, () => ids.work);
+  if (text === "do the steered extra") return answered ? say("handed") : send("build the steered extra", () => ids.work);
+  for (const kind of ["job", "reported", "edited", "halfway", "steered"]) if (text === `do the ${kind} page`) return answered ? say("handed") : send(`build the ${kind} page`, () => ids.work);
   return say("noted");
 }
 
@@ -149,14 +160,15 @@ async function handsLive(threads: DurableThreads): Promise<number> {
   const open = await threads.thread(ids.comm);
   return (await open.harness.inspect(context)).tasks.filter(task => task.record.kind === HAND_TASK).length;
 }
-/** Whether a hand-over of the comm thread follows the work thread after a run that started a job (`comm.ts` follow). */
-async function following(threads: DurableThreads): Promise<boolean> {
+/** How many hand-overs of the comm thread follow the work thread after a run that started a job (`comm.ts` follow). */
+async function followCount(threads: DurableThreads): Promise<number> {
   const open = await threads.thread(ids.comm);
-  return (await open.harness.inspect(context)).tasks.some(task => {
+  return (await open.harness.inspect(context)).tasks.filter(task => {
     const state = task.record.state as { status: string; checkpoint?: { phase?: string } };
     return task.record.kind === HAND_TASK && state.checkpoint?.phase === "follow";
-  });
+  }).length;
 }
+const following = async (threads: DurableThreads) => (await followCount(threads)) > 0;
 const workSaid = async (threads: DurableThreads, words: string) => (await rootEntries(threads, ids.work))
   .some(entry => { const message = entry.model?.[0] as Message | undefined; return message?.role === "assistant" && textOf(message.content as never) === words; });
 
@@ -485,6 +497,35 @@ test("the late notice carries the text of the run a followed job started, never 
     });
     assert.equal(notice!.text, "[work-done: no-reply agent:vent]\n\nLast assistant text: the part is halfway");
     await until("the hand-over to end", async () => (await handsLive(threads)) === 0);
+    await (await threads.thread(ids.comm)).harness.waitForIdle(context);
+    assert.equal((await notices(threads)).length, 1);
+  } finally {
+    await threads.shutdown();
+  }
+});
+
+test("a hand-over steered into a run after its job started follows that job too, and the run sends one late notice (p467, 12-03)", { timeout: 240_000 }, async () => {
+  // On 12-02 a second hand-over steered into a run whose job already existed found no job made after its own submission and sent the
+  // run's first line at once, in 4 runs (~/work/p467-prompt-slop/rows/work-done-notice/after-one-day.md).
+  const threads = threadsIn("job-steered");
+  gate.path = join(dir, "gate-steered");
+  try {
+    await pair(threads);
+    await ask(threads, ids.comm, "do the steered page");
+    await until("the run's job", async () => (await threads.observe(ids.work, { open: true }))?.children.find(child => child.name === "steered part"));
+    await ask(threads, ids.comm, "do the steered extra");
+    await until("the run's line for both hand-overs", () => workSaid(threads, "I started a job for the page and noted the extra"));
+    await until("both hand-overs to follow the job", async () => (await followCount(threads)) === 2 || (await notices(threads)).length > 0);
+    await (await threads.thread(ids.comm)).harness.waitForIdle(context);
+    assert.deepEqual(await notices(threads), [], "neither hand-over sends the run's first line");
+
+    writeFileSync(gate.path, "");
+    const [notice] = await until("the notice after the job", async () => {
+      const found = await notices(threads);
+      return found.length ? found : undefined;
+    });
+    assert.equal(notice!.text, "[work-done: no-reply agent:vent]\n\nLast assistant text: page built from the steered part");
+    await until("both hand-overs to end", async () => (await handsLive(threads)) === 0);
     await (await threads.thread(ids.comm)).harness.waitForIdle(context);
     assert.equal((await notices(threads)).length, 1);
   } finally {
