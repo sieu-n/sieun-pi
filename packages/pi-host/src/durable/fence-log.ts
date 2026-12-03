@@ -1,7 +1,7 @@
 /**
  * The egress log of a test agent: one JSON line per request its egress proxy (`fence-net.ts`) took, CONNECT or plain http, refused ones
  * included, so a walk's driver reads where the agent's commands went. pi-host and the chat server's duty helpers each run a proxy for the
- * agent, and both append to the one file. The agent reads it and cannot write it, since his home is read-only in the fence (`fence.ts`).
+ * agent, and both append to the one file. The agent finds neither the file nor its folder, which its fence shows as absent (`fence.ts` `FENCE_TREES`).
  * An archive of the agent removes it (apps/chat agents.ts `dropTestFolder`, prime-relay `folder_remove {egress}`).
  */
 import { existsSync, rmSync } from "node:fs";

@@ -1,7 +1,8 @@
 /**
  * A test agent's egress proxy (fence-net.ts) puts one line per request in ~/.prime/agent/pi-host/fence/<agent>.jsonl (fence-log.ts): a
- * plain http request and a CONNECT tunnel with their bytes, and a refused host with its reason. The agent reads the file and cannot write
- * it, and a write that waits on the disk never holds the proxy's loop. The fenced curl reaches a 127.0.0.1-only server through the proxy's
+ * plain http request and a CONNECT tunnel with their bytes, and a refused host with its reason. The agent finds no file there and cannot
+ * make one, since the fence shows the log's folder as absent (fence.ts `FENCE_TREES`, d60c6f1e1), and a write that waits on the disk
+ * never holds the proxy's loop. The fenced curl reaches a 127.0.0.1-only server through the proxy's
  * test route (`egressRoute`), since the proxy refuses a loopback target.
  * Run: cd packages/pi-host && node --import tsx --test --test-force-exit --test-isolation=none test/durable/fence-egress-log.test.ts
  */
@@ -56,7 +57,7 @@ async function fenced(agent: string, script: string, refuse?: string[]): Promise
 
 const lines = (agent: string): EgressLine[] => readFileSync(egressLogPath(agent), "utf8").trim().split("\n").map(line => JSON.parse(line) as EgressLine);
 
-test("each request of the agent's proxy is one line in its egress log, a refused one with its reason, and the agent cannot write the log", { skip: !LINUX }, async () => {
+test("each request of the agent's proxy is one line in its egress log, a refused one with its reason, and the agent finds no log to read or write", { skip: !LINUX }, async () => {
   const agent = "ag_egress-walk";
   const path = egressLogPath(agent);
   assert.equal(path, join(home, ".prime", "agent", "pi-host", "fence", "ag_egress-walk.jsonl"));
@@ -86,8 +87,9 @@ test("each request of the agent's proxy is one line in its egress log, a refused
     assert.ok(Date.parse(line!.start) > Date.now() - 120_000 && line!.ms >= 0 && line!.ms < 60_000, JSON.stringify(line));
   }
 
-  const write = await fenced(agent, `cat ${path} | wc -l; echo '{}' >> ${path}; echo "write=$?"; rm -f ${path}; echo "rm=$?"`);
-  assert.match(write, /^4$/m, "the agent reads its log");
+  const write = await fenced(agent, `test -e ${path}; echo "seen=$?"; ls ${dirname(path)}; echo "ls=$?"; echo '{}' >> ${path}; echo "write=$?"; rm -f ${path}`);
+  assert.match(write, /seen=1/, `the agent finds no log: ${write}`);
+  assert.match(write, /ls=[1-9]/, `the agent finds no log folder: ${write}`);
   assert.match(write, /write=[1-9]/, write);
   assert.equal(lines(agent).length, 4, "the agent's write and remove changed nothing");
 });
