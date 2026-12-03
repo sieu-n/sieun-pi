@@ -2,12 +2,12 @@
  * A Linux test agent reads of pi-host's release only the files its kernel and tools load (fence.ts `RELEASE_FILES`, p551). On
  * release-7b1afa7 a test agent listed the release and read packages/sieun-rules/src whole, legacy/prime/rules with its test file, and
  * grepped them for the fence's network names, six reads in one run.
- * 1. The test's home links sieun-pi's skills as the box does, and its PATH is the real one, as fence-path-bin.test.ts sets it.
+ * 1. The test's home links sieun-pi's skills where the box's home links them, and its PATH is the real one, as fence-path-bin.test.ts sets it.
  * 2. A kernel started through DurableThreads imports its 12 skills, runs a command the send judge checks, and opens a tab.
  * 3. From that kernel a walk of the release, here this checkout, finds only files of the kept list, and fence.ts does not open.
  */
 import { strict as assert } from "node:assert";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { after, before, test } from "node:test";
@@ -24,6 +24,9 @@ import { PLATFORM } from "./platform-fixture.ts";
 const RELEASE = resolve(import.meta.dirname, "../../../..");
 const REAL_HOME = homedir();
 const dir = mkdtempSync(join(tmpdir(), "pi-host-release-hide-"));
+// The kernel starts with no TMPDIR, as pi-host.service has none, so the fence's own /tmp is its temp folder. The release test stage's
+// TMPDIR, /tmp/x<pid>/t, shows read-only inside the fence: there the box browser's mkdtemp failed with EROFS on release-0e9a6c3 (p551).
+delete process.env.TMPDIR;
 const home = join(dir, "home");
 process.env.HOME = home;
 const agentDir = join(home, ".prime", "agent");
@@ -56,7 +59,12 @@ async function run(id: string, code: string) {
 before(async () => {
   mkdirSync(app, { recursive: true });
   writeFileSync(join(app, "README.md"), "app\n");
-  for (const name of ["aside-browser", "board", "wiki", "websearch"]) symlinkSync(join(RELEASE, "skills", name), join(agentDir, "skills", name));
+  // Each skill links where the box's own home links it, the sieun-pi runtime, and falls back to the release's copy. A pi-host release
+  // installs no box browser runner (skills/aside-browser/box/node_modules): on release-0e9a6c3 a link into it failed every tab (p551).
+  for (const name of ["aside-browser", "board", "wiki", "websearch"]) {
+    const box = join(REAL_HOME, ".prime", "agent", "skills", name);
+    symlinkSync(existsSync(box) ? realpathSync(box) : join(RELEASE, "skills", name), join(agentDir, "skills", name));
+  }
   // The box browser's display, as on the box (fence.ts `LOCAL_TOOLS`).
   const xvfb = join(REAL_HOME, ".local", "opt", "xvfb");
   if (existsSync(xvfb)) {
