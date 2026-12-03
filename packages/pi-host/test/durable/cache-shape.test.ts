@@ -278,7 +278,7 @@ test("through pi-ai's Anthropic provider, a frozen context reaches the SDK's bod
   const history: Message[] = [];
   const text = 'a "quoted" line\twith é and 한\n'.repeat(40);
   for (let n = 0; n < 400; n++) {
-    const call = { type: "toolCall", id: `call_${n}`, name: "Bash", arguments: { command: `echo ${n}`, paths: ["a", "b"] } };
+    const call = { type: "toolCall", id: `call_${n}`, name: "Bash", arguments: n < 399 ? { command: `echo ${n}` } : { command: `echo ${n}`, paths: ["a", "b"] } };
     history.push(user(`ask ${n} ${text}`, t0 + n * 1000), { ...answer(`looking ${n}`, t0 + n * 1000 + 100), content: [{ type: "text", text: `looking ${n}` }, call] } as Message);
     for (let k = 0; k < 8; k++) history.push({ role: "toolResult", toolCallId: `call_${n}`, toolName: "Bash", content: [{ type: "text", text }], isError: false, timestamp: t0 + n * 1000 + 200 } as Message);
     history.push(answer(`answer ${n}`, t0 + n * 1000 + 500));
@@ -303,14 +303,27 @@ test("through pi-ai's Anthropic provider, a frozen context reaches the SDK's bod
   assert.ok(frozenArrays(rawPayload).length > 0, "pi-ai alone hands the SDK the frozen schema arrays");
   assert.deepEqual(frozenArrays(shapedPayload), [], "the shaped payload holds no frozen array");
   assert.equal(JSON.stringify(shapedBody), JSON.stringify(rawBody), "both requests send the same body");
-  const median = (value: unknown) => {
-    const times: number[] = [];
-    for (let n = 0; n < 7; n++) { const start = performance.now(); JSON.stringify(value); times.push(performance.now() - start); }
-    return times.sort((a, b) => a - b)[3]!;
+  const cpuMs = (value: unknown) => {
+    const start = process.threadCpuUsage();
+    JSON.stringify(value);
+    const used = process.threadCpuUsage(start);
+    return (used.user + used.system) / 1000;
   };
-  const copy = JSON.parse(JSON.stringify(shapedPayload));
-  const [shapedMs, copyMs] = [median(shapedPayload), median(copy)];
-  assert.ok(shapedMs < copyMs * 2, `the shaped payload encodes in ${shapedMs.toFixed(1)} ms against ${copyMs.toFixed(1)} ms for a plain copy`);
+  const plain = (value: unknown): unknown =>
+    Array.isArray(value) ? value.map(plain) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, plain(item)])) : value;
+  const copy = plain(shapedPayload);
+  const ratios: number[] = [];
+  for (let n = 0; n < 21; n++) {
+    if (n % 2) {
+      const shaped = cpuMs(shapedPayload);
+      ratios.push(shaped / cpuMs(copy));
+    } else {
+      const copyMs = cpuMs(copy);
+      ratios.push(cpuMs(shapedPayload) / copyMs);
+    }
+  }
+  const ratio = ratios.sort((a, b) => a - b)[10]!;
+  assert.ok(ratio < 1.15, `the shaped payload takes ${ratio.toFixed(2)} times the CPU time of an unfrozen copy with the same strings to encode (pairs ${ratios.map(r => r.toFixed(2)).join(", ")})`);
 });
 
 test("a cold comm request keeps only the newest earlier turns that fit KEEP_CHARS, cut where a turn starts, and later requests keep the same", () => {
