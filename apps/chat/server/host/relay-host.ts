@@ -35,7 +35,9 @@ const RECONNECT_WAIT_MS = 30_000;
 const MAX_REDIAL_MS = 10_000;
 /**
  * A sleeping Mac keeps no TCP state, so its half-open link answers nothing and never closes. The client pings at this pace and drops a link
- * that missed a whole interval's pong, and a dial that has not upgraded in one interval gives up, so a sleep reads as away within 30 s.
+ * that brought no byte in a whole interval, and a dial that has not upgraded in one interval gives up, so a sleep reads as away within 30 s.
+ * Any byte counts, not only the pong: the pong queues behind what the box sent before it, and on 12-03 at 05:59:27Z a link that had
+ * brought 330 KB in the last 15 s at 25 KB/s was dropped for its late pong (~/work/mac-link-drops).
  * No option shortens it: a test fires each tick itself on a mocked setInterval (`mock.timers.tick(LIVENESS_MS)`). Tests that ran a real
  * 100 ms pace dropped their links at a box load over 250 on 11-29, when the test process got no CPU for longer than that.
  */
@@ -360,12 +362,16 @@ export class RelayHost implements Host {
       this.lastPongAt = Date.now();
       this.heard();
     });
+    // The listener goes on once ws reads the socket itself: one added at "upgrade" sets it flowing first and takes the relay's hello away.
+    let raw: NodeJS.ReadableStream | undefined;
+    socket.once("upgrade", response => (raw = response.socket));
+    socket.once("open", () => raw?.on("data", () => (alive = true)));
     socket.once("open", () => {
       clearInterval(this.livenessTimer);
       this.livenessTimer = setInterval(() => {
         if (socket !== this.socket) return;
         if (!alive) {
-          this.log(`relay ${this.name}: no pong in ${LIVENESS_MS / 1000} s, dropping the link`);
+          this.log(`relay ${this.name}: no byte and no pong in ${LIVENESS_MS / 1000} s, dropping the link`);
           socket.terminate();
           return;
         }

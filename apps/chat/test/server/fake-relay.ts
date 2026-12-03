@@ -35,6 +35,8 @@ export class FakeRelay {
   readonly info: BoxInfo;
   /** While true every link is closed as soon as it opens, as when the box is offline. */
   down = false;
+  /** While true no ping gets its pong, as a Mac whose pong waits behind the frames it sent before it on a slow path. */
+  holdPongs = false;
   /** While true the next link gets its hello and the relay's close frame in one write, as a relay whose pi-host restarts sent them on 12-01. */
   closeAfterHello = false;
   /**
@@ -53,7 +55,7 @@ export class FakeRelay {
   constructor(readonly box: string, readonly token: string) {
     this.host.wordMs = 0;
     this.info = { box, platform: "darwin", home: "/Users/test", projects: ["/Users/test/src/sieun-pi"], agentsDir: "/Users/test/.pi/agent/agents" };
-    this.wss = new WebSocketServer({ port: 0, host: "127.0.0.1", path: AGENT_RELAY_PATH });
+    this.wss = new WebSocketServer({ port: 0, host: "127.0.0.1", path: AGENT_RELAY_PATH, autoPong: false });
     this.listening = new Promise(resolve => this.wss.once("listening", () => resolve()));
     this.wss.on("connection", (socket, req) => {
       if (this.down || req.headers.authorization !== `Bearer ${this.token}`) {
@@ -68,6 +70,7 @@ export class FakeRelay {
       }
       this.sockets.add(socket);
       socket.on("close", () => this.sockets.delete(socket));
+      socket.on("ping", data => { if (!this.holdPongs) socket.pong(data); });
       socket.on("message", data => void this.onFrame(socket, String(data)));
       const raw = (socket as unknown as { _socket: { cork(): void; uncork(): void } })._socket;
       const closing = this.closeAfterHello;

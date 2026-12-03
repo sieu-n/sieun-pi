@@ -110,6 +110,35 @@ describe("RelayHost", () => {
     }
   });
 
+  test("a link that brings frames but no pong stays up, as a Mac whose pong waits behind its other frames, and drops once nothing comes", async () => {
+    // On 12-03 at 05:59:27Z the Mac's link was dropped for a late pong while it brought 330 KB in the 15 s before (~/work/mac-link-drops).
+    const busy = new FakeRelay("busy", TOKEN);
+    await busy.listening;
+    mock.timers.enable({ apis: ["setInterval"] });
+    const talker = new RelayHost({ box: "busy", url: busy.url, token: TOKEN, dataDir: dir, redialWait: fast });
+    try {
+      const links: string[] = [];
+      talker.onLink(link => links.push(link.state));
+      talker.start();
+      await until(async () => talker.state().state, state => state === "up");
+      busy.holdPongs = true;
+      for (let interval = 0; interval < 4; interval++) {
+        mock.timers.tick(LIVENESS_MS);
+        await talker.threads();
+      }
+      mock.timers.tick(LIVENESS_MS);
+      assert.equal(talker.state().state, "up");
+      assert.deepEqual(links, ["up"]);
+      mock.timers.tick(LIVENESS_MS);
+      await until(async () => links.length, length => length > 1);
+      assert.deepEqual(links.slice(0, 2), ["up", "away"]);
+    } finally {
+      mock.timers.reset();
+      await talker.close();
+      await busy.close();
+    }
+  });
+
   test("an away link reads as away since the box last answered, and a new client on the same data dir keeps that time", async () => {
     const quiet = new FakeRelay("quiet", TOKEN);
     await quiet.listening;
