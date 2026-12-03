@@ -414,7 +414,8 @@ async function ownCorrection(chat: PrimeChat, thread: ChatThread, params: unknow
   const ledger = parseLedger(JSON.parse(readFileSync(file, "utf8")));
   const outcome = applyCorrection(ledger, parseCorrectionCall(params), { id: thread.id, name: thread.name().trim() }, new Date().toISOString());
   writeFileSync(file, JSON.stringify(ledger));
-  return text([correctionResult(outcome)]);
+  // Nothing refines on this copy, so the answer leaves the service's refine out.
+  return text([correctionResult(outcome, false)]);
 }
 
 const REPLAY: Record<string, "safe" | "unsafe"> = {
