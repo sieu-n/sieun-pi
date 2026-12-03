@@ -110,12 +110,17 @@ export interface HandingOver {
   latency(): ChatLatency | undefined;
   /** The successor took the socket: stop taking connections and close the rest; the process exits when it resolves. */
   finish(): Promise<void>;
-  /** The successor ended after this process began to quiesce, so this one exits and systemd starts the service again. */
+  /**
+   * The successor ended after this process began to quiesce, and this process lifted its fence, so its writes land again. It cannot act again
+   * in place: its quiesce closed the backend's loops (outboxes, wakes, duties, check-ins, sweeps, bridges), which start only in a new
+   * process, and its fence SIGKILLed its helpers (prechecks, relay tunnels). So it asks systemd for a plain restart (`restartUnit`), and its
+   * stop saves what it holds.
+   */
   fail(reason: string): void;
   /** The successor's command line; `serveArgs` by default. */
   args?: string[];
-  /** Fences this process once it quiesced (`fenceHandedOver`). */
-  fence(successor: number): Promise<void>;
+  /** Fences this process once it quiesced (`fenceHandedOver`), and resolves with the lift. */
+  fence(successor: number): Promise<() => void>;
 }
 
 /** This serve's arguments after node, from /proc/self/cmdline, so the successor runs the same command through the same `current` link. */
@@ -145,7 +150,8 @@ export async function handOver(side: HandingOver, again: () => boolean = () => f
   const child: ChildProcess = spawn(process.execPath, side.args ?? serveArgs(), {
     env: { ...process.env, [HANDOFF_ENV]: "1" }, stdio: ["ignore", "inherit", "inherit", side.listenFd, "ipc"] });
   side.log(`handoff: started the successor ${child.pid}; this process answers the port until it takes over`);
-  let forwarding = false, quiesced = false, taken = false;
+  let forwarding = false, taken = false;
+  let quieting: Promise<(() => void) | null> = Promise.resolve(null);
   let named: (port: number) => void = () => {}, lost: (error: Error) => void = () => {};
   const port = new Promise<number>((resolve, reject) => { named = resolve; lost = reject; });
   port.catch(() => {});
@@ -155,16 +161,16 @@ export async function handOver(side: HandingOver, again: () => boolean = () => f
       if (!isMessage(message)) return;
       const next = message as ToOld;
       if (next.kind === "quiesce") {
-        void (async () => {
+        forwarding = true;
+        quieting = (async () => {
           const at = Date.now();
-          forwarding = true;
           side.forwardWrites(port);
           await side.quiesce();
-          quiesced = true;
-          await side.fence(child.pid!);
+          const lift = await side.fence(child.pid!);
           side.log(`handoff: this process stopped acting in ${Date.now() - at} ms and only answers reads; ${child.pid} starts`);
           send({ kind: "quiet" });
-        })().catch(error => { side.log(`handoff: quiesce: ${error instanceof Error ? error.message : String(error)}`); child.kill("SIGKILL"); });
+          return lift;
+        })().catch(error => { side.log(`handoff: quiesce: ${error instanceof Error ? error.message : String(error)}`); child.kill("SIGKILL"); return null; });
       } else if (next.kind === "writes") {
         named(next.port);
         side.log(`handoff: requests other than reads go to ${child.pid} on 127.0.0.1:${next.port}`);
@@ -180,10 +186,14 @@ export async function handOver(side: HandingOver, again: () => boolean = () => f
     child.once("exit", (code, signal) => {
       if (taken) return;
       const reason = `the successor ${child.pid} ended (${signal ?? `exit ${code}`}) before it took the port`;
-      side.log(`handoff: ${reason}${forwarding ? "" : "; this process keeps serving"}`);
       lost(new Error(reason));
-      if (forwarding) side.fail(reason);
-      resolve();
+      if (!forwarding) { side.log(`handoff: ${reason}; this process keeps serving`); resolve(); return; }
+      // A successor that ends during the quiesce waits for its end, so the fence it set is the one lifted here.
+      void quieting.then(lift => {
+        lift?.();
+        side.log(`handoff: ${reason}; this process lifted its write fence and answers reads until systemd restarts the service`);
+        side.fail(reason);
+      }).finally(resolve);
     });
   });
 }
@@ -194,10 +204,10 @@ export async function handOver(side: HandingOver, again: () => boolean = () => f
  * (prechecks, relay tunnels, scripts), which a stop's SIGKILL ends: a job sweep or duty run it had under way then fails where the stop cut
  * it before, and the successor's resume picks it up.
  */
-export async function fenceHandedOver(successor: number, dataDir: string, log: (line: string) => void = line => process.stderr.write(`${new Date().toISOString()} ${line}\n`)): Promise<void> {
+export async function fenceHandedOver(successor: number, dataDir: string, log: (line: string) => void = line => process.stderr.write(`${new Date().toISOString()} ${line}\n`)): Promise<() => void> {
   const [{ fencedAgentDirs, fenceWrites }, { DAEMON_READS }, { refuseWrites }, { DaemonClient }, { HANDED_OVER_REASON, handedOverAnswer }] = await Promise.all([
     import("./scratch-fence.ts"), import("./read-only-daemon.ts"), import("./daemon-write.ts"), import("./daemon-sdk.ts"), import("./daemon-worker-start.ts")]);
-  fenceWrites(fencedAgentDirs(), log, { label: "handoff", who: "a chat that handed over",
+  const liftFiles = fenceWrites(fencedAgentDirs(), log, { label: "handoff", who: "a chat that handed over",
     allow: ["cpu-profiles", "prime-calls.jsonl", "first-pages", "mac-usable"].map(name => join(dataDir, name)) });
   refuseWrites(HANDED_OVER_REASON);
   const proto = DaemonClient.prototype as unknown as { request: (command: { type: string }, ...rest: unknown[]) => Promise<unknown> };
@@ -207,6 +217,27 @@ export async function fenceHandedOver(successor: number, dataDir: string, log: (
     return request.call(this, command, ...rest);
   };
   for (const pid of descendants(process.pid, successor)) { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
+  return () => { liftFiles(); refuseWrites(null); proto.request = request; };
+}
+
+/** The systemd service this process runs in, from its cgroup v2 path, leaving out the user manager's own user@<uid>.service. */
+export function ownUnit(cgroup: string = (() => { try { return readFileSync("/proc/self/cgroup", "utf8"); } catch { return ""; } })()): string | null {
+  const path = cgroup.split("\n").find(line => line.startsWith("0::"))?.slice(3) ?? "";
+  return path.split("/").reverse().find(part => part.endsWith(".service") && !part.startsWith("user@")) ?? null;
+}
+
+/**
+ * Asks systemd for a plain restart of the service this process runs in, for a hand-over whose successor ended before it took the port. The
+ * restart stops this process with SIGTERM, so its stop runs as on any restart, and starts the release `current` names. Before this, such a
+ * chat exited 1 while fenced: at 06:34:04Z on 12-03 its stop could not save agent-outbox.done.json (EACCES), and the port went unanswered
+ * for 22 s until systemd's restart after RestartSec.
+ */
+export async function restartUnit(log: (line: string) => void, run: (file: string, args: string[]) => Promise<unknown> = (file, args) => promisify(execFile)(file, args, { timeout: NOTIFY_MS }),
+  cgroup?: string): Promise<void> {
+  const unit = ownUnit(cgroup);
+  if (!unit) throw new Error("this process runs in no systemd service");
+  await run("systemctl", ["--user", "restart", "--no-block", unit]);
+  log(`handoff: asked systemd for a plain restart of ${unit}; the service starts again once this process stopped`);
 }
 
 /** The processes under `root` from /proc, leaving out `except` and everything under it. */

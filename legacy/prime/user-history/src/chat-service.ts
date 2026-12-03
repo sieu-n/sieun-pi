@@ -15,7 +15,7 @@ import { openChat } from "./chat-open.ts";
 import { RemoteAccess, tailnetOwner, type RemoteControl } from "./chat-remote.ts";
 import { runsSlack, SlackBridge, slackChats } from "./chat-slack.ts";
 import { takeListenFd } from "./listen-fd.ts";
-import { fenceHandedOver, HANDED_OVER_LINE, handoffParent, listenForHandoff, notifySystemd } from "./chat-handoff.ts";
+import { fenceHandedOver, HANDED_OVER_LINE, handoffParent, listenForHandoff, notifySystemd, restartUnit } from "./chat-handoff.ts";
 import { peekLatency } from "./chat-latency.ts";
 import { shortenMainSlice } from "./main-slice.ts";
 import { asyncFileLogs } from "./async-log.ts";
@@ -589,7 +589,13 @@ async function serve(options: Options): Promise<void> {
       },
       latency: peekLatency,
       finish: async () => { handedOver = true; await server.drain(); await close(false).catch(error => log(`handoff: stop: ${error instanceof Error ? error.message : String(error)}`)); },
-      fail: () => { process.exitCode = 1; stop(); } });
+      fail: () => {
+        void restartUnit(log).catch(error => {
+          log(`handoff: the plain restart: ${error instanceof Error ? error.message : String(error)}; this process exits 1, so systemd starts the service again`);
+          process.exitCode = 1;
+          stop();
+        });
+      } });
     parent?.whenAskedAgain(() => { process.kill(process.pid, "SIGHUP"); });
   }
   remote.start();

@@ -703,7 +703,15 @@ async function restartService(home, reload = true) {
   const before = reload && handsOver() ? serviceProcess() : null;
   if (before) {
     run(systemctl(), ["--user", "reload", UNIT], process.cwd());
-    if (await handedOver(before)) { log(`the chat handed over from ${before} to ${serviceProcess()}`); return; }
+    if (await handedOver(before)) {
+      // A hand-over keeps the unit's invocation. A new one means the successor ended before it took the port, and the running chat asked
+      // systemd for a plain restart (restartUnit in legacy/prime/user-history/src/chat-handoff.ts).
+      const now = serviceProcess();
+      const invocation = (text) => /^invocation (\S*) /.exec(text ?? "")?.[1];
+      if (invocation(now) === invocation(before)) log(`the chat handed over from ${before} to ${now}`);
+      else log(`the hand-over failed: the successor ended before it took the port, so the chat ${before} fell back to a plain restart and runs as ${now}; service.log's "handoff:" lines say why`);
+      return;
+    }
     log(`the chat ${before} did not hand over within ${seconds(HANDOFF_MS)} of the reload; restarting it`);
   }
   run(systemctl(), ["--user", "restart", UNIT], process.cwd());

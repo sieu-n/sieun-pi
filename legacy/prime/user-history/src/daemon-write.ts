@@ -204,8 +204,8 @@ export function keyedRequest(client: Pick<DaemonClient, "request">, command: { t
 }
 
 let refusal: string | null = null;
-/** From now on every keyed write of this process fails with `reason` and reaches no daemon (src/chat-handoff.ts `fenceHandedOver`). */
-export function refuseWrites(reason: string): void { refusal = reason; }
+/** From now on every keyed write of this process fails with `reason` and reaches no daemon (src/chat-handoff.ts `fenceHandedOver`); null lets them through again. */
+export function refuseWrites(reason: string | null): void { refusal = reason; }
 
 /** Closes every kept writer, for a service stop or the end of a CLI run. */
 export function closeWriters(): void {

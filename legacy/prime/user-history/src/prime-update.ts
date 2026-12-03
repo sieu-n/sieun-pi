@@ -1,7 +1,7 @@
-import { watch } from "node:fs";
 import { readdir, readFile, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { DaemonClient } from "./daemon-sdk.ts";
+import { watchFolder } from "./dir-watch.ts";
 import { processStartId } from "./orphan-services.ts";
 
 /** The phases after which an update restart coordinator no longer restores sessions. */
@@ -109,14 +109,7 @@ export function updateRecords(agentDir: string, socketPath: string): UpdateRecor
   const dir = join(agentDir, "update-restarts");
   return {
     running: () => primeUpdateRunning(agentDir, socketPath),
-    watch: changed => {
-      try {
-        const watcher = watch(dir, () => changed());
-        watcher.on("error", () => {});
-        watcher.unref();
-        return () => watcher.close();
-      } catch { return () => {}; }
-    },
+    watch: changed => watchFolder(dir, () => changed(), { unref: true, log: line => process.stderr.write(`${new Date().toISOString()} prime update: ${line}\n`) }),
   };
 }
 

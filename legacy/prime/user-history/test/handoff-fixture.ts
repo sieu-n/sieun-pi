@@ -1,7 +1,10 @@
 // A chat stand-in for test/chat-handoff.test.ts: the running chat ("old") and, started by its hand-over, the successor, which holds its main
 // thread busy for START_MS as a chat start under CI load does before it may serve.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { drainServer, handOver, handoffParent } from "../src/chat-handoff.ts";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { drainServer, fenceHandedOver, handOver, handoffParent } from "../src/chat-handoff.ts";
+import { keyedRequest } from "../src/daemon-write.ts";
 import { peekLatency, timeRead } from "../src/chat-latency.ts";
 import { forwardRequest } from "../src/early-shell.ts";
 
@@ -18,6 +21,8 @@ const answer = (who: string, started?: () => boolean) => (req: IncomingMessage, 
 const parent = handoffParent();
 if (parent) {
   await parent.quiet();
+  // A start that throws before it takes the port, as the boards watch's EMFILE did at 06:34:00Z on 12-03.
+  if (process.env.FIXTURE_SUCCESSOR_EXIT) process.exit(1);
   let ready!: () => void;
   const firstPass = new Promise<void>(resolve => { ready = resolve; });
   const shell = parent.shell(firstPass, line => process.stderr.write(line + "\n"), async () => true);
@@ -48,12 +53,27 @@ if (parent) {
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const fd = (server as unknown as { _handle: { fd: number } })._handle.fd;
   process.send!({ port: (server.address() as { port: number }).port });
+  // With FIXTURE_DATA_DIR the real fence (fenceHandedOver) guards that folder, which SIEUN_PI_FENCED_AGENT_DIRS names.
+  const dataDir = process.env.FIXTURE_DATA_DIR;
+  const writes = async () => {
+    const file = await writeFile(join(dataDir!, "outbox.done.json"), "{}").then(() => "ok", (error: { code?: string }) => error.code ?? "error");
+    const daemon = (await keyedRequest({ request: async () => ({ success: true }) } as never, { type: "prompt" }, "x" as never, 1000)).success ? "ok" : "refused";
+    return `file ${file}, daemon ${daemon}`;
+  };
   process.on("message", () => {
     void handOver({ listenFd: fd, log: line => process.stderr.write(line + "\n"), args: [...process.execArgv, process.argv[1]!],
-      quiesce: async () => {}, fence: async () => {},
-      forwardWrites: port => { writesTo = (req, res) => { void port.then(at => forwardRequest(at)(req, res)); }; },
+      quiesce: async () => {},
+      fence: async successor => {
+        if (!dataDir) return () => {};
+        const lift = await fenceHandedOver(successor, dataDir, line => process.stderr.write(line + "\n"));
+        process.stderr.write(`fenced: ${await writes()}\n`);
+        return lift;
+      },
+      forwardWrites: port => { writesTo = (req, res) => { port.then(at => forwardRequest(at)(req, res), () => { res.writeHead(502); res.end("{}"); }); }; },
       latency: () => ({ readMs: 1234, read: "api/old-read", loopMs: 5 }),
       finish: () => drainServer(server),
-      fail: reason => { process.stderr.write(`fail: ${reason}\n`); process.exit(1); } }).then(() => { process.disconnect?.(); });
+      // The chat asks systemd for a restart here (restartUnit), and answers reads until it stops.
+      fail: reason => { void (dataDir ? writes() : Promise.resolve("no fence")).then(wrote => process.stderr.write(`fail: ${reason}; ${wrote}\n`)); } })
+      .then(() => { process.disconnect?.(); });
   });
 }

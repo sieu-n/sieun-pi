@@ -33,12 +33,15 @@ const asPath = (target: Target): string | null => typeof target === "string" ? t
  * a kill. The node:fs and node:fs/promises calls that create, change, move or delete a file throw EACCES for such a path, and
  * `syncBuiltinESMExports` carries the change to every module's named imports. `log` gets the first refusal of each root. A path under one of
  * `allow` stays writable, and `label` and `who` name the process in the refusal (src/chat-handoff.ts fences a chat that handed over).
+ * Returns the lift, after which every call writes again (a hand-over whose successor ended before it took the port).
  */
-export function fenceWrites(roots: readonly string[], log: (line: string) => void, options: { allow?: readonly string[]; label?: string; who?: string } = {}): void {
+export function fenceWrites(roots: readonly string[], log: (line: string) => void, options: { allow?: readonly string[]; label?: string; who?: string } = {}): () => void {
+  let lifted = false;
   const told = new Set<string>();
   const label = options.label ?? "scratch serve", who = options.who ?? "a scratch serve";
   const allow = options.allow ?? [];
   const refuse = (target: Target, call: string): void => {
+    if (lifted) return;
     const path = asPath(target);
     const root = path === null ? null : fencedRoot(path, roots);
     if (root === null || fencedRoot(path!, allow) !== null) return;
@@ -83,4 +86,5 @@ export function fenceWrites(roots: readonly string[], log: (line: string) => voi
   wrap(fsp as unknown as Record<string, unknown>, "open", opened);
   wrap(syncs, "createWriteStream", stream);
   syncBuiltinESMExports();
+  return () => { lifted = true; };
 }

@@ -1,8 +1,8 @@
-import { watch as watchDir, type FSWatcher } from "node:fs";
 import { mkdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { missing, readJsonFile, transactJsonFile, type JsonFile } from "./locked-json.ts";
 import { DutyStore } from "./chat-duty-store.ts";
+import { watchFolder } from "./dir-watch.ts";
 import { dutyKeys } from "./shared/duty-fixes.ts";
 import { applyBoardOp, emptyBoard, idsTop, linkStepSessions, nextIds, parseBoard, releaseClosedAsks, stampBoard } from "./shared/chat-board.ts";
 import type { BoardActor, BoardOp, ChatBoard } from "./shared/types.ts";
@@ -82,11 +82,11 @@ export class BoardStore {
 
   /**
    * Calls `onBoard` with a chat's board shortly after its file changes, from either writer. Creates the boards directory so there is something to
-   * watch. Returns the stop function.
+   * watch; a watch that fails goes to `onError` and polls the folder (`watchFolder`). Returns the stop function.
    */
   watch(onBoard: (id: string, board: ChatBoard) => void, onError: (error: unknown) => void = () => {}): () => void {
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
-    let watcher: FSWatcher | undefined;
+    let unwatch = () => {};
     let stopped = false;
     const changed = (name: string) => {
       const id = name.endsWith(".json") ? name.slice(0, -".json".length) : "";
@@ -99,12 +99,11 @@ export class BoardStore {
     };
     void mkdir(this.dir, { recursive: true, mode: 0o700 }).then(() => {
       if (stopped) return;
-      watcher = watchDir(this.dir, (_event, name) => { if (name) changed(name.toString()); });
-      watcher.on("error", onError);
+      unwatch = watchFolder(this.dir, changed, { log: line => onError(new Error(line)) });
     }, onError);
     return () => {
       stopped = true;
-      watcher?.close();
+      unwatch();
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
     };
