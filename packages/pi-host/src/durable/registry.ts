@@ -13,7 +13,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { Preamble } from "./open.ts";
 import { ownerTag } from "./owner-tag.ts";
-import { FencedEnv, fenceEnv, type Fence } from "./test-fence.ts";
+import { FencedEnv, type Fence } from "./test-fence.ts";
 import { primeChat, type ChatThread, type PrimeChat } from "./prime-chat.ts";
 import { primePrompt, type PrimePromptOptions } from "./prime-prompt.ts";
 import { roomTools } from "./room-tools.ts";
@@ -76,10 +76,7 @@ export const threadEnv = (threadId: string, defaultCwd: () => string, jobs?: (co
     const options = {
       cwd,
       // With the conversation's job tag (`owner-tag.ts`), so a unit a job's `bash` tool starts stops with the job, as its kernel's do.
-      shellEnv: {
-        ...ownerTag(threadId, process.env.PATH ?? "", delimiter, undefined, target.conversationId === undefined ? [] : await jobs?.(target.conversationId) ?? []),
-        ...(fenced ? fenceEnv(fenced) : {}),
-      },
+      shellEnv: ownerTag(threadId, process.env.PATH ?? "", delimiter, undefined, target.conversationId === undefined ? [] : await jobs?.(target.conversationId) ?? []),
     };
     return fenced ? new FencedEnv(options, fenced) : new NodeExecutionEnv(options);
   };

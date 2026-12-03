@@ -25,7 +25,7 @@ import { fauxProvider, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
-import { UNITS_ENV, fenceArgv, fenceOf, testFence } from "../../src/durable/test-fence.ts";
+import { fenceArgv, fenceOf, testFence } from "../../src/durable/test-fence.ts";
 import { inside, setupFence } from "../../src/durable/fence.ts";
 import { fenceNet } from "../../src/durable/fence-net.ts";
 import { parseAgentRef } from "../../src/durable/agent-profile.ts";
@@ -541,7 +541,7 @@ test("with its proxy down a fenced call fails loudly and names the proxy's socke
 });
 
 test("a real agent's job runs in pi-host's own mount namespace and writes in the checkout as before", async () => {
-  const ns = "import os\nprint(os.readlink('/proc/self/ns/mnt'), os.environ.get('" + UNITS_ENV + "'))";
+  const ns = "import os\nprint(os.readlink('/proc/self/ns/mnt'), os.environ.get('SVC_UNITS'))";
   const own = readlinkSync("/proc/self/ns/mnt");
   // The rig frees a kernel after 60 s with no cell, and at box load 176 the cases before this one took longer than that: the revived
   // kernel's answer then opens with the [python-state-restored] line (release-834221a), so the cell's own output is its last line.

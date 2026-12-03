@@ -89,7 +89,8 @@ async function block(agent: AgentRef): Promise<string> {
 function fencedRead(agent: AgentRef): string {
   const argv = fenceArgv(fenceOf(agent, {}, home, "linux"), "linux");
   const script = [`cat ${owners}; echo`, `echo env=$CORRECTIONS_LEDGER`, `python3 -c 'import board; print(board.corrections())'`].join("; ");
-  const env = { ...process.env, HOME: home, PYTHONPATH: BOARD_SRC };
+  // A kernel's PRIME_AGENT_CODING_AGENT_DIR is pi-host's agent folder, ~/.prime/agent on every box, where the board skill reads the ledger.
+  const env = { ...process.env, HOME: home, PYTHONPATH: BOARD_SRC, PRIME_AGENT_CODING_AGENT_DIR: join(home, ".prime", "agent") };
   const run = spawnSync(argv[0]!, [...argv.slice(1), "sh", "-c", script], { encoding: "utf8", env });
   return `${run.stdout}\n${run.stderr}`;
 }
@@ -123,7 +124,7 @@ for (const [label, source] of [["a named file", named], ["no named file", owners
       assert.match(seen, /Ship no release on a Friday/, seen);
       assert.match(seen, /^ {2}c4 Give times in KST\./m, seen);
       // The copy sits beside its folder, outside what the fence shows, so the board skill reads it at the owner's path.
-      assert.match(seen, new RegExp(`env=${owners}\n`), seen);
+      assert.match(seen, /^env=\n/m, seen);
       const fence = fenceOf(ref, {}, home, "linux");
       const read = await new FencedEnv({ cwd: home }, fence).readTextFile(owners, context);
       assert.ok(read.ok && read.value === readFileSync(own, "utf8"), "pi-host's read tool gets the copy at the owner's path");

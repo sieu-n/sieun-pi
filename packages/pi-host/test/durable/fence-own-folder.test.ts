@@ -110,9 +110,12 @@ test("a test agent's own folder lists what a fresh real agent's folder lists, an
       `open('/tmp/${TAG}.txt', 'w').write('tmp\\n')`,
       `os.makedirs(os.path.expanduser('~/scratch/${TAG}'), exist_ok=True)`,
       `open(os.path.expanduser('~/scratch/${TAG}/shot.png'), 'w').write('png\\n')`,
-      "store = os.path.join(os.environ['RLM_GLOBAL_HARNESS_STATE_DIR'], 'harness_state.json')",
+      // Where pi-rlm's harness.py and the board skill read with no variable set, as in a real kernel (kernel-env.ts).
+      "import importlib",
+      "store = importlib.import_module('rlm.harness')._state_file(global_=True)",
       "print('harness=' + ('read' if 'entries' in open(store).read() else 'empty'))",
-      "print('ledger=' + open(os.environ['CORRECTIONS_LEDGER']).read())",
+      "print('ledger=' + open(os.path.join(os.environ['PRIME_AGENT_CODING_AGENT_DIR'], 'browser-chat', 'corrections.json')).read())",
+      "print('names=' + ','.join(n for n in ('RLM_GLOBAL_HARNESS_STATE_DIR', 'CORRECTIONS_LEDGER', 'SVC_UNITS') if n in os.environ))",
     ].join("\n"),
   })).text;
   const shell = (await run(fenced, {
@@ -137,6 +140,7 @@ test("a test agent's own folder lists what a fresh real agent's folder lists, an
   assert.equal(readFileSync(join(own, ".caches", ".local", "state", TAG, "x"), "utf8"), "mine\n");
   assert.ok(!existsSync(join(home, "scratch", TAG)), "his ~/scratch takes no write");
   assert.match(kernel, /^harness=read$/m, kernel);
+  assert.match(kernel, /^names=$/m, kernel);
   assert.match(kernel, new RegExp(`ledger=.*the rule of ${TAG}`), kernel);
   assert.ok(existsSync(join(own, "corrections.json")) && existsSync(join(own, "harness-global", "harness_state.json")), readdirSync(own).join(" "));
   assert.match(shell, /^state=wrote$/m, shell);

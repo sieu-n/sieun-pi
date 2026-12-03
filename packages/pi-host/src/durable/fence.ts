@@ -57,7 +57,7 @@ export interface Fence {
   caches?: readonly OwnCache[];
   /** The corrections ledger a driver named for the agent, shown in place of the owner's (`ledgerOf`). */
   ledger?: NamedLedger;
-  /** Variables that point its tools at its own folders: on macOS its cache and state folders (`MAC_OWN`), on Linux its global harness copy. */
+  /** On macOS, variables that point its tools at its own cache and state folders (`MAC_OWN`). */
   vars?: Readonly<Record<string, string>>;
   /** On Linux, its data roots and, away from sieun-pi, the trees that hold pi-host's source, which read as absent (`Absent`). */
   absent?: Absent;
@@ -198,8 +198,6 @@ export function ownTmp(fence: Pick<Fence, "tmp">, path: string): string | undefi
 /** `python` is the kernel's interpreter, whose Python install the fence shows on Linux, also when it sits outside every shown folder. */
 export interface FenceScope { thread?: string; conversation?: number; cwd?: string; home?: string; sessionDir?: string; binds?: readonly string[]; python?: string }
 
-/** The variable that names the unit broker's socket inside the fence, in the plain words of the fence folder (`SVC`). */
-export const UNITS_ENV = "SVC_UNITS";
 /** The header the chat proxy puts on each call of a fenced command, which the chat server reads as that test agent's (apps/chat http.ts). */
 export const FENCE_AGENT_HEADER = "x-pi-fence-agent";
 /** The egress proxy's port inside a fenced command's network namespace. */
@@ -271,7 +269,7 @@ const CACHES = [".cache", ".npm", join("Library", "Caches")];
  * mount shows them at his paths, and his caches read as absent, as his ~/.local/state, which holds the sockets of pi-host and pi-history, does.
  * aside_browser keeps its tab owners in the last one.
  */
-const MAC_OWN: Readonly<Record<string, string>> = {
+export const MAC_OWN: Readonly<Record<string, string>> = {
   XDG_CACHE_HOME: ".cache", npm_config_cache: ".npm", PIP_CACHE_DIR: join("Library", "Caches", "pip"), XDG_STATE_HOME: join(".local", "state"),
   ASIDE_BROWSER_STATE: join(".local", "state", "aside-browser", "owners"),
 };
@@ -596,8 +594,8 @@ function absentOf(home: string, at: string | undefined, overlays: readonly Overl
 /**
  * The paths every fence keeps in its absent trees: the targets of the links in `LINK_DIRS` and the release folders they read
  * (`RELEASE_READS`), the kernel's own code (`fenceKeep`), fence-bin, the folders on pi-host's PATH and PYTHONPATH, its home, its writable
- * folders, its ledger and its own duty files in the chat's data folder. A named ledger in a tree with no ledger path of his to show it at is
- * read at its own path (`ledgerSeen`). A ledger path of his in a tree stays as the mount point the agent's own ledger is bound on.
+ * folders, its ledger and its own duty files in the chat's data folder. A named ledger in a tree with no ledger path of his to show it at stays
+ * readable at its own path. A ledger path of his in a tree stays as the mount point the agent's own ledger is bound on.
  */
 function wantedOf(home: string, trees: readonly string[], at: string | undefined, writable: readonly string[], ledger: NamedLedger | undefined, agent?: string): string[] {
   const linked = LINK_DIRS.map(dir => join(home, dir)).filter(isDir).flatMap(dir => readdirSync(dir, { withFileTypes: true })
@@ -752,9 +750,6 @@ function absentArgv(a: Absent): string[] {
   return args;
 }
 
-/** The path `LEDGER_ENV` names inside the fence: the named file, or a ledger path of his that shows it when the file sits in an absent tree. */
-const ledgerSeen = (fence: Pick<Fence, "absent">, ledger: NamedLedger): string =>
-  fence.absent && absentAt(fence, ledger.file) && ledger.at[0] || ledger.file;
 
 /**
  * The secret files of his checkouts: each checkout's tree to depth 6, without node_modules, .git and .cache. `secretsReady` walks them off
@@ -933,7 +928,8 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
     const dir = join(mine, OWN_CACHES, OWN_STATE);
     mkdirSync(dir, { recursive: true });
     ownCaches.push({ at: join(real(home), OWN_STATE), dir: real(dir), shared: [] });
-    // Its copy of the global harness store at his store's path, which its kernel reads and writes there (`vars`).
+    // Its copy of the global harness store at his store's path, where its kernel reads and writes it with no variable set, as a real
+    // kernel does (kernel-env.ts).
     const harness = ownGlobalHarness(agent.dir);
     mkdirSync(harness, { recursive: true });
     ownCaches.push({ at: join(real(home), GLOBAL_HARNESS), dir: real(harness), shared: [] });
@@ -943,7 +939,7 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
     const dir = join(mine, OWN_CACHES, path);
     mkdirSync(dir, { recursive: true });
     return [name, real(dir)];
-  })) : platform === "linux" ? { RLM_GLOBAL_HARNESS_STATE_DIR: join(real(home), GLOBAL_HARNESS) } : undefined;
+  })) : undefined;
   const cwd = scope.cwd && realOf(resolve(scope.cwd));
   const writable = [
     ...made, ...scope.sessionDir && existsSync(scope.sessionDir) ? [scope.sessionDir] : [],
@@ -1238,7 +1234,6 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
     if (!existsSync(BWRAP)) throw new Error(`This agent's commands run under bwrap, and ${BWRAP} is missing.`);
     const empty = fenceFile(".cache-0", "");
     const net = fence.net;
-    const proxy = `http://127.0.0.1:${PROXY_PORT}`;
     // In its agent's network namespace when its holder lives; else in one of its own, which forwards the two ports itself.
     const held = net && joined(net, fence.agent);
     const own = held ? undefined : net;
@@ -1259,7 +1254,8 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       ...fence.hidden.filter(path => !(fence.overlays ?? []).some(o => inside(path, o.real) || inside(path, o.copy)))
         .flatMap(path => isDir(path) ? ["--tmpfs", path] : ["--ro-bind", empty, path]),
       // The named corrections file at each path of the owner's ledger.
-      ...fence.ledger ? [...fence.ledger.at.flatMap(path => ["--ro-bind", fence.ledger!.file, path]), "--setenv", LEDGER_ENV, ledgerSeen(fence, fence.ledger)] : [],
+      // The board skill reads it at the owner's path, as a real kernel does, so no variable names it (kernel-env.ts).
+      ...fence.ledger ? fence.ledger.at.flatMap(path => ["--ro-bind", fence.ledger!.file, path]) : [],
       ...fence.sockets.flatMap(path => ["--ro-bind", empty, path]),
       ...(existsSync(SSH_CONFIG_D) ? ["--tmpfs", SSH_CONFIG_D] : []),
       "--tmpfs", RUN,
@@ -1302,13 +1298,11 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       // The root last, so it takes no new top-level file once every mount point is made.
       "--remount-ro", "/",
       ...fence.agent ? ["--ro-bind", fenceFile(join("id", agentKey(fence.agent)), fence.agent), whoami()] : [],
-      ...fence.units ? ["--ro-bind", fence.units, SVC("units.sock"), "--ro-bind", UNIT_CLIENT(), SYSTEMD_RUN, "--ro-bind", UNIT_CLIENT(), SYSTEMCTL, "--setenv", UNITS_ENV, SVC("units.sock")] : [],
+      ...fence.units ? ["--ro-bind", fence.units, SVC("units.sock"), "--ro-bind", UNIT_CLIENT(), SYSTEMD_RUN, "--ro-bind", UNIT_CLIENT(), SYSTEMCTL] : [],
       ...own ? ["--unshare-net", "--ro-bind", own.chat, SVC("chat.sock"), "--ro-bind", own.proxy, SVC("proxy.sock")] : [],
       // net-init is process 1 of its own process table, where it reaps orphans, and forwards no port in its agent's shared network or none.
       "--ro-bind", PYTHON, INIT, "--ro-bind", NET_INIT(), INIT_NET, "--as-pid-1",
-      ...net ? ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].flatMap(name => ["--setenv", name, proxy]) : [],
-      ...net ? ["--setenv", "NO_PROXY", "127.0.0.1,localhost,::1", "--setenv", "no_proxy", "127.0.0.1,localhost,::1", "--setenv", "NODE_USE_ENV_PROXY", "1"] : [],
-      ...Object.entries(fence.vars ?? {}).flatMap(([name, value]) => ["--setenv", name, value]),
+      ...Object.entries(fenceVars(fence, "linux").set).flatMap(([name, value]) => ["--setenv", name, value]),
       ...fence.unset.flatMap(name => ["--unsetenv", name]),
       "--",
       ...own ? [INIT, INIT_NET, SVC("chat.sock"), String(own.chatPort), SVC("proxy.sock"), String(PROXY_PORT), "--"] : [INIT, INIT_NET, "--"],
@@ -1317,17 +1311,10 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
   if (platform === "darwin") {
     if (!existsSync(SANDBOX_EXEC)) throw new Error(`This agent's commands run under sandbox-exec, and ${SANDBOX_EXEC} is missing.`);
     if (fence.overlays?.length) throw new Error("A checkout copy at a real checkout's path is not available on macOS; it needs bwrap on Linux.");
-    const tcp = fence.net?.tcp;
-    const proxy = tcp && `http://127.0.0.1:${tcp.proxy}`;
-    const tmp = tcp && fence.agent ? fencedTmp(fence.agent) : undefined;
+    const tmp = fence.net?.tcp && fence.agent ? fencedTmp(fence.agent) : undefined;
     if (tmp) mkdirSync(tmp, { recursive: true, mode: 0o700 });
-    const vars = tcp ? [`PI_HOST_CHAT_URL=http://127.0.0.1:${tcp.chat}`, ...["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].map(name => `${name}=${proxy}`),
-      // The chat proxy is a loopback port, which every client must reach straight: through the egress proxy it got "port <n> is closed"
-      // and every board, wiki and message call of a Mac test agent failed on release-65797a7 (p525 Mac walk, 12-02). The profile still
-      // refuses every other loopback port.
-      "NO_PROXY=127.0.0.1,localhost,::1", "no_proxy=127.0.0.1,localhost,::1", "NODE_USE_ENV_PROXY=1", ...tmp ? [`TMPDIR=${realOf(tmp)}/`] : []] : [];
-    const own = Object.entries(fence.vars ?? {}).map(([name, value]) => `${name}=${value}`);
-    return ["/usr/bin/env", ...fence.unset.flatMap(name => ["-u", name]), ...vars, ...own, ...fence.ledger ? [`${LEDGER_ENV}=${fence.ledger.file}`] : [], SANDBOX_EXEC, "-p", sandboxProfile(fence)];
+    const vars = Object.entries(fenceVars(fence, "darwin").set).map(([name, value]) => `${name}=${value}`);
+    return ["/usr/bin/env", ...fence.unset.flatMap(name => ["-u", name]), ...vars, SANDBOX_EXEC, "-p", sandboxProfile(fence)];
   }
   throw new Error(`This agent's commands need a sandbox, and pi-host has none for ${platform}.`);
 }
@@ -1386,8 +1373,29 @@ function passedOn(a: Absent): string[] {
   return [...walked].sort();
 }
 
-/** The variables a fenced command's caller sets: the broker's socket, which bwrap sets again inside. */
-export const fenceEnv = (fence: Fence): Record<string, string> => (fence.units ? { [UNITS_ENV]: fence.units } : {});
+/**
+ * The variables a fenced command gets on top of its caller's, which also loses `fence.unset`. Each name is one a real agent's kernel has
+ * too, besides the egress proxy's: a real kernel's env sets the Mac's `MAC_OWN` names, `LEDGER_ENV` and the global harness store at their
+ * defaults (kernel-env.ts). Before, a Linux test kernel alone had RLM_GLOBAL_HARNESS_STATE_DIR, CORRECTIONS_LEDGER and SVC_UNITS (p551).
+ */
+export function fenceVars(fence: Fence, platform: NodeJS.Platform): { set: Record<string, string> } {
+  const tcp = platform === "darwin" ? fence.net?.tcp : undefined;
+  const proxy = platform === "darwin" ? tcp && `http://127.0.0.1:${tcp.proxy}` : fence.net && `http://127.0.0.1:${PROXY_PORT}`;
+  const tmp = tcp && fence.agent ? fencedTmp(fence.agent) : undefined;
+  return {
+    set: {
+      ...tcp ? { PI_HOST_CHAT_URL: `http://127.0.0.1:${tcp.chat}` } : {},
+      ...proxy ? Object.fromEntries(["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].map(name => [name, proxy])) : {},
+      // The chat proxy is a loopback port, which every client must reach straight: through the egress proxy it got "port <n> is closed"
+      // and every board, wiki and message call of a Mac test agent failed on release-65797a7 (p525 Mac walk, 12-02). The profile still
+      // refuses every other loopback port.
+      ...proxy ? { NO_PROXY: "127.0.0.1,localhost,::1", no_proxy: "127.0.0.1,localhost,::1", NODE_USE_ENV_PROXY: "1" } : {},
+      ...tmp ? { TMPDIR: `${realOf(tmp)}/` } : {},
+      ...fence.vars ?? {},
+      ...platform === "darwin" && fence.ledger ? { [LEDGER_ENV]: fence.ledger.file } : {},
+    },
+  };
+}
 
 /** The real path of `path`: the deepest folder on it that exists, resolved, with the rest after it. */
 export function realOf(path: string): string {

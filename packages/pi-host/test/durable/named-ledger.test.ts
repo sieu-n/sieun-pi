@@ -111,7 +111,8 @@ test("on Linux its shell, its board skill and pi-host's read tool get the named 
   const seen = fencedRead(agent);
   assert.match(seen, /^ {2}c280 /m, seen);
   // Its own copy sits beside its folder, outside what the fence shows, so the board skill reads it at the owner's path.
-  assert.match(seen, new RegExp(`env=${owners}\n`), seen);
+  // No variable names it, as none does in a real kernel (kernel-env.ts).
+  assert.match(seen, /^env=\n/m, seen);
   assert.match(seen, /No correction c281 in /, seen);
   assert.doesNotMatch(seen, /crawl gate|"c281"|^ {2}c281 /m, seen);
   assert.doesNotMatch(seen, /c281\.json/, "prime-sync's checkout of every correction is hidden");
@@ -125,7 +126,7 @@ test("on Linux its shell, its board skill and pi-host's read tool get the named 
   assert.match(before, /crawl gate/, before);
   assert.match(before, /^c281 \[active\]/m, before);
   assert.doesNotMatch(before, /c281\.json/, before);
-  assert.match(before, new RegExp(`env=${owners}\n`), before);
+  assert.match(before, /^env=\n/m, before);
 });
 
 test("on macOS its fence hides the owner's ledger and names the file for the board skill, and a missing file starts no fence", () => {

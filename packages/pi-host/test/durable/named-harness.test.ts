@@ -27,7 +27,9 @@ import { PLATFORM } from "./platform-fixture.ts";
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-host-named-harness-")));
 const home = join(dir, "home");
 process.env.HOME = home;
-const agentDir = join(dir, "agent");
+// pi-host's agent folder at its path in the home, as on every box (install-pi-host-box.mjs), where a kernel reads the global store with no
+// variable set and a test agent's fence shows its own copy (kernel-env.ts).
+const agentDir = join(home, ".prime", "agent");
 cpSync(join(import.meta.dirname, "../fixtures/prime-agent"), agentDir, { recursive: true });
 process.env.PI_CODING_AGENT_DIR = agentDir;
 process.env.PRIME_AGENT_CODING_AGENT_DIR = agentDir;
@@ -45,9 +47,8 @@ const store = (id: string, title: string, content: string) => JSON.stringify({
 const OWNER = store("crawl_gate_c281", "Crawl gate list: the hand-written crawl gate list goes (c281)", "The owner ruled c281 on the hand-written crawl gate list.");
 const NAMED = store("crawl_gate_named", "Crawl gate list: keep the named store's crawl rule", "A named store's crawl gate rule.");
 const write = (path: string, text: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
-// The owner's global store: pi-host's (<agentDir>/harness) and, at its path in the home, the one a fenced command could read.
+// The owner's global store, pi-host's (<agentDir>/harness), which a fenced command could read at the same path.
 write(join(agentDir, "harness", "harness_state.json"), OWNER);
-write(join(home, ".prime", "agent", "harness", "harness_state.json"), OWNER);
 const named = join(home, "scratch", "driver", "harness_state.json");
 write(named, NAMED);
 const app = join(home, "Documents", "Github", "app");
@@ -70,7 +71,7 @@ async function run(id: string, code: string) {
 }
 
 before(async () => {
-  rlm = await DurableRlm.load(rlmOptions(dir));
+  rlm = await DurableRlm.load({ ...rlmOptions(dir), agentDir });
   threads = new DurableThreads({
     platformAgent: async () => PLATFORM,
     dir: join(dir, "durable"), defaultModel: MODEL, defaultThinkingLevel: "off", defaultCwd: app, rlm,

@@ -40,9 +40,12 @@ const dir = mkdtempSync(join(tmpdir(), "pi-host-rlm-"));
 process.env.HOME = join(dir, "home");
 mkdirSync(process.env.HOME);
 mkdirSync(join(dir, "threads"));
-cpSync(join(import.meta.dirname, "../fixtures/prime-agent"), join(dir, "agent"), { recursive: true });
-process.env.PI_CODING_AGENT_DIR = join(dir, "agent");
-process.env.PRIME_AGENT_CODING_AGENT_DIR = join(dir, "agent");
+// pi-host's agent folder at its path in the home, as on every box (install-pi-host-box.mjs), where a test agent's fence shows its copy of
+// the global store and its kernel reads it with no variable set (kernel-env.ts).
+const agentDir = join(dir, "home", ".prime", "agent");
+cpSync(join(import.meta.dirname, "../fixtures/prime-agent"), agentDir, { recursive: true });
+process.env.PI_CODING_AGENT_DIR = agentDir;
+process.env.PRIME_AGENT_CODING_AGENT_DIR = agentDir;
 process.env.PI_OFFLINE = "1";
 process.env.PI_TELEMETRY = "0";
 
@@ -51,7 +54,7 @@ before(async () => {
   // The kernel's Python in this file's own temp folder (rlmOptions' venvRoot), never pi-rlm's shared /tmp/pi-rlm-test venv: a test agent's
   // fence shows only its home's /tmp folder of the real /tmp, so its kernel found no Python there after 48b76793e.
   delete process.env.PI_RLM_PYTHON;
-  rlm = await DurableRlm.load(rlmOptions(dir));
+  rlm = await DurableRlm.load({ ...rlmOptions(dir), agentDir });
 });
 after(async () => {
   await rlm?.shutdown();
@@ -129,7 +132,7 @@ test("the kernel's RLM_HARNESS_STATE_DIR is the agent's store in an agent's thre
 });
 
 test("a test agent's kernel points global_=True at a copy of the global store beside its own folder", async () => {
-  const globalDir = join(dir, "agent", "harness");
+  const globalDir = join(agentDir, "harness");
   mkdirSync(globalDir, { recursive: true });
   writeFileSync(join(globalDir, "harness_state.json"), JSON.stringify({ schema: 1, entries: { prompt: { shared: { id: "shared" } }, memory: {}, skill: {}, subagent: {} }, refinements: [] }));
   const before = readFileSync(join(globalDir, "harness_state.json"), "utf8");

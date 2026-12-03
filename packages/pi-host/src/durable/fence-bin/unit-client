@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 # The systemd-run and systemctl of a sandboxed command on Linux: pi-host binds this file over /usr/bin/systemd-run and /usr/bin/systemctl
-# inside the sandbox, where the user bus is covered. It sends the line to the agent's unit broker in pi-host over the socket in
-# SVC_UNITS (fence.ts `UNITS_ENV`) and prints the answer, or runs the command itself when the broker answers with a command to run here.
+# inside the sandbox, where the user bus is covered. It sends the line to the agent's unit broker in pi-host over the socket pi-host binds
+# at /run/user/<uid>/svc/units.sock (fence.ts `SVC`), which no variable names, as a real agent's env has none (p551), and prints the
+# answer, or runs the command itself when the broker answers with a command to run here.
 import http.client
 import json
 import os
@@ -21,10 +22,7 @@ class UnixConnection(http.client.HTTPConnection):
 
 name = os.path.basename(sys.argv[0])
 route = "/ctl" if name == "systemctl" else "/run"
-path = os.environ.get("SVC_UNITS")
-if not path:
-    sys.stderr.write(f"{name}: SVC_UNITS is not set, so there is no unit service to ask.\n")
-    sys.exit(1)
+path = f"/run/user/{os.getuid()}/svc/units.sock"
 try:
     cwd = os.getcwd()
 except OSError:

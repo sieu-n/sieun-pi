@@ -49,7 +49,7 @@ import piRlm, { baseEnv, BUSY_NO_UI, cellImages, formatCell, KERNEL_RESET, notic
 import type { Leftovers, LeftoverSource } from "../../../../legacy/prime/user-history/src/job-leftovers.ts";
 import { withKernelGuard } from "../../../sieun-rules/src/kernel-guard.ts";
 import { enabled } from "../../../sieun-rules/src/log.ts";
-import { agentName, type AgentRef, conversationHarnessDir, dropAgentRole, globalHarnessOf, harnessSessionOf, testGlobalHarnessDir, threadAgent } from "./agent-profile.ts";
+import { agentName, type AgentRef, conversationHarnessDir, dropAgentRole, globalHarnessOf, harnessSessionOf, threadAgent } from "./agent-profile.ts";
 import { getGlobalHarnessStateDir } from "./vendor/prime-harness.ts";
 import { AgentMessageUnconfirmed, CHAT_URL_ENV, ChatApp, DEFAULT_CHAT_URL } from "./chat-app.ts";
 import { agentIdOf, artifactDirOf, childEnded, childWakes, childWork, closingThreads, DeliverTask, jobChain, RlmChildDoc, sessionOf, textOfMessage, type RlmChild } from "./children.ts";
@@ -72,7 +72,8 @@ import { stablePath } from "./release-path.ts";
 import { ownerTag } from "./owner-tag.ts";
 import { fencedRelaySocket } from "./fence.ts";
 import { ownedInOwnScratch, removeOwnScratch } from "./fence-owned.ts";
-import { fenceCommand, fenceEnv, testFence } from "./test-fence.ts";
+import { fenceCommand, testFence } from "./test-fence.ts";
+import { kernelEnvOf } from "./kernel-env.ts";
 import { track } from "../loop-stall.ts";
 import { hostApi } from "../api.ts";
 import type { Scheduler } from "../scheduler.ts";
@@ -472,8 +473,8 @@ export class DurableRlm {
       ...ownerTag(slot.thread.id, [binDir, env.PATH].filter(Boolean).join(sep), sep, undefined, await jobChain(this.harnessOf(slot.thread), slot.conversation)),
       RLM_SESSION_DIR: slot.artifactDir,
       RLM_HARNESS_STATE_DIR: conversationHarnessDir(slot.thread, slot.conversation, agent),
-      ...(agent?.test ? { RLM_GLOBAL_HARNESS_STATE_DIR: testGlobalHarnessDir(agent, getGlobalHarnessStateDir(this.options.agentDir)) } : {}),
-      ...(fence ? fenceEnv(fence) : {}),
+      // The names every kernel has, real or test, with a test agent's copy of the global store made again (kernel-env.ts).
+      ...kernelEnvOf(agent, this.options.agentDir),
       RLM_DEPTH: String(depth),
       RLM_MAX_DEPTH: String(this.maxDepth),
       PI_CODING_AGENT_DIR: this.options.agentDir,

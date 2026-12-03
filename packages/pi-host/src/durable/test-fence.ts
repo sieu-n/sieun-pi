@@ -31,7 +31,7 @@ import { UNIT_TAG_DIR } from "./owner-tag.ts";
 import { RUNTIME_DIR } from "../../../pi-rlm/src/core/python.ts";
 import { brokerSocket, unitBroker } from "./fence-units.ts";
 
-export { type Fence, fenceArgv, fenceCommand, fenceEnv, fenceOf, type FenceScope, refusal, UNITS_ENV } from "./fence.ts";
+export { type Fence, fenceArgv, fenceCommand, fenceOf, type FenceScope, refusal } from "./fence.ts";
 
 fenceBin(resolve(import.meta.dirname, "fence-bin"));
 // The code a fenced kernel runs from this release, which stays readable where the release folder reads as absent (fence.ts `Absent`):
