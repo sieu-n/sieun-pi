@@ -505,6 +505,17 @@ test("removed_provider_refs skips the crawler's pinned tech fingerprints and the
   assert.deepEqual(result.flagged.map(flag => flag.item), ["apps/crawler-v3/src/companies/voice.py"]);
 });
 
+test("removed_provider_refs skips crm-jobs' name lexicon and still counts a Pexels call beside it (d1, 12-03)", () => {
+  const line = (path: string, text: string) => `origin/dev/sieun:${path}\0${1}\0${text}`;
+  const grep = [
+    line("apps/crm-jobs/name-lexicon.json", '{"cw": {"alkimiads": 1, "pexels": 1, "alphin": 1}}'),
+    line("apps/crm-jobs/photos.py", "httpx.get('https://api.pexels.com/v1/search')"),
+  ].join("\n");
+  const result = removedProviderRefs({ grep, tables: TABLES }, 0);
+  assert.ok(!("error" in result));
+  assert.deepEqual(result.flagged.map(flag => flag.item), ["apps/crm-jobs/photos.py"]);
+});
+
 test("removed_provider_refs skips the full-history secret scan's triage list and still counts the same line in another file (d1, 11-29)", () => {
   const line = (path: string, text: string) => `origin/dev/sieun:${path}\0${1}\0${text}`;
   const pinned = "6067cfb83ba8365018dc1526e1453b2db5ca60dd:apps/research-app/.env:stripe-access-token:20";

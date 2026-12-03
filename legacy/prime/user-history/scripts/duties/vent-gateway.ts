@@ -311,6 +311,7 @@ export const KEPT_GUARDS: readonly { path: string; reason: string }[] = [
   { path: "ops/health/requests.yaml", reason: "the log of past health requests" },
   { path: "apps/crawler-v3/src/companies/stack_data/technologies.json", reason: "webappanalyzer's pinned fingerprint set, which names ElevenLabs among 7,000 vendors it detects on a company's site" },
   { path: "packages/ui/tests/fixtures/adblock-rules.txt", reason: "a copy of uBO and Brave filter rules the PostHog adblock test parses, one of which names heygen.com" },
+  { path: "apps/crm-jobs/name-lexicon.json", reason: "crm-jobs' name word lists built from 594k display names, whose company-word counts hold the token pexels (d1, 12-03)" },
   { path: ".gitleaksignore-history", reason: "the weekly full-history secret scan's triage list (scripts/ci/secrets-history.mjs), each line pinned to an old commit's path and rule, so it names old research-app, Pexels, AIMLAPI, ElevenLabs and HeyGen env files and calls nothing" },
 ];
 /**
