@@ -60,7 +60,8 @@ test("a board read that answers before the socket opens still gets the next chan
   // The page's socket stays CONNECTING to the page until the test lets it open, so the board's HTTP read answers first, as a slow socket
   // open after a page load or a drop does. The socket's URL was built before that read, so it names no board.
   await page.addInitScript(() => {
-    const state = (window as unknown as { held: { urls: string[]; frames: string[]; release: () => void } }).held = { urls: [], frames: [], release: () => undefined };
+    const state: { urls: string[]; frames: string[]; release: () => void } = { urls: [], frames: [], release: () => undefined };
+    (window as unknown as { held: typeof state }).held = state;
     const waiting: (() => void)[] = [];
     // No class field: Playwright compiles this script with a helper the page does not have.
     const states = new WeakMap<WebSocket, number>();
