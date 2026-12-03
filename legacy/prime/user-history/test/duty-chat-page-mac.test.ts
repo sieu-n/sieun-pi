@@ -308,12 +308,12 @@ test("after a first turn that ended in the slot wait, the follow-ups go once the
       frame("message_update", { role: "assistant", content: [{ type: "text", text: "ok" }] });
       frame("message_end", { role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop" });
       frame("agent_end");
-    }, 300);
+    }, 2000);
   });
   const started = Date.now();
   const { sends } = await sendProbe({ port, capability: "cap", csrfToken: "token" }, 20_000);
   assert.deepEqual(sends.map(send => Boolean(send.create)), [true, false, false, false]);
-  assert.ok(sends[0]!.firstTokenAt - started < 250, "the new-thread send was timed from the retried turn instead of its first frame");
+  assert.ok(sends[0]!.firstTokenAt - started < 1000, "the new-thread send was timed from the retried turn instead of its first frame");
   assert.equal(posts.filter(path => path.endsWith("/prompt")).length, 3);
 });
 
