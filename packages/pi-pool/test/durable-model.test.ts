@@ -57,8 +57,9 @@ async function lastAssistant(root: Awaited<ReturnType<ReturnType<typeof rig>["op
 }
 
 test("a turn on a model only a full account serves sleeps on the slot, survives a restart and runs when the slot opens", async () => {
-  const until = Date.now() / 1000 + 3;
-  const { open, ran } = rig("wait", { modelWait: { [MODEL.modelId]: until } });
+  // The wait starts at the first vend, so a slow start cannot use it up before the turn asks; it lasts long enough for
+  // the turn to commit its sleep and the harness to close before the slot opens.
+  const { open, ran } = rig("wait", { modelWaitSec: { [MODEL.modelId]: 10 } });
   const first = await open();
   const watch = await first.root.watch(context);
   const deferred = new Promise<number>(resolve => watch.start(async call => {
@@ -68,7 +69,9 @@ test("a turn on a model only a full account serves sleeps on the slot, survives 
   }));
   const submission = await first.root.submit({ type: "input", content: "Which model?", requestId: "wait-1" }, context);
   const ranFirst = submission.wait(context).then(() => assert.fail("the turn ran with no slot wait"));
-  assert.ok((await Promise.race([deferred, ranFirst])) > Date.now(), "the turn sleeps until a later poll");
+  const pollAt = await Promise.race([deferred, ranFirst]);
+  const until = (JSON.parse(readFileSync(join(dir, "state.json"), "utf8")) as { modelWait: Record<string, number> }).modelWait[MODEL.modelId]!;
+  assert.ok(pollAt >= until * 1000 - 1000, `the turn sleeps until the slot: poll at ${pollAt}, slot at ${until * 1000}`);
   await watch.stop();
   await first.harness.close(context);
   assert.deepEqual(ran, [], "nothing ran before the restart");
@@ -114,8 +117,7 @@ test("no_model_room switch runs the request on the first listed model the provid
 });
 
 test("a request that asks for no deferred answer, as compaction's summary does, waits in the request and runs at the slot", async () => {
-  const until = Date.now() / 1000 + 2;
-  writeFileSync(join(dir, "state.json"), JSON.stringify({ accounts: ["free"], current: 0, modelWait: { [MODEL.modelId]: until } }));
+  writeFileSync(join(dir, "state.json"), JSON.stringify({ accounts: ["free"], current: 0, modelWaitSec: { [MODEL.modelId]: 2 } }));
   writeFileSync(join(dir, "calls.jsonl"), "");
   const faux = fauxProvider({ provider: MODEL.provider, models: [{ id: MODEL.modelId }], tokensPerSecond: 0 });
   const seen: unknown[] = [];
@@ -130,6 +132,7 @@ test("a request that asks for no deferred answer, as compaction's summary does, 
   const deferred = await provider.streamSimple(model, ask, { sessionId: "inline", deferred: true }).result();
   assert.equal(deferred.stopReason, "deferred", "a generation, which asks for deferred answers, gets the wait back to store");
 
+  const until = (JSON.parse(readFileSync(join(dir, "state.json"), "utf8")) as { modelWait: Record<string, number> }).modelWait[MODEL.modelId]!;
   const inline = await provider.streamSimple(model, ask, { sessionId: "inline" }).result();
   assert.equal(inline.stopReason, "stop", inline.errorMessage);
   assert.ok(Date.now() / 1000 >= until, "the request waited for the slot");

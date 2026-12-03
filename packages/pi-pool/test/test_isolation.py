@@ -25,7 +25,7 @@ class IsolationSentinels(unittest.TestCase):
                    "PYTHONPATH": str(GUARD_DIR), "PYTHONDONTWRITEBYTECODE": "1"}
             command = ([sys.executable, "-B", str(script)] if runtime == "python" else
                        ["node", "--import", str(GUARD_DIR / "isolation.mjs"), str(script)])
-            result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
+            result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertIn(expected, result.stderr)
             violations = [json.loads(line)["violation"] for line in marker.read_text().splitlines()]

@@ -17,7 +17,7 @@ TESTS = Path(__file__).resolve().parent
 class SessionStart(unittest.TestCase):
     def test_start_does_not_wait_for_the_cli_and_the_first_model_call_waits_for_the_model_record(self):
         """On 10-20 the awaited start calls held each Mac create about 1.1 s; the daemon answers a create after session_start."""
-        result = subprocess.run(["node", str(TESTS / "start_driver.mjs"), str(EXTENSION)], capture_output=True, text=True, timeout=30)
+        result = subprocess.run(["node", str(TESTS / "start_driver.mjs"), str(EXTENSION)], capture_output=True, text=True, timeout=120)
         if result.returncode != 0:
             raise AssertionError(result.stdout + result.stderr)
         events = json.loads(result.stdout.strip().splitlines()[-1])

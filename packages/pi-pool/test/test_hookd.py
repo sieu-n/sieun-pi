@@ -1,7 +1,7 @@
 """pool/hookd.py and the C hook client: a token request through the resident pool server vends what the
 Python hook vends, falls back to the Python hook when hookd should not run it, logs a kill as the Python
 hook does, and never vends twice."""
-import base64, fcntl, importlib.util, json, os, shutil, signal, socket, subprocess, sys, tempfile, time, unittest
+import base64, errno, importlib.util, json, os, shutil, signal, socket, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 from fixture_isolation import isolate_test_module
@@ -15,6 +15,9 @@ def setUpModule():
 SOURCE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CODEX = "cccc3333-0000-0000-0000-000000000000"
 FALLBACK = "#!/bin/sh\nprintf fallback-ran\necho ran >> \"$PI_POOL_DIR/fallback-runs\"\n"
+# The limit on a wait for something that will come: a process start, a file, a run's end. Each wait returns as soon as it
+# comes, so the limit costs nothing on a quiet box; on 12-03 an install run at box load 230 to 485 overran a 10 s limit.
+WAIT = 120
 
 
 def load_installer():
@@ -123,7 +126,7 @@ class Hookd(unittest.TestCase):
                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.addCleanup(self.stop_server)
         self.socket = os.path.join(self.pool, "hook.sock")
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + WAIT
         while not os.path.exists(self.socket):
             if self.server.poll() is not None or time.monotonic() > deadline:
                 self.fail("hookd did not start: " + self.server.stderr.read().decode())
@@ -139,12 +142,12 @@ class Hookd(unittest.TestCase):
     def stop_server(self):
         if self.server.poll() is None:
             self.server.terminate()
-            self.server.wait(10)
+            self.server.wait(WAIT)
         self.server.stderr.close()
 
     def client(self, *args, env=None, **kw):
         return subprocess.run([os.path.join(self.link, "bin", "pi-pool-token"), *args], env=env or self.env,
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, **kw)
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=WAIT, **kw)
 
     def fallback_runs(self, pool=None):
         try:
@@ -162,7 +165,7 @@ class Hookd(unittest.TestCase):
                     os.path.join(twin, "accounts", "openai-codex", CODEX + ".json"))
         python = subprocess.run(["/usr/bin/python3", "-B", self.real_hook, "--provider", "openai-codex"],
                                 env=dict(self.env, PI_POOL_DIR=twin), stdin=subprocess.DEVNULL, capture_output=True,
-                                text=True, timeout=60, cwd=self.release)
+                                text=True, timeout=WAIT, cwd=self.release)
         self.assertEqual((python.returncode, python.stdout), (0, self.token), python.stderr)
         self.assertEqual(vends(self.pool), vends(twin))
         with open(os.path.join(self.pool, "state.json")) as f:
@@ -202,7 +205,7 @@ class Hookd(unittest.TestCase):
             with self.subTest(command=command):
                 served = self.client("--cli", *command, env=here)
                 python = subprocess.run(["/usr/bin/python3", "-B", self.real_hook, "--cli", *command], env=there,
-                                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+                                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=WAIT)
                 self.assertEqual((served.returncode, printed(served.stdout), served.stderr),
                                  (python.returncode, printed(python.stdout), python.stderr))
         self.assertEqual(self.fallback_runs(), 0)
@@ -234,7 +237,7 @@ class Hookd(unittest.TestCase):
         time.sleep(1.5)
         self.assertIsNone(waiting.poll(), "admit --wait still waits")
         self.client("--cli", "release", "fixture-turn-1")
-        out, err = waiting.communicate(timeout=30)
+        out, err = waiting.communicate(timeout=WAIT)
         self.assertEqual((waiting.returncode, json.loads(out.splitlines()[-1])["state"]), (0, "admitted"), err)
         self.assertEqual(self.fallback_runs(), 0)
 
@@ -245,9 +248,9 @@ class Hookd(unittest.TestCase):
         waiter = self.turns()["queued"]["fixture-turn-2"]["waiter"]
         os.kill(waiter, 0)
         waiting.send_signal(signal.SIGTERM)
-        waiting.communicate(timeout=10)
+        waiting.communicate(timeout=WAIT)
         self.assertEqual(waiting.returncode, -signal.SIGTERM)
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + WAIT
         while True:
             try:
                 os.kill(waiter, 0)
@@ -261,7 +264,7 @@ class Hookd(unittest.TestCase):
         for script in (os.path.join(self.link, "bin", "pi-pool-token"), self.real_hook):
             with self.subTest(script=script):
                 run = subprocess.run([script, "--cli", "file-login"], env=self.env, input=harvest, capture_output=True,
-                                     text=True, timeout=60)
+                                     text=True, timeout=WAIT)
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (1, "", "unknown provider fixture-provider\n"))
         self.assertEqual(self.fallback_runs(), 0)
 
@@ -308,7 +311,7 @@ class Hookd(unittest.TestCase):
         os.replace(self.link + ".new", self.link)
         run = self.client("--provider", "openai-codex")
         self.assertEqual((run.returncode, run.stdout), (0, "fallback-ran"))
-        self.assertEqual(self.server.wait(10), 0)
+        self.assertEqual(self.server.wait(WAIT), 0)
         self.assertEqual(events(self.pool)[-1]["event"], "hookd_moved")
 
     def test_pipe_mode_answers_what_the_cli_prints(self):
@@ -316,7 +319,7 @@ class Hookd(unittest.TestCase):
         answer = ask(self.socket, request("pipe", cli, ["config"], self.env))
         self.assertTrue(answer.startswith("J "), answer)
         got = json.loads(answer[2:])
-        direct = subprocess.run(["/usr/bin/python3", "-B", cli, "config"], env=self.env, capture_output=True, text=True, timeout=60)
+        direct = subprocess.run(["/usr/bin/python3", "-B", cli, "config"], env=self.env, capture_output=True, text=True, timeout=WAIT)
         self.assertEqual(got, {"code": direct.returncode, "out": direct.stdout, "err": direct.stderr})
         failed = json.loads(ask(self.socket, request("pipe", cli, ["no-such-command"], self.env))[2:])
         self.assertEqual(failed["code"], 1)
@@ -330,7 +333,7 @@ class Hookd(unittest.TestCase):
                 "print(json.dumps([remote.via_hookd(*remote.holder_script(sys.argv[2], argv), env)\n"
                 "                  for argv in (['--provider', 'openai-codex'], ['--cli', 'config'])]))\n")
         run = subprocess.run(["/usr/bin/python3", "-B", "-c", code, os.path.join(self.link, "vend.py"), self.link], env=self.env,
-                             capture_output=True, text=True, timeout=60)
+                             capture_output=True, text=True, timeout=WAIT)
         self.assertEqual(run.returncode, 0, run.stderr)
         token, config = json.loads(run.stdout)
         self.assertEqual((token, self.fallback_runs()), ([0, self.token, ""], 0))
@@ -348,21 +351,59 @@ class Hookd(unittest.TestCase):
             printed = f.read()
         self.assertEqual(answer, "X 0\n")
         self.assertEqual(json.loads(printed), json.loads(subprocess.run(
-            ["/usr/bin/python3", "-B", cli, "config"], env=self.env, capture_output=True, text=True, timeout=60).stdout))
+            ["/usr/bin/python3", "-B", cli, "config"], env=self.env, capture_output=True, text=True, timeout=WAIT).stdout))
 
-    def held_lock(self):
-        held = open(os.path.join(self.pool, "lock"), "w")
-        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
-        self.addCleanup(held.close)
-        return held
+    def vend_held(self):
+        """Swap the account's credential file for a FIFO, so a vend that reads it waits in that read with no time limit,
+        and return a function that waits until a vend has opened it. A held pool flock gave the run only its 2.5 s
+        STATE_LOCK_TIMEOUT: under load a fixed sleep fired before the run reached the vend, or after it had given up."""
+        cred = os.path.join(self.pool, "accounts", "openai-codex", CODEX + ".json")
+        os.unlink(cred)
+        os.mkfifo(cred, 0o600)
+
+        def opened():
+            deadline = time.monotonic() + WAIT
+            while True:
+                try:
+                    # Opening the write end succeeds only once a reader has the FIFO open. The reader then waits in its
+                    # read until this end closes at cleanup.
+                    writer = os.open(cred, os.O_WRONLY | os.O_NONBLOCK)
+                except OSError as e:
+                    if e.errno != errno.ENXIO:
+                        raise
+                    self.assertLess(time.monotonic(), deadline, "no vend opened the credential file")
+                    time.sleep(0.02)
+                    continue
+                self.addCleanup(os.close, writer)
+                return
+
+        return opened
+
+    def catches_sigterm(self, pid):
+        """Wait until the C client `pid` has its SIGTERM handler, which it sets only after it sent the request. Before that a
+        SIGTERM ends the client with no "T" to hookd, and under load hookd's run can reach the vend first."""
+        deadline = time.monotonic() + WAIT
+        while True:
+            try:
+                with open(f"/proc/{pid}/status") as f:
+                    mask = next(line.split()[1] for line in f if line.startswith("SigCgt:"))
+            except FileNotFoundError:
+                mask = subprocess.run(["ps", "-o", "sigcatch=", "-p", str(pid)], capture_output=True, text=True,
+                                      timeout=WAIT).stdout.strip() or "0"
+            if int(mask, 16) & (1 << (signal.SIGTERM - 1)):
+                return
+            self.assertLess(time.monotonic(), deadline, "the client never set its SIGTERM handler")
+            time.sleep(0.02)
 
     def test_a_sigterm_mid_vend_is_logged_as_interrupted(self):
-        self.held_lock()
+        vending = self.vend_held()
         hook = subprocess.Popen([os.path.join(self.link, "bin", "pi-pool-token"), "--provider", "openai-codex"], env=self.env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        time.sleep(0.5)
+        self.addCleanup(lambda: hook.poll() is None and (hook.kill(), hook.communicate()))
+        self.catches_sigterm(hook.pid)
+        vending()
         hook.send_signal(signal.SIGTERM)
-        out, _ = hook.communicate(timeout=10)
+        out, _ = hook.communicate(timeout=WAIT)
         self.assertEqual((hook.returncode, out, self.fallback_runs()), (128 + signal.SIGTERM, "", 0))
         rows = events(self.pool)
         [no_token] = [e for e in rows if e["event"] == "hook_no_token"]
@@ -372,30 +413,33 @@ class Hookd(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux", "PR_SET_PDEATHSIG is Linux only, and the Mac's /bin/sh execs a lone hook command, so the timeout SIGTERM reaches the hook itself")
     def test_the_shells_timeout_reaches_the_run(self):
-        self.held_lock()
+        vending = self.vend_held()
         hook = subprocess.Popen(["/bin/sh", "-c", f"{os.path.join(self.link, 'bin', 'pi-pool-token')} --provider openai-codex; true"],
                                 env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        time.sleep(0.5)
+        self.addCleanup(lambda: hook.poll() is None and (hook.kill(), hook.communicate()))
+        vending()
+        [client] = subprocess.run(["pgrep", "-P", str(hook.pid)], capture_output=True, text=True, timeout=WAIT).stdout.split()
+        self.catches_sigterm(int(client))
         hook.send_signal(signal.SIGKILL)
-        hook.communicate(timeout=10)
-        deadline = time.monotonic() + 10
+        hook.communicate(timeout=WAIT)
+        deadline = time.monotonic() + WAIT
         while not [e for e in events(self.pool) if e["event"] == "hook_no_token"] and time.monotonic() < deadline:
             time.sleep(0.05)
         [no_token] = [e for e in events(self.pool) if e["event"] == "hook_no_token"]
         self.assertEqual((no_token["reason"], no_token["signal"]), ("interrupted", signal.SIGTERM))
 
     def test_no_second_vend_when_hookd_dies_mid_run(self):
-        self.held_lock()
+        vending = self.vend_held()
         hook = subprocess.Popen([os.path.join(self.link, "bin", "pi-pool-token"), "--provider", "openai-codex"], env=self.env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        deadline = time.monotonic() + 10
-        while not (children := subprocess.run(["pgrep", "-P", str(self.server.pid)], capture_output=True, text=True).stdout.split()):
-            self.assertLess(time.monotonic(), deadline)
-            time.sleep(0.02)
+        self.addCleanup(lambda: hook.poll() is None and (hook.kill(), hook.communicate()))
+        vending()
+        children = subprocess.run(["pgrep", "-P", str(self.server.pid)], capture_output=True, text=True, timeout=WAIT).stdout.split()
+        self.assertTrue(children, "the vend runs in a child of hookd")
         self.server.kill()
         for pid in children:
             os.kill(int(pid), signal.SIGKILL)
-        out, _ = hook.communicate(timeout=10)
+        out, _ = hook.communicate(timeout=WAIT)
         self.assertEqual((hook.returncode, out, self.fallback_runs()), (1, "", 0))
 
     def test_a_slot_wait_through_hookd_answers_as_the_python_hook_does(self):
@@ -416,7 +460,7 @@ class Hookd(unittest.TestCase):
                 "print(json.dumps([remote.via_hookd(*remote.holder_script(sys.argv[2], ['--provider', 'openai-codex']),\n"
                 "                                   remote.holder_env(key, protocol)) for protocol in ('1', None)]))\n")
         run = subprocess.run(["/usr/bin/python3", "-B", "-c", code, os.path.join(self.link, "vend.py"), self.link], env=self.env,
-                             capture_output=True, text=True, timeout=60)
+                             capture_output=True, text=True, timeout=WAIT)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(json.loads(run.stdout), [[75, waits, "pi-pool-token: no token (slot_wait)\n"],
                                                   [1, "", "pi-pool-token: no token (slot_wait)\n"]])

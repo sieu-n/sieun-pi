@@ -65,7 +65,7 @@ class RelocatedSource(unittest.TestCase):
 
     def run_command(self, command, env=None, expected=0):
         result = subprocess.run(command, env=env or self.env, cwd=self.root,
-                                capture_output=True, text=True, timeout=20)
+                                capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result.stdout
 
@@ -200,7 +200,7 @@ assert.deepEqual(await command.getArgumentCompletions(''), [
             for command in (
                 [str(self.source / "bin" / "pi-pool"), "set", "admit_slot_sec", "17"],
             ):
-                result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20)
+                result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("PI_POOL_DIR must be outside", result.stderr)
             self.assertEqual(self.snapshot(), before)

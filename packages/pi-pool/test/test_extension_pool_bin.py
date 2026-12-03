@@ -7,7 +7,7 @@ from prime_extension import EXTENSION
 
 def pool_bin(here):
     script = f"import {{ poolBin }} from {json.dumps(EXTENSION.as_uri())}; console.log(poolBin({json.dumps(here)}));"
-    result = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=30)
+    result = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=120)
     if result.returncode != 0:
         raise AssertionError(result.stdout + result.stderr)
     return result.stdout.strip().splitlines()[-1]

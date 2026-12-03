@@ -11,6 +11,7 @@ const steps = JSON.parse(stepsJson);
 const CLI = join(new URL('.', import.meta.url).pathname, '..', 'bin', 'pi-pool');
 const { default: extension } = await import(pathToFileURL(file));
 const sessions = new Map();
+let lockHolder;
 const out = { entries: [], waits: [], context: {}, queues: {}, credential: [] };
 const files = join(process.env.PI_POOL_DIR, 'driver-sessions');
 mkdirSync(files, { recursive: true });
@@ -81,11 +82,25 @@ for (const step of steps) {
     const real = Date.now;
     Date.now = () => real() + step.ms;
   } else if (step.op === 'lock') {
-    const code = 'import fcntl, os, sys, time\nfd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR)\nfcntl.flock(fd, fcntl.LOCK_EX)\nprint("held", flush=True)\ntime.sleep(float(sys.argv[2]))';
-    const holder = spawn('/usr/bin/python3', ['-c', code, join(process.env.PI_POOL_DIR, 'turns.lock'), String(step.ms / 1000)], { stdio: ['ignore', 'pipe', 'ignore'] });
-    await new Promise((r) => holder.stdout.once('data', r));
+    // The holder keeps turns.lock until the `unlock` step, so a slow run cannot outlast a fixed hold and ask with the lock free.
+    const code = 'import fcntl, os, sys\nfd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR)\nfcntl.flock(fd, fcntl.LOCK_EX)\nprint("held", flush=True)\nsys.stdin.read()';
+    lockHolder = spawn('/usr/bin/python3', ['-c', code, join(process.env.PI_POOL_DIR, 'turns.lock')], { stdio: ['pipe', 'pipe', 'ignore'] });
+    await new Promise((r) => lockHolder.stdout.once('data', r));
+  } else if (step.op === 'unlock') {
+    const exited = new Promise((r) => lockHolder.once('exit', r));
+    lockHolder.stdin.end();
+    await exited;
+    lockHolder = undefined;
   } else if (step.op === 'move') {
     renameSync(join(process.env.PI_POOL_DIR, step.from), join(process.env.PI_POOL_DIR, step.to));
+  } else if (step.op === 'queued') {
+    // The run is queued once the pool lists it and the extension has shown the wait (its label, or its entry without the wait
+    // API); at load 500 the label came after the pool's entry, and an abort between the two left no label to clear.
+    const listed = () => JSON.parse(execFileSync('/usr/bin/python3', ['-B', CLI, 'queue', '--json'], { encoding: 'utf8' }))
+      .queued.some((e) => e.session === step.name);
+    const shown = () => out.waits.some((w) => w.session === step.name && w.label)
+      || out.entries.some((e) => e.session === step.name && e.type === 'pi-pool-queue');
+    while (!(shown() && listed())) await new Promise((r) => setTimeout(r, 100));
   } else if (step.op === 'sleep') {
     await new Promise((r) => setTimeout(r, step.ms));
   }

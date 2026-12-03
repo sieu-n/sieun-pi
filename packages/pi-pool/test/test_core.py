@@ -536,7 +536,7 @@ class ConcurrentSwitch(unittest.TestCase):
 
     def test_two_hooks_that_both_decide_a_switch_charge_one_move(self):
         state = BusyPoolLock().vended_state(account_id="b", cooldowns={"b": NOW + 600})
-        pool_lock, both_decided, probes, logged = threading.Lock(), threading.Barrier(2, timeout=10), [], []
+        pool_lock, both_decided, probes, logged = threading.Lock(), threading.Barrier(2, timeout=120), [], []
 
         @contextlib.contextmanager
         def lock(*args, **kwargs):
@@ -573,7 +573,7 @@ class ConcurrentSwitch(unittest.TestCase):
             for thread in threads:
                 thread.start()
             for thread in threads:
-                thread.join(10)
+                thread.join(120)
         self.assertEqual(errors, [])
         self.assertEqual(output.getvalue(), "fixture-token" * 2)
         rec = state["sessions"][KEY.key]

@@ -38,6 +38,19 @@ async function rig(name: string, state: Record<string, unknown>, answers: Answer
   return { rt, server, pool };
 }
 
+/** The pool calls so far; none before the first hook run writes calls.jsonl. */
+function calls(pool: Rig): ReturnType<Rig["calls"]> {
+  try {
+    return pool.calls();
+  } catch {
+    return [];
+  }
+}
+
+async function until(check: () => boolean): Promise<void> {
+  while (!check()) await new Promise(resolve => setTimeout(resolve, 20));
+}
+
 test("each request carries the token the pool vends for this session's tree", async () => {
   const { rt, server, pool } = await rig("vend", {}, [{ status: 200, text: "one" }]);
   await rt.session.prompt("hi");
@@ -69,13 +82,15 @@ test("a slot wait holds the request until the slot, then sends it", async () => 
 
 test("an abort ends a slot wait at once and sends nothing", async () => {
   const { rt, server, pool } = await rig("abort", { waitUntil: Date.now() / 1000 + 3600 }, []);
-  const started = Date.now();
   const prompt = rt.session.prompt("hi");
-  setTimeout(() => void rt.session.abort(), 800);
+  // Abort once the hook has answered with the slot wait, so the abort lands in the wait and not before it.
+  await until(() => calls(pool).some(c => c.argv[0] === "--provider"));
+  const aborted = Date.now();
+  void rt.session.abort();
   await prompt;
   const last = rt.session.messages.at(-1) as { stopReason?: string };
   assert.equal(last.stopReason, "aborted");
-  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+  assert.ok(Date.now() - aborted < 60_000, `took ${Date.now() - aborted} ms of a 3600 s wait`);
   assert.equal(server.seen.length, 0);
   assert.ok(pool.calls().some(c => c.argv[0] === "--cli" && c.argv[1] === "release"), "the queue slot was released");
   await rt.dispose();

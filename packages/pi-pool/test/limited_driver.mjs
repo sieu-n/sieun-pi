@@ -1,6 +1,14 @@
 // Runs the extension's message_end on one 429 against the real pool CLI and prints the message it returns.
 // node limited_driver.mjs <index.ts> <retryAfterMs>
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
+
+// The extension gives each pool CLI run 10 s. At box load 400 to 500 a `limited` run that waits out the busy flock
+// takes up to 9 s, and past 10 s the kill drops the spool write the tests check, so the driver lets a run take 120 s.
+const execFile = childProcess.execFile;
+childProcess.execFile = (bin, args, options, callback) => execFile(bin, args, { ...options, timeout: 120_000 }, callback);
+syncBuiltinESMExports();
 
 const [file, retryAfterMs] = process.argv.slice(2);
 const { default: extension } = await import(pathToFileURL(file));

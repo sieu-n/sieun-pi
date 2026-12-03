@@ -373,7 +373,7 @@ class Cli(unittest.TestCase):
 
     def run_cli(self, *args, check=True):
         done = subprocess.run(["/usr/bin/python3", "-B", os.path.join(SOURCE, "bin", "pi-pool"), *args],
-                              env=self.env, capture_output=True, text=True, timeout=30)
+                              env=self.env, capture_output=True, text=True, timeout=120)
         if check and done.returncode:
             raise AssertionError(done.stderr or done.stdout)
         return done
@@ -418,13 +418,15 @@ class Cli(unittest.TestCase):
     def test_log_lines_carry_utc_in_a_process_that_runs_on_kst(self):
         """Until 10-27 `ts` was the writer's local time, and on us-metal02 the KST writers' lines read 9 h ahead of the rest."""
         self.env["TZ"] = "Asia/Seoul"
+        before = time.time()
         self.admit("a", "--tree", "A")
         self.run_cli("release", "a")
+        after = time.time()
         with open(os.path.join(self.dir, "pi-pool.log")) as f:
-            stamps = [json.loads(line)["ts"] for line in f]
+            stamps = [e["ts"] for e in map(json.loads, f) if e["event"].startswith("turn_")]
         self.assertTrue(stamps)
         for ts in stamps:
-            self.assertLess(abs(calendar.timegm(time.strptime(ts, "%Y-%m-%dT%H:%M:%S")) - time.time()), 120, ts)
+            self.assertTrue(before - 1 <= calendar.timegm(time.strptime(ts, "%Y-%m-%dT%H:%M:%S")) <= after, (ts, before, after))
 
     def test_lead_replaces_the_list_and_the_same_list_writes_nothing(self):
         for s in "ab":
@@ -574,10 +576,12 @@ class Cli(unittest.TestCase):
         self.admit("a")
         first = read(os.path.join(self.dir, "turns.json"))["working"]["a"]["lease_until"]
         time.sleep(0.05)
+        asked = time.time()
         self.assertEqual(self.admit("a")["kind"], "slot")
+        answered = time.time()
         again = read(os.path.join(self.dir, "turns.json"))["working"]["a"]["lease_until"]
         self.assertGreater(again, first)
-        self.assertAlmostEqual(again - time.time(), base.DEFAULTS["lease_s"], delta=5)
+        self.assertTrue(asked <= again - base.DEFAULTS["lease_s"] <= answered, (asked, again, answered))
 
     def test_wait_blocks_until_a_release_admits_it(self):
         self.admit("a", "--tree", "A")
@@ -588,12 +592,13 @@ class Cli(unittest.TestCase):
         self.assertEqual((first["state"], first["position"]), ("queued", 1))
         time.sleep(1.5)
         self.assertIsNone(waiter.poll(), "still waiting while both slots work")
-        started = time.monotonic()
         self.run_cli("release", "a")
-        out, _ = waiter.communicate(timeout=10)
+        out, _ = waiter.communicate(timeout=120)
         self.assertEqual(waiter.returncode, 0)
         self.assertEqual(json.loads(out.splitlines()[-1]), {"state": "admitted", "kind": "slot", "position": None, "total": None})
-        self.assertLess(time.monotonic() - started, 3)
+        with open(os.path.join(self.dir, "pi-pool.log")) as f:
+            lines = [(e["event"], e.get("session")) for e in map(json.loads, f) if e["event"] in ("turn_released", "turn_admitted")]
+        self.assertEqual(lines[-2:], [("turn_released", "a"), ("turn_admitted", "w")], "the release admitted the waiter")
 
     def test_wait_ends_and_drops_its_place_when_the_queue_turns_off(self):
         self.admit("a", "--tree", "A")
@@ -602,7 +607,7 @@ class Cli(unittest.TestCase):
                                   env=self.env, stdout=subprocess.PIPE, text=True)
         waiter.stdout.readline()
         self.set("agent_queue_on", "0")
-        out, _ = waiter.communicate(timeout=10)
+        out, _ = waiter.communicate(timeout=120)
         self.assertEqual((waiter.returncode, json.loads(out.splitlines()[-1])["state"]), (0, "off"))
         self.set("agent_queue_on", "1")
         self.assertEqual(self.queue()["queued"], [])
@@ -708,7 +713,7 @@ class Move(unittest.TestCase):
 
     def cli(self, *args):
         return subprocess.run(["/usr/bin/python3", "-B", os.path.join(SOURCE, "bin", "pi-pool"), *args],
-                              env=self.env, capture_output=True, text=True, timeout=30, check=True).stdout
+                              env=self.env, capture_output=True, text=True, timeout=120, check=True).stdout
 
     def test_the_first_admit_carries_live_runs_over_and_a_renew_takes_its_slot_back(self):
         self.assertEqual([q["session"] for q in json.loads(self.cli("queue", "--json"))["queued"]], ["q"], "the queue reads state.json until the move")

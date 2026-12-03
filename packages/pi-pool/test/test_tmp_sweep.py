@@ -26,7 +26,7 @@ def dead_pid():
 class SweepDeadWriters(unittest.TestCase):
     def test_a_save_removes_dead_writers_temp_files_and_keeps_the_rest(self):
         folder = tempfile.mkdtemp(prefix="pi-pool-sweep-")
-        live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"])
         self.addCleanup(live.wait)
         self.addCleanup(live.kill)
         dead = dead_pid()

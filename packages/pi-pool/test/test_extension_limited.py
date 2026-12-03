@@ -201,6 +201,8 @@ class LimitedSpool(PoolFixture):
                 json.dump({"claudeAiOauth": {"accessToken": f"token-{account[0]}", "refreshToken": "r",
                                              "expiresAt": (time.time() + 86400) * 1000}}, f)
         self.spool_a_429()
+        [event] = self.spooled()
+        self.assertEqual(event["account_id"], A)
         hook = subprocess.run([sys.executable, "-B", str(TESTS.parent / "bin" / "pi-pool-token")], env=self.env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         self.assertNotIn("token-a", hook.stdout)

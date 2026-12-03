@@ -146,11 +146,13 @@ class ResetClaims(unittest.TestCase):
 
     def test_a_failed_check_records_when_it_ran_and_keeps_the_last_grants(self):
         base.save_json(limit_resets.RESETS, {"acc-1": {"checked_at": 1, "status": {"eligible": True, "grants": []}}})
+        before = time.time()
         with unittest.mock.patch.object(limit_resets, "anthropic_call", lambda *a, **k: (429, None)), \
                 contextlib.redirect_stdout(io.StringIO()):
             limit_resets.cmd_resets(["a@x", "--json"])
+        after = time.time()
         entry = base.load_json(limit_resets.RESETS, {})["acc-1"]
-        self.assertAlmostEqual(entry["checked_at"], time.time(), delta=5)
+        self.assertTrue(before - 1 <= entry["checked_at"] <= after + 1, (before, entry["checked_at"], after))
         self.assertEqual((entry["error_at"], entry["status"]), (entry["checked_at"], {"eligible": True, "grants": []}))
         self.assertTrue(entry["error"])
 

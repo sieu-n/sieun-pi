@@ -59,7 +59,7 @@ class FileSecrets(unittest.TestCase):
 @unittest.skipUnless(os.path.isdir("/proc/self"), "Linux reads /proc")
 class CallerIdentity(unittest.TestCase):
     def test_proc_info_reads_from_proc_what_ps_prints(self):
-        sleeper = subprocess.Popen(["sleep", "30"])
+        sleeper = subprocess.Popen(["sleep", "3600"])
         self.addCleanup(sleeper.wait)
         self.addCleanup(sleeper.kill)
         for pid in (os.getpid(), os.getppid(), sleeper.pid):

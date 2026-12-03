@@ -18,7 +18,7 @@ LINE = "account Auto a@x 5h 10% · week 5% · fable 1%"
 def drive(*steps):
     """Runs status_driver.mjs: the extension with a fake clock, fake timers and a fake pool CLI."""
     result = subprocess.run(["node", str(TESTS / "status_driver.mjs"), str(EXTENSION), json.dumps(steps)],
-                            capture_output=True, text=True, timeout=30)
+                            capture_output=True, text=True, timeout=120)
     if result.returncode != 0:
         raise AssertionError(result.stdout + result.stderr)
     return json.loads(result.stdout.strip().splitlines()[-1])

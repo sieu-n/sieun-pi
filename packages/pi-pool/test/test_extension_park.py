@@ -17,6 +17,7 @@ def setUpModule():
 TESTS = Path(__file__).resolve().parent
 CLI = TESTS.parent / "bin" / "pi-pool"
 PARK_AFTER_MS = 60_000
+WAIT_MS = 120_000
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "pi-pool parks only on Linux")
@@ -34,22 +35,25 @@ class ParkWiring(unittest.TestCase):
         self.cli("admit", "blocker", "--tree", "B", "--pid", str(os.getpid()))
 
     def cli(self, *args):
-        done = subprocess.run(["/usr/bin/python3", "-B", str(CLI), *args], env=self.env, capture_output=True, text=True, timeout=30)
+        done = subprocess.run(["/usr/bin/python3", "-B", str(CLI), *args], env=self.env, capture_output=True, text=True, timeout=120)
         if done.returncode:
             raise AssertionError(done.stdout + done.stderr)
         return done.stdout
 
     def drive(self, *steps):
         done = subprocess.run(["node", str(TESTS / "queue_driver.mjs"), str(EXTENSION), json.dumps(steps)],
-                              env=self.env, capture_output=True, text=True, timeout=60)
+                              env=self.env, capture_output=True, text=True, timeout=600)
         if done.returncode:
             raise AssertionError(done.stdout + done.stderr)
         return json.loads(done.stdout.strip().splitlines()[-1])
 
     def parked(self, credential=True):
+        # The clock moves only once the run is listed as queued, so its wait has begun; a run that parks ends its wait
+        # at once, and a run that cannot park is still waiting after a short look.
         return [{"op": "start", "name": "job", "credentialApi": credential}, {"op": "context", "name": "job"},
-                {"op": "wait", "name": "job", "ms": 2000, "label": "queued"}, {"op": "clock", "ms": PARK_AFTER_MS + 1000},
-                {"op": "wait", "name": "job", "ms": 4000, "label": "parked"}, {"op": "queue", "label": "parked"}]
+                {"op": "queued", "name": "job"}, {"op": "wait", "name": "job", "ms": 2000, "label": "queued"},
+                {"op": "clock", "ms": PARK_AFTER_MS + 1000},
+                {"op": "wait", "name": "job", "ms": WAIT_MS if credential else 4000, "label": "parked"}, {"op": "queue", "label": "parked"}]
 
     def test_a_run_still_queued_after_park_after_hands_prime_a_credential_wait_and_keeps_its_place(self):
         run = self.drive(*self.parked(), {"op": "end", "name": "job"}, {"op": "queue", "label": "ended"})
@@ -79,10 +83,10 @@ class ParkWiring(unittest.TestCase):
 
     def test_the_next_model_call_of_a_woken_run_takes_the_slot_the_pool_started(self):
         run = self.drive(*self.parked(), {"op": "end", "name": "job"}, {"op": "cli", "args": ["release", "blocker"]},
-                         {"op": "sleep", "ms": 3000}, {"op": "queue", "label": "woken"},
-                         {"op": "context", "name": "job"}, {"op": "wait", "name": "job", "ms": 4000, "label": "resumed"},
+                         {"op": "queue", "label": "woken"},
+                         {"op": "context", "name": "job"}, {"op": "wait", "name": "job", "ms": WAIT_MS, "label": "resumed"},
                          {"op": "queue", "label": "running"})
-        self.assertEqual(self.prime.calls(1)[0]["argv"], ["wake", "job"])
+        self.assertEqual(self.prime.calls(1, timeout=120)[0]["argv"], ["wake", "job"])
         self.assertEqual([w["session"] for w in run["queues"]["woken"]["working"]], ["job"])
         self.assertIsNotNone(run["context"]["resumed"], "the resumed turn's model call finds its slot")
         self.assertEqual([w["session"] for w in run["queues"]["running"]["working"]], ["job"])
@@ -94,8 +98,8 @@ class ParkWiring(unittest.TestCase):
     def test_a_run_prime_kept_in_its_worker_asks_again_when_the_wake_ends_its_timer(self):
         """Prime keeps a credential wait in the worker, on a timer, while the session awaits a child (_credentialWaitCanPark)."""
         self.env.update(FAKE_WAKE_OUT='{"woke": "timer"}')
-        run = self.drive(*self.parked(), {"op": "cli", "args": ["release", "blocker"]}, {"op": "sleep", "ms": 3000},
-                         {"op": "context", "name": "job"}, {"op": "wait", "name": "job", "ms": 4000, "label": "resumed"},
+        run = self.drive(*self.parked(), {"op": "cli", "args": ["release", "blocker"]},
+                         {"op": "context", "name": "job"}, {"op": "wait", "name": "job", "ms": WAIT_MS, "label": "resumed"},
                          {"op": "queue", "label": "running"})
         self.assertIsNotNone(run["context"]["resumed"])
         self.assertEqual([w["session"] for w in run["queues"]["running"]["working"]], ["job"])

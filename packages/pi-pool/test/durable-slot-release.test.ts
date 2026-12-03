@@ -29,6 +29,7 @@ const untilFile = join(dir, "until");
 const hook = join(dir, "pool-hook");
 writeFileSync(hook, `#!/bin/sh
 if [ "$1" = "--cli" ]; then shift; exec /usr/bin/python3 -B '${POOL_CLI}' "$@"; fi
+[ -s '${untilFile}' ] || echo $(( $(date +%s) + 15 )) > '${untilFile}'
 until=$(cat '${untilFile}')
 if [ "$(date +%s)" -lt "$until" ]; then printf '{"retryAt": %s, "message": "waiting for an account slot"}' "$until"; exit 75; fi
 printf 'sk-ant-oat01-faux'
@@ -42,7 +43,8 @@ const log = () => readFileSync(join(poolDir, "pi-pool.log"), "utf8").trim().spli
 test("a run in an account slot wait holds no working slot, and the next run takes it meanwhile", async () => {
   poolRun("set", "agent_queue_on", "1");
   poolRun("set", "working_max", "1");
-  writeFileSync(untilFile, String(Math.ceil(Date.now() / 1000) + 4));
+  // The hook's first token ask starts a 15 s slot wait, so a slow start cannot use it up before the run asks, and the
+  // checks below run while the run still sleeps.
   const treeKey = "pi-durable:slot-release";
   const faux = fauxProvider({ provider: "anthropic", models: [{ id: "claude-opus-5-5" }], tokensPerSecond: 0 });
   faux.setResponses([fauxAssistantMessage("answered")]);

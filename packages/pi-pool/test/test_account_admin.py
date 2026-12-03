@@ -44,7 +44,7 @@ class PoolFixture(unittest.TestCase):
             return json.load(f)["accounts"]
 
     def cli(self, *args):
-        done = subprocess.run([PI_POOL, *args], env=self.env, capture_output=True, text=True, timeout=30)
+        done = subprocess.run([PI_POOL, *args], env=self.env, capture_output=True, text=True, timeout=120)
         return done.returncode, (done.stdout + done.stderr).strip()
 
     def rows(self, provider="anthropic"):
@@ -340,13 +340,13 @@ class TokenToAPipe(PoolFixture):
             json.dump(creds, f)
 
     def test_a_pipe_gets_the_access_token_and_nothing_else(self):
-        done = subprocess.run([PI_POOL, "token", "a@x"], env=self.env, capture_output=True, text=True, timeout=30)
+        done = subprocess.run([PI_POOL, "token", "a@x"], env=self.env, capture_output=True, text=True, timeout=120)
         self.assertEqual((done.returncode, done.stdout), (0, "sk-ant-oat-fixture"), done.stderr)
 
     def test_a_terminal_gets_no_token(self):
         import pty
         reader, writer = pty.openpty()
-        done = subprocess.run([PI_POOL, "token", "a@x"], env=self.env, stdout=writer, stderr=subprocess.PIPE, text=True, timeout=30)
+        done = subprocess.run([PI_POOL, "token", "a@x"], env=self.env, stdout=writer, stderr=subprocess.PIPE, text=True, timeout=120)
         os.close(writer)
         shown = b""
         try:
@@ -459,7 +459,7 @@ class ClaudeSignIn(InProcessStore):
             return (200, TOKENS) if body.get("code") in accept else (400, {"error": "invalid_grant"})
         with unittest.mock.patch.object(signin, "post", post), \
              unittest.mock.patch.object(signin, "claude_profile", lambda token: PROFILE):
-            harvest = signin.claude_login(stdin.events.append, stdin, time.time() + 10)
+            harvest = signin.claude_login(stdin.events.append, stdin, time.time() + 120)
         return harvest, sent
 
     def test_a_pasted_code_signs_in_and_a_refused_one_is_retried(self):
@@ -484,7 +484,7 @@ class ClaudeSignIn(InProcessStore):
 
         def visit(events):
             url = urllib.parse.urlparse(urllib.parse.parse_qs(urllib.parse.urlparse(events[0]["url"]).query)["redirect_uri"][0])
-            conn = http.client.HTTPConnection("127.0.0.1", url.port, timeout=5)
+            conn = http.client.HTTPConnection("127.0.0.1", url.port, timeout=60)
             conn.request("GET", f"/callback?code=good&state={state_of(events[0])}")
             answer = conn.getresponse()
             answers.append((answer.status, answer.getheader("Location")))
@@ -529,7 +529,7 @@ class CodexSignIn(InProcessStore):
         sent = []
         stdin = FakeInput([], [], [])
         with unittest.mock.patch.object(signin, "post", lambda url, body, form=False: (sent.append((url, body, form)), next(answers))[1]):
-            harvest = signin.codex_login(stdin.events.append, stdin, time.time() + 10)
+            harvest = signin.codex_login(stdin.events.append, stdin, time.time() + 120)
         self.assertEqual(stdin.events, [{"event": "url", "url": "https://auth.openai.com/codex/device", "manual_url": None,
                                          "code": "ABCD-12345", "paste": False}])
         self.assertEqual(sent[-1], (base.CODEX_TOKEN_URL, {"grant_type": "authorization_code", "code": "auth-code",

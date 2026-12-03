@@ -38,11 +38,22 @@ async function rig(name: string, state: Record<string, unknown>, answers: Answer
   return { rt, server, pool };
 }
 
+/** The pool calls so far; none before the first hook run writes calls.jsonl. */
+function calls(pool: Rig): ReturnType<Rig["calls"]> {
+  try {
+    return pool.calls();
+  } catch {
+    return [];
+  }
+}
+
 
 test("Stop during the working-slot wait ends the turn as stopped, not as an error", async () => {
   const { rt, server, pool } = await rig("queue-stop", { queuedTimes: 1000 }, []);
   const prompt = rt.session.prompt("hi");
-  setTimeout(() => void rt.session.abort(), 1500);
+  // Stop once the run has asked for its working slot, so the Stop lands in the wait and not before it.
+  while (!calls(pool).some(c => c.argv[1] === "admit")) await new Promise(resolve => setTimeout(resolve, 20));
+  void rt.session.abort();
   await prompt;
   const last = rt.session.messages.at(-1) as { role?: string; stopReason?: string; errorMessage?: string };
   assert.equal(server.seen.length, 0, "no request went out");

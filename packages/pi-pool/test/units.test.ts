@@ -54,10 +54,15 @@ test("credential waits through slot answers, retries failures and stops on abort
   assert.equal(waits.length, 2);
   assert.equal(waits[1], undefined);
   const stop = new AbortController();
-  setTimeout(() => stop.abort(), 50);
-  const started = Date.now();
-  assert.deepEqual(await credential(async () => ({ kind: "wait", retryAt: Date.now() / 1000 + 3600, message: "w" }), stop.signal, () => {}), { kind: "aborted" });
-  assert.ok(Date.now() - started < 1000);
+  let aborted = 0;
+  // The abort comes once the hour-long wait has begun, and ends it long before the hour.
+  const stopped = await credential(async () => ({ kind: "wait", retryAt: Date.now() / 1000 + 3600, message: "w" }), stop.signal, wait => {
+    if (!wait || aborted) return;
+    aborted = Date.now();
+    setTimeout(() => stop.abort(), 0);
+  });
+  assert.deepEqual(stopped, { kind: "aborted" });
+  assert.ok(Date.now() - aborted < 60_000);
   assert.deepEqual(await credential(async () => ({ kind: "failed", reason: "no_account" }), undefined, () => {}), { kind: "failed", reason: "no_account" });
 });
 

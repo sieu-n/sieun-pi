@@ -140,7 +140,7 @@ sys.exit(int(os.environ["FAKE_WAKE_CODE"]))
         os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
         self.record = os.path.join(folder, "prime-calls.jsonl")
 
-    def calls(self, n, timeout=15):
+    def calls(self, n, timeout=120):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if os.path.exists(self.record):
@@ -167,7 +167,7 @@ class Cli(unittest.TestCase):
 
     def run_cli(self, *args, env=None):
         done = subprocess.run(["/usr/bin/python3", "-B", os.path.join(SOURCE, "bin", "pi-pool"), *args],
-                              env=env or self.env, capture_output=True, text=True, timeout=30)
+                              env=env or self.env, capture_output=True, text=True, timeout=120)
         if done.returncode:
             raise AssertionError(done.stderr or done.stdout)
         return json.loads(done.stdout.splitlines()[-1]) if args[0] != "set" else None
@@ -175,11 +175,11 @@ class Cli(unittest.TestCase):
     def admit(self, session, tree):
         return self.run_cli("admit", session, "--tree", tree, "--pid", str(ME))
 
-    def log(self, event):
-        deadline = time.monotonic() + 15
+    def log(self, event, session=None):
+        deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             with open(os.path.join(self.dir, "pi-pool.log")) as f:
-                got = [json.loads(x) for x in f if f'"{event}"' in x]
+                got = [e for e in (json.loads(x) for x in f if f'"{event}"' in x) if session in (None, e.get("session"))]
             if got:
                 return got
             time.sleep(0.1)
@@ -213,7 +213,8 @@ class Cli(unittest.TestCase):
         [call] = self.prime.calls(1)
         self.assertEqual(call, {"argv": ["wake", "job"], "lock_free": True, "internal": []})
         self.assertEqual(self.log("turn_wake")[0]["woke"], "park")
-        self.assertEqual([w["session"] for w in self.run_cli("queue", "--json")["working"]], ["job"])
+        with open(os.path.join(self.dir, "turns.json")) as f:
+            self.assertEqual(list(json.load(f)["working"]), ["job"])
 
     def test_a_failed_wake_puts_the_run_back_at_its_place_and_frees_the_slot(self):
         self.env.update(FAKE_WAKE_OUT='{"woke": "none"}', FAKE_WAKE_CODE="3")
@@ -223,9 +224,7 @@ class Cli(unittest.TestCase):
         self.run_cli("release", "blocker")
         self.prime.calls(1)
         self.assertEqual(self.log("turn_wake")[0]["woke"], "none")
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline and not self.run_cli("queue", "--json")["working"]:
-            time.sleep(0.1)
+        self.log("turn_admitted", session="late")
         view = self.run_cli("queue", "--json")
         self.assertEqual([w["session"] for w in view["working"]], ["late"], "the slot went to the next run")
         self.assertEqual([(q["session"], q["position"]) for q in view["queued"]], [("job", 1)])

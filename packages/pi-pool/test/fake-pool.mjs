@@ -27,6 +27,12 @@ if (argv[0] !== "--cli") {
   // modelWait: {<model>: <until epoch sec>}, a slot wait for a request on that model only, as the pool gives a tree whose
   // model only a full account serves. final: the pool ends the turn (no_model_room "fail"). switchModels: the token comes
   // from an account that lacks the model and lists these (no_model_room "switch").
+  // modelWaitSec: {<model>: <seconds>} starts that model's wait at its first vend, as waitSec does for waitUntil.
+  const waitModel = process.env.PI_POOL_MODEL ?? "";
+  if (state.modelWaitSec?.[waitModel] !== undefined && state.modelWait?.[waitModel] === undefined) {
+    state.modelWait = { ...state.modelWait, [waitModel]: now + state.modelWaitSec[waitModel] };
+    save();
+  }
   const modelUntil = state.modelWait?.[process.env.PI_POOL_MODEL ?? ""];
   if ((modelUntil ?? 0) > now) {
     process.stdout.write(JSON.stringify({ retryAt: modelUntil, message: "waiting for an account slot" }));

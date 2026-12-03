@@ -15,6 +15,11 @@ def setUpModule():
 
 TESTS = Path(__file__).resolve().parent
 CLI = TESTS.parent / "bin" / "pi-pool"
+# A wait that the test expects to end returns as soon as the run moves, so its limit only bounds a broken run. At 5 s,
+# runs on us-metal02 at load 230 to 420 (12-02, 12-03) failed 1 to 7 of these tests and stopped a pi-pool install.
+DONE_MS = 120_000
+# A wait that expects the run to sit in the queue is followed by a "queued" step, which returns once `queue --json` lists the
+# run, so a slow first ask cannot leave the next step (a lock, an abort, a snapshot) to run before the run queued.
 
 
 class Wiring(unittest.TestCase):
@@ -39,7 +44,7 @@ class Wiring(unittest.TestCase):
 
     def drive(self, *steps):
         done = subprocess.run(["node", str(TESTS / "queue_driver.mjs"), str(EXTENSION), json.dumps(steps)],
-                              env=self.env, capture_output=True, text=True, timeout=60)
+                              env=self.env, capture_output=True, text=True, timeout=600)
         if done.returncode:
             raise AssertionError(done.stdout + done.stderr)
         return json.loads(done.stdout.strip().splitlines()[-1])
@@ -48,7 +53,7 @@ class Wiring(unittest.TestCase):
         """Every prompt the daemon delivers reads as interactive, [job] notices and duty
         briefs included, so only the chat service's owner-turn marks the owner's."""
         run = self.drive({"op": "start", "name": "chat"}, {"op": "input", "name": "chat", "source": "interactive"},
-                         {"op": "context", "name": "chat"}, {"op": "wait", "name": "chat", "ms": 2500, "label": "notice"},
+                         {"op": "context", "name": "chat"}, {"op": "wait", "name": "chat", "ms": 2500, "label": "notice"}, {"op": "queued", "name": "chat"},
                          {"op": "queue", "label": "q"})
         self.assertIsNone(run["context"]["notice"], "the notice's run waits while the Mac is full")
         self.assertEqual([q["session"] for q in run["queues"]["q"]["queued"]], ["chat"])
@@ -56,7 +61,7 @@ class Wiring(unittest.TestCase):
     def test_the_chat_services_mark_runs_the_owners_prompt_at_once(self):
         self.cli("owner-turn", "chat")
         run = self.drive({"op": "start", "name": "chat"}, {"op": "context", "name": "chat"},
-                         {"op": "wait", "name": "chat", "ms": 5000, "label": "first"}, {"op": "queue", "label": "q"})
+                         {"op": "wait", "name": "chat", "ms": DONE_MS, "label": "first"}, {"op": "queue", "label": "q"})
         self.assertIsNotNone(run["context"]["first"])
         self.assertEqual({w["session"]: w["kind"] for w in run["queues"]["q"]["working"]}, {"blocker": "slot", "chat": "owner"})
 
@@ -66,12 +71,12 @@ class Wiring(unittest.TestCase):
         next one after it takes the slot back at once."""
         self.cli("release", "blocker")
         run = self.drive({"op": "start", "name": "job"}, {"op": "context", "name": "job"},
-                         {"op": "wait", "name": "job", "ms": 5000, "label": "first"},
+                         {"op": "wait", "name": "job", "ms": DONE_MS, "label": "first"},
                          {"op": "cli", "args": ["release", "job"]},
-                         {"op": "context", "name": "job"}, {"op": "wait", "name": "job", "ms": 5000, "label": "soon"},
+                         {"op": "context", "name": "job"}, {"op": "wait", "name": "job", "ms": DONE_MS, "label": "soon"},
                          {"op": "queue", "label": "lapsed"},
                          {"op": "clock", "ms": 5 * 60_000 + 1000},
-                         {"op": "context", "name": "job"}, {"op": "wait", "name": "job", "ms": 5000, "label": "later"},
+                         {"op": "context", "name": "job"}, {"op": "wait", "name": "job", "ms": DONE_MS, "label": "later"},
                          {"op": "queue", "label": "renewed"})
         self.assertIsNotNone(run["context"]["soon"])
         self.assertEqual(run["queues"]["lapsed"]["working"], [])
@@ -79,13 +84,13 @@ class Wiring(unittest.TestCase):
         self.assertEqual({w["session"]: w["kind"] for w in run["queues"]["renewed"]["working"]}, {"job": "slot"})
 
     def test_a_queued_run_waits_until_a_release_and_gives_its_slot_back_at_agent_end(self):
-        script = [{"op": "start", "name": "job"}, {"op": "input", "name": "job", "source": "rpc"},
-                  {"op": "context", "name": "job"}, {"op": "wait", "name": "job", "ms": 2500, "label": "full"}]
-        release = subprocess.Popen(["/bin/sh", "-c", f'sleep 4 && /usr/bin/python3 -B "{CLI}" release blocker'], env=self.env,
-                                   stdout=subprocess.DEVNULL)
-        run = self.drive(*script, {"op": "wait", "name": "job", "ms": 10000, "label": "freed"},
+        # The release runs as a step after the "full" wait, not on a timer started beside the driver: at load 230 a 4 s timer
+        # fired before the driver's run had asked, and the run never waited (install of 97525b28b, 12-03).
+        run = self.drive({"op": "start", "name": "job"}, {"op": "input", "name": "job", "source": "rpc"},
+                         {"op": "context", "name": "job"}, {"op": "wait", "name": "job", "ms": 2500, "label": "full"}, {"op": "queued", "name": "job"},
+                         {"op": "cli", "args": ["release", "blocker"]},
+                         {"op": "wait", "name": "job", "ms": DONE_MS, "label": "freed"},
                          {"op": "queue", "label": "running"}, {"op": "end", "name": "job"}, {"op": "queue", "label": "ended"})
-        release.wait()
         self.assertIsNone(run["context"]["full"], "a run waits while the Mac is full")
         self.assertIsNotNone(run["context"]["freed"])
         self.assertEqual(run["entries"], [{"session": "job", "type": "pi-pool-queue", "text": "Queued for a working slot, 1st of 1"}])
@@ -97,11 +102,11 @@ class Wiring(unittest.TestCase):
         5,799 s at the back of the line, because a steer ends the run after its model step and the next run asked anew."""
         self.cli("release", "blocker")
         run = self.drive({"op": "start", "name": "chat"}, {"op": "context", "name": "chat"},
-                         {"op": "wait", "name": "chat", "ms": 5000, "label": "first"},
+                         {"op": "wait", "name": "chat", "ms": DONE_MS, "label": "first"},
                          {"op": "cli", "args": ["admit", "other", "--tree", "O", "--pid", str(os.getpid())]},
                          {"op": "end", "name": "chat", "queued": True},
                          {"op": "cli", "args": ["admit", "late", "--tree", "L", "--pid", str(os.getpid())]},
-                         {"op": "context", "name": "chat"}, {"op": "wait", "name": "chat", "ms": 2500, "label": "next"},
+                         {"op": "context", "name": "chat"}, {"op": "wait", "name": "chat", "ms": 2500, "label": "next"}, {"op": "queued", "name": "chat"},
                          {"op": "queue", "label": "q"})
         self.assertIsNotNone(run["context"]["first"])
         self.assertIsNone(run["context"]["next"], "other took the slot the run let go")
@@ -112,12 +117,12 @@ class Wiring(unittest.TestCase):
         """A run with nothing queued whose session asks again after REASK_SEC (pool/turns.py) asks at the back."""
         self.cli("release", "blocker")
         run = self.drive({"op": "start", "name": "chat"}, {"op": "context", "name": "chat"},
-                         {"op": "wait", "name": "chat", "ms": 5000, "label": "first"},
+                         {"op": "wait", "name": "chat", "ms": DONE_MS, "label": "first"},
                          {"op": "cli", "args": ["admit", "other", "--tree", "O", "--pid", str(os.getpid())]},
                          {"op": "end", "name": "chat"},
                          {"op": "cli", "args": ["admit", "late", "--tree", "L", "--pid", str(os.getpid())]},
                          {"op": "sleep", "ms": 2500},
-                         {"op": "context", "name": "chat"}, {"op": "wait", "name": "chat", "ms": 2500, "label": "next"},
+                         {"op": "context", "name": "chat"}, {"op": "wait", "name": "chat", "ms": 2500, "label": "next"}, {"op": "queued", "name": "chat"},
                          {"op": "queue", "label": "q"})
         self.assertEqual([q["session"] for q in run["queues"]["q"]["queued"]], ["late", "chat"])
 
@@ -125,9 +130,9 @@ class Wiring(unittest.TestCase):
         """On 10-22 a chat stopped a queued child that Prime listed as a model stream, and the child went to the
         back of a queue of 179. The wait label lets Prime list the run as waiting with its place."""
         run = self.drive({"op": "start", "name": "job"}, {"op": "context", "name": "job"},
-                         {"op": "wait", "name": "job", "ms": 2500, "label": "queued"}, {"op": "queue", "label": "q"},
+                         {"op": "wait", "name": "job", "ms": 2500, "label": "queued"}, {"op": "queued", "name": "job"}, {"op": "queue", "label": "q"},
                          {"op": "cli", "args": ["release", "blocker"]},
-                         {"op": "wait", "name": "job", "ms": 5000, "label": "freed"})
+                         {"op": "wait", "name": "job", "ms": DONE_MS, "label": "freed"})
         self.assertIsNone(run["context"]["queued"])
         self.assertIsNotNone(run["context"]["freed"])
         self.assertEqual(run["waits"], [{"session": "job", "label": "a turn, place 1 of 1"}, {"session": "job", "label": None}])
@@ -135,32 +140,32 @@ class Wiring(unittest.TestCase):
     def test_a_new_ask_updates_the_place_in_the_wait(self):
         self.cli("admit", "first", "--pid", str(os.getpid()))
         run = self.drive({"op": "start", "name": "job"}, {"op": "context", "name": "job"},
-                         {"op": "wait", "name": "job", "ms": 2500, "label": "second"},
+                         {"op": "wait", "name": "job", "ms": 2500, "label": "second"}, {"op": "queued", "name": "job"},
                          {"op": "cli", "args": ["release", "first"]}, {"op": "clock", "ms": 31_000},
                          {"op": "wait", "name": "job", "ms": 3000, "label": "first"},
-                         {"op": "abort", "name": "job"}, {"op": "wait", "name": "job", "ms": 5000, "label": "stopped"})
+                         {"op": "abort", "name": "job"}, {"op": "wait", "name": "job", "ms": DONE_MS, "label": "stopped"})
         self.assertIsNone(run["context"]["second"])
         self.assertIsNone(run["context"]["first"])
         self.assertEqual([w["label"] for w in run["waits"]], ["a turn, place 2 of 2", "a turn, place 1 of 1", None])
 
     def test_stop_and_a_failed_pool_clear_the_wait(self):
         stopped = self.drive({"op": "start", "name": "job"}, {"op": "context", "name": "job"},
-                             {"op": "wait", "name": "job", "ms": 2000, "label": "queued"},
-                             {"op": "abort", "name": "job"}, {"op": "wait", "name": "job", "ms": 5000, "label": "stopped"})
+                             {"op": "wait", "name": "job", "ms": 2000, "label": "queued"}, {"op": "queued", "name": "job"},
+                             {"op": "abort", "name": "job"}, {"op": "wait", "name": "job", "ms": DONE_MS, "label": "stopped"})
         self.assertIsNotNone(stopped["context"]["stopped"])
         self.assertEqual([w["label"] for w in stopped["waits"]], ["a turn, place 1 of 1", None])
         with open(os.path.join(self.dir, "config.json"), "w") as f:
             json.dump({"agent_queue_on": "broken"}, f)
         failed = self.drive({"op": "start", "name": "other"}, {"op": "context", "name": "other"},
-                            {"op": "wait", "name": "other", "ms": 5000, "label": "open"})
+                            {"op": "wait", "name": "other", "ms": DONE_MS, "label": "open"})
         self.assertIsNotNone(failed["context"]["open"])
         self.assertEqual(failed["waits"][-1:], [{"session": "other", "label": None}])
 
     def test_a_prime_without_the_wait_api_still_queues_and_admits_the_run(self):
         run = self.drive({"op": "start", "name": "job", "waitApi": False}, {"op": "context", "name": "job"},
-                         {"op": "wait", "name": "job", "ms": 2500, "label": "queued"},
+                         {"op": "wait", "name": "job", "ms": 2500, "label": "queued"}, {"op": "queued", "name": "job"},
                          {"op": "cli", "args": ["release", "blocker"]},
-                         {"op": "wait", "name": "job", "ms": 5000, "label": "freed"}, {"op": "queue", "label": "running"})
+                         {"op": "wait", "name": "job", "ms": DONE_MS, "label": "freed"}, {"op": "queue", "label": "running"})
         self.assertIsNone(run["context"]["queued"])
         self.assertIsNotNone(run["context"]["freed"])
         self.assertEqual(run["waits"], [])
@@ -171,7 +176,7 @@ class Wiring(unittest.TestCase):
         """10-19 15:44:57Z Mac worker 6754cd3496ab died on an unhandled rejection when a wait of a reloaded
         instance called appendEntry (index.ts:619), and its chat and two jobs stopped until 16:17Z."""
         run = self.drive({"op": "start", "name": "job", "stale": True}, {"op": "context", "name": "job"},
-                         {"op": "wait", "name": "job", "ms": 4000, "label": "stale"}, {"op": "queue", "label": "q"})
+                         {"op": "wait", "name": "job", "ms": DONE_MS, "label": "stale"}, {"op": "queue", "label": "q"})
         self.assertIsNotNone(run["context"]["stale"], "the stale wait ends")
         self.assertEqual(run["entries"], [])
         self.assertEqual(run["queues"]["q"]["queued"], [], "the stale wait gave its queue entry back")
@@ -183,7 +188,7 @@ class Wiring(unittest.TestCase):
         probe = subprocess.Popen(["/bin/sh", "-c", f'sleep 2 && (pgrep -f "admi[t] waitless --wait" || true) > "{found}"'],
                                  stdout=subprocess.DEVNULL)
         run = self.drive({"op": "start", "name": "waitless"}, {"op": "context", "name": "waitless"},
-                         {"op": "wait", "name": "waitless", "ms": 3500, "label": "queued"}, {"op": "queue", "label": "q"})
+                         {"op": "wait", "name": "waitless", "ms": 3500, "label": "queued"}, {"op": "queued", "name": "waitless"}, {"op": "queue", "label": "q"})
         probe.wait()
         self.assertIsNone(run["context"]["queued"])
         self.assertEqual([e["session"] for e in run["queues"]["q"]["queued"]], ["waitless"])
@@ -194,11 +199,11 @@ class Wiring(unittest.TestCase):
         """At 14:45 KST on 10-16 a queued run's ask timed out on the busy flock, the run went on with no
         slot, and its entry was admitted 51 minutes later with nobody on it until the lease ran out."""
         run = self.drive({"op": "start", "name": "job"}, {"op": "context", "name": "job"},
-                         {"op": "wait", "name": "job", "ms": 2000, "label": "queued"},
-                         {"op": "lock", "ms": 9000}, {"op": "clock", "ms": 31_000},
-                         {"op": "wait", "name": "job", "ms": 9500, "label": "busy"}, {"op": "queue", "label": "after"},
+                         {"op": "wait", "name": "job", "ms": 2000, "label": "queued"}, {"op": "queued", "name": "job"},
+                         {"op": "lock"}, {"op": "clock", "ms": 31_000},
+                         {"op": "wait", "name": "job", "ms": 9500, "label": "busy"}, {"op": "unlock"}, {"op": "queue", "label": "after"},
                          {"op": "cli", "args": ["release", "blocker"]},
-                         {"op": "wait", "name": "job", "ms": 5000, "label": "freed"}, {"op": "queue", "label": "running"},
+                         {"op": "wait", "name": "job", "ms": DONE_MS, "label": "freed"}, {"op": "queue", "label": "running"},
                          {"op": "end", "name": "job"}, {"op": "queue", "label": "ended"})
         self.assertIsNone(run["context"]["queued"])
         self.assertIsNone(run["context"]["busy"], "a failed ask leaves the run waiting on its entry")
@@ -211,10 +216,10 @@ class Wiring(unittest.TestCase):
         """The ask fails on the busy lock and turns.json cannot be read, so the run goes with no slot; its
         entry, back in turns.json, is released at agent_end and never turns into an empty slot."""
         run = self.drive({"op": "start", "name": "job"}, {"op": "context", "name": "job"},
-                         {"op": "wait", "name": "job", "ms": 2000, "label": "queued"},
-                         {"op": "lock", "ms": 8000}, {"op": "move", "from": "turns.json", "to": "turns.away"},
-                         {"op": "wait", "name": "job", "ms": 9500, "label": "open"},
-                         {"op": "move", "from": "turns.away", "to": "turns.json"}, {"op": "queue", "label": "running"},
+                         {"op": "wait", "name": "job", "ms": 2000, "label": "queued"}, {"op": "queued", "name": "job"},
+                         {"op": "lock"}, {"op": "move", "from": "turns.json", "to": "turns.away"},
+                         {"op": "wait", "name": "job", "ms": DONE_MS, "label": "open"},
+                         {"op": "move", "from": "turns.away", "to": "turns.json"}, {"op": "unlock"}, {"op": "queue", "label": "running"},
                          {"op": "end", "name": "job"}, {"op": "queue", "label": "ended"})
         self.assertIsNone(run["context"]["queued"])
         self.assertIsNotNone(run["context"]["open"])
@@ -224,8 +229,8 @@ class Wiring(unittest.TestCase):
 
     def test_stop_drops_a_queued_run(self):
         run = self.drive({"op": "start", "name": "job"}, {"op": "context", "name": "job"},
-                         {"op": "wait", "name": "job", "ms": 2000, "label": "queued"}, {"op": "queue", "label": "before"},
-                         {"op": "abort", "name": "job"}, {"op": "wait", "name": "job", "ms": 5000, "label": "stopped"},
+                         {"op": "wait", "name": "job", "ms": 2000, "label": "queued"}, {"op": "queued", "name": "job"}, {"op": "queue", "label": "before"},
+                         {"op": "abort", "name": "job"}, {"op": "wait", "name": "job", "ms": DONE_MS, "label": "stopped"},
                          {"op": "queue", "label": "after"})
         self.assertIsNone(run["context"]["queued"])
         self.assertEqual([e["session"] for e in run["queues"]["before"]["queued"]], ["job"])
@@ -239,7 +244,7 @@ class Wiring(unittest.TestCase):
         with open(os.path.join(self.dir, "config.json"), "w") as f:
             json.dump({"agent_queue_on": "broken"}, f)
         run = self.drive({"op": "start", "name": "job"}, {"op": "context", "name": "job"},
-                         {"op": "wait", "name": "job", "ms": 5000, "label": "open"})
+                         {"op": "wait", "name": "job", "ms": DONE_MS, "label": "open"})
         self.assertIsNotNone(run["context"]["open"])
 
 if __name__ == "__main__":

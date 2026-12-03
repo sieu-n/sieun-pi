@@ -66,7 +66,7 @@ class Remote(unittest.TestCase):
         env = dict(os.environ, PI_POOL_DIR=holder)
         cls.server = subprocess.Popen([sys.executable, "-B", CLI, "serve"], env=env, stdin=subprocess.DEVNULL,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 120
         while True:
             try:
                 socket.create_connection(("127.0.0.1", cls.port), timeout=1).close()
@@ -79,7 +79,7 @@ class Remote(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.terminate()
-        cls.server.wait(10)
+        cls.server.wait(120)
         cls.server.stderr.close()
         shutil.rmtree(cls.root, True)
 

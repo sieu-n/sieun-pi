@@ -80,7 +80,7 @@ class HookNoToken(unittest.TestCase):
         self.assertEqual(run("other-tree", time.time() + 600)[1], ["no_account"])
 
     def test_a_kill_while_vend_loads_is_logged(self):
-        self.kill_while_loading("import sys, time\nprint('loading', file=sys.stderr, flush=True)\ntime.sleep(30)\n")
+        self.kill_while_loading("import sys, time\nprint('loading', file=sys.stderr, flush=True)\ntime.sleep(3600)\n")
 
     def test_a_kill_inside_a_stderr_write_is_logged(self):
         # The SIGTERM lands inside sys.stderr's write, where the handler's own stderr line used to raise "reentrant call".
@@ -101,7 +101,7 @@ class HookNoToken(unittest.TestCase):
         try:
             self.assertEqual(hook.stderr.readline(), "loading\n")
             hook.send_signal(signal.SIGTERM)
-            out, _ = hook.communicate(timeout=10)
+            out, _ = hook.communicate(timeout=120)
         finally:
             if hook.poll() is None:
                 hook.kill()

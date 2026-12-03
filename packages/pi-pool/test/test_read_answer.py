@@ -66,11 +66,13 @@ class UsageReadAnswer(unittest.TestCase):
 
     def test_a_429_reads_as_rate_limited_with_the_providers_retry_time(self):
         self.answers = [(429, {}, {"Retry-After": "464"})]
+        before = time.time()
         out = self.read()
+        after = time.time()
         self.assertEqual(out["reason"], "Anthropic rate limited usage reads (429)")
         row = self.row()
         self.assertEqual(row["read_error"], "Anthropic rate limited usage reads (429)")
-        self.assertAlmostEqual(row["usage_retry_at"], time.time() + 464, delta=5)
+        self.assertTrue(before + 464 - 1 <= row["usage_retry_at"] <= after + 464 + 1, (before, row["usage_retry_at"], after))
 
     def test_a_refused_read_asks_the_profile_and_the_row_names_why_anthropic_refuses_the_account(self):
         """11-29: the profile answered 200 for 12 refused accounts and named the reason on each: past_due on 4,

@@ -106,27 +106,31 @@ class ClaudeReads(Store):
         self.assertIn("lastProbeAt", self.record("anthropic", "a"))
 
     def test_a_rate_limit_is_kept_and_honoured_until_it_ends(self):
-        self.bodies["token-a"] = usage.RateLimited(time.time() + 600)
+        until = time.time() + 600
+        self.bodies["token-a"] = usage.RateLimited(until)
         self.assertFalse(self.read("anthropic", "a")["ok"])
         self.bodies["token-a"] = CLAUDE
         out = self.read("anthropic", "a")
         self.assertFalse(out["ok"])
         self.assertIn("rate limited", out["reason"])
-        self.assertAlmostEqual(out["retry_at"], time.time() + 600, delta=5)
+        self.assertAlmostEqual(out["retry_at"], until, delta=1)
 
     def test_a_manual_read_is_sent_while_a_rate_limit_runs_and_lands_the_answer(self):
         account = next(a for a in registry.load_index("anthropic") if a.id == "a")
         self.bodies["token-a"] = usage.RateLimited(time.time() + 3600)
         self.read("anthropic", "a")
-        self.bodies["token-a"] = usage.RateLimited(time.time() + 464)
+        until = time.time() + 464
+        self.bodies["token-a"] = usage.RateLimited(until)
         out = usage.read_account("anthropic", account, base.config(), manual=True)
-        self.assertEqual((out["ok"], out["retry_at"]), (False, round(time.time() + 464)))
-        self.assertAlmostEqual(self.record("anthropic", "a")["usageRetryAt"] / 1000, time.time() + 464, delta=5)
+        self.assertEqual((out["ok"], out["retry_at"]), (False, round(until)))
+        self.assertAlmostEqual(self.record("anthropic", "a")["usageRetryAt"] / 1000, until, delta=1)
         self.bodies["token-a"] = CLAUDE
+        before = time.time()
         self.assertTrue(usage.read_account("anthropic", account, base.config(), manual=True)["ok"])
+        after = time.time()
         rec = self.record("anthropic", "a")
         self.assertNotIn("usageRetryAt", rec)
-        self.assertAlmostEqual(rec["lastUsageAt"] / 1000, time.time(), delta=5)
+        self.assertTrue(before - 1 <= rec["lastUsageAt"] / 1000 <= after + 1, (before, rec["lastUsageAt"], after))
 
     def test_a_model_row_missing_from_a_later_body_is_kept(self):
         self.bodies["token-a"] = CLAUDE
