@@ -1044,9 +1044,9 @@ def vend(provider):
     A tree that waits gets its own account while the provider refuses it, so the
     request comes back as a 429 that writes no cache and `pi-pool limited` hands
     the extension the slot time. With no such account, for a caller that sleeps
-    on exit 75 (`waits_on_exit_75`), or when that account would bill credits instead of refusing
-    (`bills_credits`), the hook exits non-zero with no token, and the extension
-    or the durable provider turns that failure into the same wait.
+    on exit 75 (`waits_on_exit_75`), when that account would bill credits instead of refusing
+    (`bills_credits`), or when the pool already holds that account's 429, the hook exits non-zero
+    with no token, and the extension or the durable provider turns that failure into the same wait.
     """
     from . import remote
     deadline = time.monotonic() + remote.TOKEN_WAIT_SEC
@@ -1135,7 +1135,11 @@ def vend(provider):
                   if d.reason == "cooldown" else d.reason)
         raise RuntimeError(f"pinned {provider} account {label}: {reason}")
     if isinstance(d, sched.Wait):
-        if d.vend is not None and not waits_on_exit_75(key) and not bills_credits(provider, d.vend):
+        # An account whose 429 the pool already holds gets no request: it would only come back 429 again. From 11-25 19:30Z
+        # to 12-02 19:35Z, 2,268 of 2,751 Prime and Pi session 429 reports came over a minute after the pool put that
+        # account's 429 on file, 35 at a time when one slot_wake woke every parked session of a tree (01a23759, p545).
+        if (d.vend is not None and not waits_on_exit_75(key) and not bills_credits(provider, d.vend)
+                and d.vend.limited_until <= now):
             try:
                 token, _ = credential_for(d.vend, cfg)
             except Exception as e:

@@ -922,7 +922,7 @@ class SwitchLog(unittest.TestCase):
     def test_a_durable_tree_that_waits_for_a_cell_gets_no_token_of_the_account_it_left(self):
         """10-29: pi-durable:72ba1ed2 waited from 07:59Z to 10:12Z for a krenerd77 cell with room on krenerd77. Each ask took a
         claude8 token, whose request came back 429 a minute later, since its provider waits for a slot only on exit 75."""
-        accounts = [acct("a", five=21), acct("b", five=40, limited_until=NOW + 300)]
+        accounts = [acct("a", five=21), acct("b", five=100)]
         for key in (KEY, tree_key("pi-durable:72ba1ed2")):
             with self.subTest(tree=key.key):
                 state = empty_state()
@@ -936,6 +936,20 @@ class SwitchLog(unittest.TestCase):
                     self.assertGreater(wait.exception.slot_at, NOW)
                 self.assertEqual(state["sessions"][key.key]["wait"][P]["account"], "a")
                 self.assertEqual(state["sessions"][key.key]["vends"][P]["account_id"], "b")
+
+    def test_a_prime_tree_gets_no_token_of_an_account_whose_429_the_pool_holds_p545(self):
+        """12-02: Prime tree 01a23759 waited for a claude-virev8 cell while the pool held claude-virev19's 429 until 22:00Z.
+        Each slot_wake woke its 35 parked sessions, and each took a claude-virev19 token and sent a request that came back
+        429: 187 limited reports from 17:32Z to 22:00Z. A refused account with no 429 on file still gets the request that
+        finds its reset (test_a_durable_tree_that_waits_for_a_cell_gets_no_token_of_the_account_it_left)."""
+        state = empty_state()
+        put(state, KEY, on="b")
+        state["providers"][P]["admissions"] = {"a": [[NOW, "busy"]]}
+        with self.assertRaises(base.SlotWait) as wait:
+            self.run_vend(state, [acct("a", five=21), acct("b", five=40, limited_until=NOW + 300)], KEY)
+        self.assertGreater(wait.exception.slot_at, NOW)
+        self.assertEqual(state["sessions"][KEY.key]["wait"][P]["account"], "a")
+        self.assertEqual(state["sessions"][KEY.key]["vends"][P]["account_id"], "b")
 
     def test_a_waiting_tree_on_a_spent_codex_account_gets_no_token(self):
         """10-30 to 11-02: tree 01a14210 parked on sieunpark77, whose Codex week read 100%, took its token at each turn, and
@@ -956,7 +970,7 @@ class SwitchLog(unittest.TestCase):
         """11-10 to 11-12: 01a17e5d, a Pi session in pi-host, took a krenerd77 token at each ask while it waited for a cell
         and sent 1,884 requests that came back 429, one a minute, since Pi waits for a slot only on exit 75. A session of
         another machine, which `pi-pool serve` runs with PI_POOL_REMOTE off, keeps the token."""
-        accounts = [acct("a", five=21), acct("b", five=40, limited_until=NOW + 300)]
+        accounts = [acct("a", five=21), acct("b", five=100)]
         key = tree_key("01a17e5d")
         for remote_off, waits in ((None, True), ("off", False)):
             env = {"PI_POOL_SESSION_KEY": json.dumps({"key": key.key, "uuid": key.key, "active": key.key})}
