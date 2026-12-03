@@ -228,7 +228,7 @@ export function emailMetrics(sources: Sources, now: number, previous: EmailState
 
 /** Runs a program with no shell and gives its stdout. */
 export type Exec = (file: string, args: readonly string[], options?: { cwd?: string }) => Promise<string>;
-export interface EmailDeps { exec: Exec; fetch: typeof fetch; now: () => number; env: Record<string, string>; resendKey?: string }
+export interface EmailDeps { exec: Exec; fetch: typeof fetch; now: () => number; env: Record<string, string>; resendKey?: string; sleep?: (ms: number) => Promise<void> }
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error)).replace(/re_[A-Za-z0-9_]+|sbp_[A-Za-z0-9]+/g, "***");
 const resendTime = (value: string): number => Date.parse(value.replace(" ", "T").replace(/\+00$/, "Z"));
@@ -287,11 +287,23 @@ export async function markSoftBounces(deps: EmailDeps, key: string, sends: Send[
   }
 }
 
+/**
+ * The d3 run of 2026-12-03 01:00Z got an HTML HTTP 502 page from api.supabase.com on both of its queries, and the same run started by hand
+ * about 60 s later read clean. So a 502, 503 or 504 waits SUPABASE_RETRY_MS and asks once more; a second failure counts as a failed source.
+ */
+const SUPABASE_RETRY_MS = 60_000;
+
 async function query<T>(deps: EmailDeps, sql: string): Promise<T[]> {
   const token = deps.env.SUPABASE_ACCESS_TOKEN;
   if (!token) throw new Error(`SUPABASE_ACCESS_TOKEN is not set in ${REPO}/scripts/seo-agent/.env`);
-  const response = await deps.fetch(`https://api.supabase.com/v1/projects/${PROJECT}/database/query`, { method: "POST",
+  const ask = () => deps.fetch(`https://api.supabase.com/v1/projects/${PROJECT}/database/query`, { method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ query: sql, read_only: true }) });
+  let response = await ask();
+  if ([502, 503, 504].includes(response.status)) {
+    await response.body?.cancel();
+    await (deps.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms))))(SUPABASE_RETRY_MS);
+    response = await ask();
+  }
   const body = await response.text();
   if (!response.ok) throw new Error(`Supabase SQL gave HTTP ${response.status}: ${body.slice(0, 200)}`);
   return JSON.parse(body) as T[];
