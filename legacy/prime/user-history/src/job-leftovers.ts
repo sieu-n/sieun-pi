@@ -11,6 +11,7 @@ import type { RawProcess } from "./mac-usable-watch.ts";
 import { stopOrphanServices } from "./orphan-services.ts";
 import { removeTree, walkTree } from "./walk-tree.ts";
 import { isMain } from "./main-module.ts";
+import { CHECKOUT_ROOTS } from "../../../../packages/pi-host/src/durable/fence.ts";
 
 /**
  * What a job leaves behind once it is gone, and the stop of it. On 10-15 at 00:45Z a deleted job's nohup'd runner.py went on to start a 30 GB
@@ -139,9 +140,11 @@ export async function sessionTree(dir: string): Promise<{ sessions: string[]; tr
 export const OWNED_FILE = "owned.json";
 /**
  * The folders an owned path must lie strictly below; a path in the home folder must lie below one of them there, even when the home lies in
- * /tmp. ~/work is one since 10-20, when 5 trees there over 0.5 GB on us-metal02 held builds and clones no record could name.
+ * /tmp. ~/work is one since 10-20, when 5 trees there over 0.5 GB on us-metal02 held builds and clones no record could name. The checkout
+ * copy roots of pi-host's fence (`CHECKOUT_ROOTS`) are ones since 12-03, so a blind run's driver can own the copy it makes there (p551).
+ * board.own reads the same list (skills/board `_owned_roots`), and pi-host test owned-checkout-root.test.ts fails when the two differ.
  */
-export const ownedRoots = (): readonly string[] => ["/tmp", join(homedir(), "scratch"), join(homedir(), "work"), artifactsRoot()];
+export const ownedRoots = (): readonly string[] => ["/tmp", join(homedir(), "scratch"), join(homedir(), "work"), artifactsRoot(), ...CHECKOUT_ROOTS];
 const UNIT = /^[A-Za-z0-9:_.@-]{1,200}\.(service|scope|timer)$/;
 const HOST_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 /** A path on another box as a record names it: below that box's home (`~/`) or its /tmp, with no `..` part. */

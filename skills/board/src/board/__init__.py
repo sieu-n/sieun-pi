@@ -552,8 +552,9 @@ _OWNED_FILE = "owned.json"
 
 
 def _owned_roots() -> list[str]:
-    """The folders an owned path must lie strictly below, as the chat service's job end reads them (src/job-leftovers.ts OWNED_ROOTS)."""
-    return ["/tmp", str(Path.home() / "scratch"), str(Path.home() / "work"), str(_agent_dir() / "session-artifacts")]
+    """The folders an owned path must lie strictly below, as a job's end reads them (legacy/prime/user-history/src/job-leftovers.ts
+    ownedRoots, whose last ones are pi-host fence.ts CHECKOUT_ROOTS); pi-host test owned-checkout-root.test.ts fails when the two differ."""
+    return ["/tmp", str(Path.home() / "scratch"), str(Path.home() / "work"), str(_agent_dir() / "session-artifacts"), "/drive2/sieun/checkouts"]
 
 
 def _hosts() -> list[dict]:
@@ -602,7 +603,7 @@ def own(*paths: str, unit: str | None = None, host: str | None = None) -> str:
     When the job is deleted or archived, the chat service stops the recorded units and deletes the recorded paths that no process uses, and
     nothing else: a path a transcript or a command only names is never deleted. Record only what is yours to throw away, such as a git archive
     export, a rig or a systemd-run unit, never a report, evidence or a helper another job runs, and keep reports and evidence under ~/work/<job>/.
-    A path must lie below /tmp, ~/scratch, ~/work or ~/.prime/agent/session-artifacts. `host` names the box (a hosts.json name such as
+    A path must lie below /tmp, ~/scratch, ~/work, ~/.prime/agent/session-artifacts or /drive2/sieun/checkouts. `host` names the box (a hosts.json name such as
     "us-metal02", or an ssh target) where the paths lie when this session made them there over ssh; that box deletes them at the job's end.
     """
     folder = Path(os.environ.get("RLM_SESSION_DIR", ""))

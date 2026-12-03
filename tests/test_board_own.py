@@ -70,6 +70,22 @@ class BoardOwnTests(unittest.TestCase):
                 board.own("~/scratch/local-tree", host="here")
                 self.assertIn(str(home / "scratch/local-tree"), json.loads((session / "owned.json").read_text())["paths"])
 
+    def test_own_takes_a_checkout_copy_below_drive2_checkouts_and_never_the_root(self):
+        """12-03 (p551): a blind run's driver makes its checkout copy under /drive2/sieun/checkouts/<word>-<nn>/<repo>, and own() refused it."""
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            session = home / ".prime/agent/session-artifacts/01a14210-4e7d-72c3-aa67-e3d476f4e728/sub-5517f00d"
+            session.mkdir(parents=True)
+            with patch.dict(os.environ, {"HOME": str(home), "RLM_SESSION_DIR": str(session)}), patch.object(Path, "home", return_value=home):
+                os.environ.pop("PRIME_AGENT_CODING_AGENT_DIR", None)
+                os.environ.pop("PI_CODING_AGENT_DIR", None)
+                board = load_board()
+                board.own("/drive2/sieun/checkouts/x/y")
+                self.assertEqual(json.loads((session / "owned.json").read_text())["paths"], ["/drive2/sieun/checkouts/x/y"])
+                for refused in ["/drive2/sieun/checkouts", "/drive2/sieun/checkouts/", "/drive2/sieun/other", "/drive2/sieun/checkouts/../other/x"]:
+                    with self.assertRaises(ValueError, msg=refused):
+                        board.own(refused)
+
 
 if __name__ == "__main__":
     unittest.main()

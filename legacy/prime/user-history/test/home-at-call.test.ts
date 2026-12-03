@@ -32,7 +32,7 @@ test("a module loaded under one HOME writes under the HOME of the test that runs
     bridgeDir: bridgeDir(),
     artifacts: artifactsRoot(),
     cleared: clearedFile(),
-    owned: ownedRoots().filter(root => root !== "/tmp").join(" "),
+    owned: ownedRoots().filter(root => root !== "/tmp" && !root.startsWith("/drive2/")).join(" "),
     wiki: wikiContentDir(),
     orphans: orphanServicesDir(),
   };
