@@ -5,6 +5,9 @@
 // It checks the pushed commit and copies no repo (c193): every file of the program that the commit tracks reads as the commit holds it, and a file it lacks does not exist.
 // On 12-02 23:12 KST an earlier version read files the commit shared with the tree from disk, and another job's save during the check failed a clean push.
 // It runs only when the pushed commits change a file of that program, a TypeScript file they delete, or the tsconfig.
+// Each run stores every path the compiler asked about and the result, keyed by a hash of those paths at the commit. A push whose
+// commit hashes the same reuses the result in seconds: on 12-03 four pushes of one job lost the race to main while the check ran,
+// and the job then pushed with --no-verify.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -81,6 +84,22 @@ export function commitView(cwd, commit) {
     onDisk.set(file, found);
     return found;
   };
+  const entries = (dir) => {
+    const own = children.get(dir);
+    const files = new Set(own?.files);
+    const directories = new Set(own?.directories);
+    let found = [];
+    try { found = readdirSync(dir, { withFileTypes: true }); } catch {}
+    for (const entry of found) {
+      const full = path.join(dir, entry.name);
+      if (!fromDisk(full)) continue;
+      let stat = entry;
+      if (entry.isSymbolicLink()) try { stat = statSync(full); } catch { continue; }
+      if (stat.isDirectory()) directories.add(entry.name);
+      else if (stat.isFile()) files.add(entry.name);
+    }
+    return { files: [...files], directories: [...directories] };
+  };
   const texts = new Map();
   const read = (file) => {
     const sha = blobs.get(file);
@@ -94,35 +113,39 @@ export function commitView(cwd, commit) {
     texts.set(file, text);
     return text;
   };
-  return { blobs, children, fromDisk, read };
+  return { blobs, children, fromDisk, entries, read };
 }
 
-/** A compiler host and config host that read the commit through `view`. */
-function commitHost(options, view) {
+/**
+ * A compiler host and config host that read the commit through `view`.
+ * Each path it is asked about goes into `probes` as its kind and the path: f for a file, d for a directory, l for a listing.
+ */
+function commitHost(options, view, probes) {
   const host = ts.createIncrementalCompilerHost(options);
-  const fileExists = (file) => view.blobs.has(file) || (view.fromDisk(file) && ts.sys.fileExists(file));
-  const directoryExists = (dir) => view.children.has(dir) || (view.fromDisk(dir) && ts.sys.directoryExists(dir));
+  const note = (kind, file) => {
+    if (probes && file !== options.tsBuildInfoFile) probes.add(kind + file);
+  };
+  const fileExists = (file) => {
+    note("f", file);
+    return view.blobs.has(file) || (view.fromDisk(file) && ts.sys.fileExists(file));
+  };
+  const readFile = (file) => {
+    note("f", file);
+    return view.read(file);
+  };
+  const directoryExists = (dir) => {
+    note("d", dir);
+    return view.children.has(dir) || (view.fromDisk(dir) && ts.sys.directoryExists(dir));
+  };
   const entries = (dir) => {
-    const own = view.children.get(dir);
-    const files = new Set(own?.files);
-    const directories = new Set(own?.directories);
-    let found = [];
-    try { found = readdirSync(dir, { withFileTypes: true }); } catch {}
-    for (const entry of found) {
-      const full = path.join(dir, entry.name);
-      if (!view.fromDisk(full)) continue;
-      let stat = entry;
-      if (entry.isSymbolicLink()) try { stat = statSync(full); } catch { continue; }
-      if (stat.isDirectory()) directories.add(entry.name);
-      else if (stat.isFile()) files.add(entry.name);
-    }
-    return { files: [...files], directories: [...directories] };
+    note("l", dir);
+    return view.entries(dir);
   };
   const readDirectory = (root, extensions, excludes, includes, depth) =>
     ts.matchFiles(root, extensions, excludes, includes, ts.sys.useCaseSensitiveFileNames, ts.sys.getCurrentDirectory(), depth, entries, (p) => p);
   Object.assign(host, {
     fileExists,
-    readFile: view.read,
+    readFile,
     directoryExists,
     readDirectory,
     getDirectories: (dir) => entries(dir).directories,
@@ -137,18 +160,17 @@ function commitHost(options, view) {
  */
 const buildInfo = (configPath) => path.join(process.env.XDG_CACHE_HOME || path.join(homedir(), ".cache"), "sieun-pi-push", `server-${createHash("sha1").update(configPath).digest("hex").slice(0, 12)}.tsbuildinfo`);
 
-/** The commit's server program: its file names and its diagnostics on demand. */
-export function serverProgram(cwd, commit) {
+/** The commit's server program: its file names and its diagnostics on demand. Each path the compiler asks about goes into `probes`. */
+export function serverProgram(cwd, commit, view = commitView(cwd, commit), probes = undefined) {
   loadTs();
-  const view = commitView(cwd, commit);
   const configPath = path.join(cwd, TSCONFIG);
-  const configHost = commitHost({}, view);
+  const configHost = commitHost({}, view, probes);
   const configText = configHost.readFile(configPath);
   if (configText === undefined) return null;
   const json = ts.parseConfigFileTextToJson(configPath, configText);
   const config = ts.parseJsonConfigFileContent(json.config ?? {}, { ...configHost, useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames, onUnRecoverableConfigFileDiagnostic: () => {} }, path.dirname(configPath), undefined, configPath);
   const options = { ...config.options, incremental: true, tsBuildInfoFile: buildInfo(configPath) };
-  const host = commitHost(options, view);
+  const host = commitHost(options, view, probes);
   host.writeFile = (file, text) => {
     mkdirSync(path.dirname(file), { recursive: true });
     const temp = `${file}.${process.pid}`;
@@ -166,22 +188,98 @@ export function serverProgram(cwd, commit) {
   };
 }
 
-/** The refusal for one pushed tip, or null when it passes or the push touches no file of the program. */
+/**
+ * Past checks, newest first: the paths each one's compiler asked about, a hash of what they held, its program files and its result.
+ * A commit whose same paths hash the same compiles the same program from the same bytes, so it gets the same result.
+ * The hash also covers this hook's own source, and the size and mtime of each file read from outside git, such as node_modules.
+ */
+const inputsFile = (configPath) => buildInfo(configPath).replace(/\.tsbuildinfo$/, ".inputs.json");
+const KEEP = 8;
+const hookSource = readFileSync(fileURLToPath(import.meta.url));
+
+function probeValue(view, probe) {
+  const kind = probe[0];
+  const file = probe.slice(1);
+  if (kind === "l") {
+    const { files, directories } = view.entries(file);
+    return `${files.sort().join("/")}|${directories.sort().join("/")}`;
+  }
+  if (!view.fromDisk(file)) return kind === "f" ? (view.blobs.get(file) ?? "-") : view.children.has(file) ? "d" : "-";
+  try {
+    const stat = statSync(file);
+    if (kind === "d") return stat.isDirectory() ? "d" : "-";
+    return stat.isFile() ? `${stat.size}:${stat.mtimeMs}` : "-";
+  } catch {
+    return "-";
+  }
+}
+
+export function inputsDigest(view, probes) {
+  const hash = createHash("sha1").update(hookSource);
+  for (const probe of probes) hash.update(`\0${probe}\0${probeValue(view, probe)}`);
+  return hash.digest("hex");
+}
+
+function readRecords(file) {
+  try {
+    const records = JSON.parse(readFileSync(file, "utf8"));
+    return Array.isArray(records) ? records : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecord(file, record) {
+  const records = [record, ...readRecords(file).filter((r) => r.digest !== record.digest)].slice(0, KEEP);
+  mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}`;
+  writeFileSync(temp, JSON.stringify(records));
+  renameSync(temp, file);
+}
+
+const compiles = (count) => `${count} file${count === 1 ? "" : "s"} ${TSCONFIG} compiles`;
+
+const refusal = (tip, result) => [
+  `pre-push: refused ${tip.slice(0, 9)}, because apps/chat's server typecheck (tsc --noEmit -p ${TSCONFIG}) fails on it with ${result.count} error${result.count === 1 ? "" : "s"}, and a main that fails it stops every chat app release:`,
+  ...result.text.trimEnd().split("\n").map((line) => `  ${line}`),
+  "",
+].join("\n");
+
+/**
+ * The verdict for one pushed tip: a refusal, or null when it passes or the push touches no file of the program, and a one-line note.
+ * A past check whose paths hash the same at `tip` answers in seconds; otherwise the program is built from the commit as before.
+ */
 export function checkTip(cwd, tip, changed) {
   const relevant = changed.filter((file) => MAYBE_TS.test(file));
-  if (relevant.length === 0) return null;
-  const program = serverProgram(cwd, tip);
-  if (program === null) return null;
+  if (relevant.length === 0) return { refusal: null, note: "pre-push: no type check, because the push changes no TypeScript or JSON file" };
+  const view = commitView(cwd, tip);
+  const configPath = path.join(cwd, TSCONFIG);
+  const store = inputsFile(configPath);
+  const past = readRecords(store).find((record) => record.digest === inputsDigest(view, record.probes));
+  if (past) {
+    const read = new Set(past.probes.filter((probe) => probe[0] === "f" && probe.startsWith(`f${cwd}${path.sep}`)).map((probe) => path.relative(cwd, probe.slice(1))));
+    if (!relevant.some((file) => file === TSCONFIG || read.has(file))) return { refusal: null, note: `pre-push: no type check, because the push changes none of the ${compiles(past.files.length)}` };
+    if (past.result) {
+      const same = `the ${compiles(past.files.length)} hold the same bytes as at ${past.commit.slice(0, 9)}, checked before`;
+      return past.result.count === 0
+        ? { refusal: null, note: `pre-push: type check passed from cache, because ${same}` }
+        : { refusal: refusal(tip, past.result), note: `pre-push: type check failed from cache, because ${same}` };
+    }
+  }
+  const probes = new Set();
+  const program = serverProgram(cwd, tip, view, probes);
+  if (program === null) return { refusal: null, note: null };
+  const files = [...program.files].filter((file) => file.startsWith(cwd + path.sep) && !view.fromDisk(file)).map((file) => path.relative(cwd, file));
   const deletedTs = (file) => TS_FILE.test(file) && git(["ls-tree", "--full-tree", "--name-only", tip, "--", file], cwd).trim() === "";
-  if (!relevant.some((file) => file === TSCONFIG || program.files.has(path.join(cwd, file)) || deletedTs(file))) return null;
-  const errors = program.diagnostics().filter((d) => d.category === ts.DiagnosticCategory.Error);
-  if (errors.length === 0) return null;
-  const text = ts.formatDiagnostics(errors, { getCanonicalFileName: (f) => f, getCurrentDirectory: () => cwd, getNewLine: () => "\n" });
-  return [
-    `pre-push: refused ${tip.slice(0, 9)}, because apps/chat's server typecheck (tsc --noEmit -p ${TSCONFIG}) fails on it with ${errors.length} error${errors.length === 1 ? "" : "s"}, and a main that fails it stops every chat app release:`,
-    ...text.trimEnd().split("\n").map((line) => `  ${line}`),
-    "",
-  ].join("\n");
+  let result = null;
+  if (relevant.some((file) => file === TSCONFIG || program.files.has(path.join(cwd, file)) || deletedTs(file))) {
+    const errors = program.diagnostics().filter((d) => d.category === ts.DiagnosticCategory.Error);
+    result = { count: errors.length, text: errors.length === 0 ? "" : ts.formatDiagnostics(errors, { getCanonicalFileName: (f) => f, getCurrentDirectory: () => cwd, getNewLine: () => "\n" }) };
+  }
+  const sorted = [...probes].sort();
+  saveRecord(store, { digest: inputsDigest(view, sorted), commit: tip, probes: sorted, files, result });
+  if (result === null) return { refusal: null, note: `pre-push: no type check, because the push changes none of the ${compiles(files.length)}` };
+  return { refusal: result.count === 0 ? null : refusal(tip, result), note: null };
 }
 
 /** Every refusal for the push: one typecheck of each pushed tip. */
@@ -191,8 +289,9 @@ export function checkPush(cwd, remote, input) {
     const tip = line.split(" ")[1];
     if (!tip || /^0+$/.test(tip)) continue;
     const changed = rangePaths(cwd, pushedCommits(cwd, remote, line));
-    const problem = checkTip(cwd, tip, changed);
-    if (problem) problems.push(problem);
+    const { refusal, note } = checkTip(cwd, tip, changed);
+    if (note) process.stderr.write(`${note}\n`);
+    if (refusal) problems.push(refusal);
   }
   return problems;
 }

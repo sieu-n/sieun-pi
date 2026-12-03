@@ -83,7 +83,7 @@ function repo(t) {
     ].join("\n"));
     return run(["push", "-q", "origin", `${sha}:refs/heads/main`], { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` });
   };
-  return { git, write, remoteHead, privateCommit, push, pushWhileSaving };
+  return { git, run, write, remoteHead, privateCommit, push, pushWhileSaving };
 }
 
 test("pre-push refuses a commit with a type error in apps/chat/server, naming the file and line", (t) => {
@@ -194,4 +194,69 @@ test("pre-push finds an error in a file the push left alone, after a pass filled
   const result = r.push(sha);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /apps\/chat\/server\/user\.ts\(2,14\): error TS2322/);
+});
+
+// On 12-03 four pushes of one job lost the race to main while the check ran, each rebuilt on the new tip waited for it again,
+// and the job pushed with --no-verify. The hook now keeps each check's inputs and result, keyed by a hash of those inputs at the commit.
+const PORT_B = "export const port: number = 5185;\n";
+const side = (r, sha) => r.run(["push", "-q", "origin", `${sha}:refs/heads/side`]);
+const docsOnMain = (r, text) => {
+  const docs = r.privateCommit({ "README.md": text }, "docs: more words");
+  assert.equal(r.push(docs).status, 0);
+  r.git(["fetch", "-q", "origin"]);
+};
+
+test("pre-push skips the type check for a TypeScript change outside the program, and says so in one line", (t) => {
+  const r = repo(t);
+  const bad = r.privateCommit({ "apps/chat/server/port.ts": BAD }, "fix(apps/chat): port is text");
+  assert.equal(r.push(bad, ["--no-verify"]).status, 0);
+  r.git(["fetch", "-q", "origin"]);
+  for (const text of ["export const a = 1;\n", "export const a = 2;\n"]) {
+    const other = r.privateCommit({ "tools/other.ts": text }, "feat(tools): other");
+    const result = r.push(other);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /pre-push: no type check, because the push changes none of the 1 file apps\/chat\/server\/tsconfig\.json compiles/);
+    r.git(["fetch", "-q", "origin"]);
+  }
+});
+
+test("pre-push reuses a pass when the commit is rebuilt on a tip that moved only other files", (t) => {
+  const r = repo(t);
+  const first = r.privateCommit({ "apps/chat/server/port.ts": PORT_B }, "fix(apps/chat): port 5185");
+  const checked = side(r, first);
+  assert.equal(checked.status, 0, checked.stderr);
+  assert.doesNotMatch(checked.stderr, /from cache/);
+  docsOnMain(r, "# fixture\n\nMoved on.\n");
+  const rebuilt = r.privateCommit({ "apps/chat/server/port.ts": PORT_B }, "fix(apps/chat): port 5185");
+  const result = r.push(rebuilt);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /pre-push: type check passed from cache, because the 1 file apps\/chat\/server\/tsconfig\.json compiles hold the same bytes as at /);
+  assert.equal(r.remoteHead(), rebuilt);
+});
+
+test("pre-push checks again when a file of the program changed since the cached pass", (t) => {
+  const r = repo(t);
+  const first = r.privateCommit({ "apps/chat/server/port.ts": PORT_B }, "fix(apps/chat): port 5185");
+  assert.equal(r.push(first).status, 0);
+  r.git(["fetch", "-q", "origin"]);
+  const user = r.privateCommit({ "apps/chat/server/user.ts": 'import { port } from "./port.ts";\nexport const name: string = port;\n' }, "feat(apps/chat): name");
+  const result = r.push(user);
+  assert.notEqual(result.status, 0);
+  assert.doesNotMatch(result.stderr, /from cache/);
+  assert.match(result.stderr, /apps\/chat\/server\/user\.ts\(2,14\): error TS2322/);
+});
+
+test("pre-push reuses a failure with its error lines and still refuses the rebuilt commit", (t) => {
+  const r = repo(t);
+  const first = r.privateCommit({ "apps/chat/server/port.ts": BAD }, "fix(apps/chat): port is text");
+  assert.notEqual(side(r, first).status, 0);
+  docsOnMain(r, "# fixture\n\nMoved on.\n");
+  const before = r.remoteHead();
+  const rebuilt = r.privateCommit({ "apps/chat/server/port.ts": BAD }, "fix(apps/chat): port is text");
+  const result = r.push(rebuilt);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /pre-push: type check failed from cache/);
+  assert.match(result.stderr, new RegExp(`pre-push: refused ${rebuilt.slice(0, 9)}, because apps/chat's server typecheck`));
+  assert.match(result.stderr, /apps\/chat\/server\/port\.ts\(1,14\): error TS2322/);
+  assert.equal(r.remoteHead(), before);
 });

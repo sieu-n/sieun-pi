@@ -6,7 +6,7 @@ Read this before a sieun-pi commit, a :5182 chat release, a merge, a push or a p
 
 1. Never force-push, and never rewrite pushed history.
 2. Other sessions share the sieun-pi checkout and its index, so commit only through a private index and push the commit to `main` at once, with the steps in sieun-pi `AGENTS.md`.
-3. Never pull, rebase, stash, amend, run `git commit` or move `main` in that checkout, and never use --no-verify.
+3. Never pull, rebase, stash, amend, run `git commit` or move `main` in that checkout, and never use --no-verify. The pre-push hook type checks apps/chat's server only when the push changes a file that check compiles, and a commit rebuilt on a moved tip reuses the last result in under a second when those files hold the same bytes.
 4. A skill or `config/AGENTS.md` edit reaches the other boxes only after it is pushed to GitHub `main`, because each box's prime-sync timer moves its checkout to GitHub `main` once a minute and replays the box's unpushed commits on top.
 
 ## Releasing the :5182 chat
