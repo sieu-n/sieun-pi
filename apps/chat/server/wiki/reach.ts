@@ -72,9 +72,9 @@ export const FENCED_ROUTES: Record<string, "pruned" | "closed"> = {
   graph: "closed",
   health: "closed",
   lint: "closed",
-  // Its page bodies hold "## " and "# " lines of their own, so `prunedText` cannot tell where a closed page's body ends.
+  // Their "Indexed pages:" line counts every page of the wiki, and the page bodies of llms-full.txt hold lines of their own.
   "llms-full.txt": "closed",
-  "llms.txt": "pruned",
+  "llms.txt": "closed",
   page: "closed",
   playground: "closed",
   raw: "pruned",
@@ -143,19 +143,32 @@ export function pruned(value: unknown, hidden: Hidden): unknown {
   return out;
 }
 
-/** llms.txt and llms-full.txt without a hidden page's `- <path> - <title>` row or its `## <path>` section. */
-export function prunedText(text: string, hidden: Hidden): string {
-  const kept: string[] = [];
-  let inHidden = false;
-  for (const line of text.split("\n")) {
-    const section = /^## (\S+)/.exec(line);
-    if (section) inHidden = hidden(section[1]!);
-    else if (/^#\s/.test(line)) inHidden = false;
-    const row = /^- (\S+)/.exec(line);
-    if (inHidden || (row && hidden(row[1]!))) continue;
-    kept.push(line);
+/** How many pages llms-full.txt gives a section, as apps/wiki `getLlmsText` does. */
+export const LLMS_SECTIONS = 50;
+
+/**
+ * llms.txt or llms-full.txt for a fenced reader, cut at the engine's first `## <path>` section: its lines with every hidden page's
+ * `- <path> - <title>` row left out, and the pages whose sections the reader gets, the first `LLMS_SECTIONS` rows it keeps under
+ * "Recent pages:". The engine's sections are dropped, because a page body holds "# " and "## <path>" lines of its own, so nothing in the
+ * text tells where a hidden page's body ends; routes.ts writes each kept page's section again from its raw file.
+ */
+export function llmsHead(text: string, hidden: Hidden): { lines: string[]; pages: string[] } {
+  const all = text.split("\n");
+  const cut = all.findIndex(line => line.startsWith("## "));
+  const head = cut < 0 ? all : all.slice(0, cut);
+  while (head.at(-1) === "") head.pop();
+  const lines: string[] = [];
+  const pages: string[] = [];
+  let recent = false;
+  for (const line of head) {
+    const row = /^- (\S+)/.exec(line)?.[1];
+    if (row && hidden(row)) continue;
+    if (line === "Recent pages:") recent = true;
+    else if (!row) recent = false;
+    else if (recent && pages.length < LLMS_SECTIONS) pages.push(row);
+    lines.push(line);
   }
-  return kept.join("\n");
+  return { lines, pages };
 }
 
 /** The page an engine route names in its URL (`page/`, `raw/`, `edit/`) or in its `path` or `id` query, which a hidden page reads as missing. */

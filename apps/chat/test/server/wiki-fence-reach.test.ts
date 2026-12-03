@@ -37,7 +37,7 @@ const SAMPLES: Record<string, { url: string; answer: "missing" | "pruned" }> = {
   health: { url: "health", answer: "missing" },
   lint: { url: "lint", answer: "missing" },
   "llms-full.txt": { url: "llms-full.txt", answer: "missing" },
-  "llms.txt": { url: "llms.txt", answer: "pruned" },
+  "llms.txt": { url: "llms.txt", answer: "missing" },
   page: { url: `page/${CURATED}`, answer: "missing" },
   playground: { url: "playground", answer: "missing" },
   raw: { url: `raw/${REAL}`, answer: "missing" },
