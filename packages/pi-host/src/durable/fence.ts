@@ -418,6 +418,15 @@ function releaseOf(path: string, trees: readonly string[]): string | undefined {
 }
 /** Skills of sieun-pi's own tooling, whose text tells how a walk is run: neither the prompt nor the fence shows them to a test agent away from sieun-pi. */
 export const SOURCE_SKILLS = ["sw-factory"];
+/**
+ * Folders in his home that hold his live secrets outside `HIDDEN`, which every test agent reads as absent: prime-sync's copy of his GitHub
+ * token, the Vercel CLI's and Hyprnote's stores, code-server's config, and old work folders whose files and tool output hold his keys. A
+ * survey of what a fenced command could read on release-834221a found each on 12-03 (p551).
+ */
+const SECRET_TREES = [
+  join(".config", "prime-sync"), join(".config", "code-server"), join(".local", "share", "com.vercel.cli"), join(".local", "share", "com.hyprnote.stable"),
+  "backups", "scratch-proj-f", "tmp-lim", "wiki-box-work",
+];
 
 /**
  * The trees a test agent reads as absent: the `SOURCE_TREES` when it is away from sieun-pi, and for every test agent the `FENCE_TREES`, the
@@ -442,7 +451,7 @@ export function awayFromSource(at: string | undefined, overlays: readonly Pick<O
 function absentOf(home: string, at: string | undefined, overlays: readonly Overlay[], writable: readonly string[], ledger: NamedLedger | undefined, data: readonly string[], agent?: string): Absent | undefined {
   // The log folder is made here, as a folder made later would show inside a fence that started before it.
   for (const path of FENCE_TREES) mkdirSync(join(home, path), { recursive: true });
-  const named = [...awayFromSource(at, overlays, home) ? SOURCE_TREES : [], ...FENCE_TREES, ...AGENT_TREES].map(path => join(home, path)).filter(existsSync);
+  const named = [...awayFromSource(at, overlays, home) ? SOURCE_TREES : [], ...FENCE_TREES, ...AGENT_TREES, ...SECRET_TREES].map(path => join(home, path)).filter(existsSync);
   const trees = [...new Set([...named.map(real), ...data])];
   if (!trees.length) return undefined;
   const linked = LINK_DIRS.map(dir => join(home, dir)).filter(isDir).flatMap(dir => readdirSync(dir, { withFileTypes: true })
