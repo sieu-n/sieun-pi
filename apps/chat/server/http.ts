@@ -41,6 +41,7 @@ import type { InstallBody } from "../web/src/lib/api/shared/skills.ts";
 import { clientTimings, inputDelays, LoopStalls, queryOf, RequestLog, viaOf } from "./request-log.ts";
 import { MemoryLog, memoryNow, traceGc } from "./heap-report.ts";
 import { StallProfiler } from "../../../packages/pi-host/src/stall-profile.ts";
+import { ledgerRead } from "../../../packages/pi-host/src/durable/own-ledger.ts";
 import { accountRoutes, PoolError } from "./accounts.ts";
 import { chatDbRoutes } from "./chat-db-routes.ts";
 import { serveWiki } from "./wiki/routes.ts";
@@ -821,10 +822,11 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
         return refused(error);
       }
     }),
-    // A test agent's fenced call reads the ledger its driver named at its create, in place of the owner's (pi-host fence.ts `NamedLedger`).
+    // A test agent's fenced call reads its own copy, else the ledger its driver named at its create, in place of the owner's (pi-host own-ledger.ts).
     route("GET", "/api/corrections", async req => {
       const fenced = fencedAgent(req.headers);
-      const named = fenced ? app.agents.record(fenced)?.corrections : undefined;
+      const record = fenced ? app.agents.record(fenced) : undefined;
+      const named = record ? ledgerRead({ ...record, dir: app.agents.folderDirOn(record) }) : undefined;
       return readJson(named ?? join(app.config.sharedDir, "corrections.json"), { corrections: [] });
     }),
   ];

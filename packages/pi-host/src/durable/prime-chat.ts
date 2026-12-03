@@ -15,7 +15,7 @@
  * | `search_history` | the extension's execute | pi-history's socket, as in Prime | safe: it only reads |
  * | `chat_board` | Prime's ops parse, flags, `chatCheckIn`, `checkInLine`, `renderOpenPlan`, `boardRevLine`, `agentLines` | apps/chat's board, check-in and agents API for this thread (`chat-app.ts`), never the legacy `browser-chat/boards` | unsafe: a rerun would apply the ops twice |
  * | `tell_owner` | Prime's live guard (`liveGuard`: `tellTurn`, `tellOwner`, `askedTodos`) over the thread's messages | apps/chat's board for the asked todos, its For you list for other chats' asks; the message itself is the call's `text`, which apps/chat draws as the bubble | safe: nothing leaves the thread |
- * | `correction_add` | the extension's execute | the shared ledger Prime chats write (`AGENT_CHAT_SHARED_DIR`, else `<agentDir>/browser-chat`), or the chat host's corrections route, as Prime | unsafe: a rerun could add the correction twice |
+ * | `correction_add` | the extension's execute; a test agent's `ownCorrection` | the shared ledger Prime chats write (`AGENT_CHAT_SHARED_DIR`, else `<agentDir>/browser-chat`), or the chat host's corrections route, as Prime; a test agent's own copy (`own-ledger.ts`) | unsafe: a rerun could add the correction twice |
  * | `poteto_mode` | the extension's execute | none | safe |
  *
  * In a DM comm thread's root, a final answer with text on the owner's turn, with no post and no hand-over, queues Prime's note for his
@@ -41,6 +41,7 @@ import {
   defineExtension, GenerationTask, hook, ROOT_CONVERSATION_ID, ToolTask, type ContextView, type ConversationId, type EntryRecord, type Extension, type Harness, type ToolExecutionApi,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { askedTodos, CHAT_BOARD_TOOL, type TellInput, type TellTurn, withMessageIds, withWakeNotes } from "../../../../legacy/prime/user-history/src/chat-guard.ts";
@@ -48,7 +49,7 @@ import { liveGuard } from "../../../../legacy/prime/user-history/src/chat-guard-
 import { agentLines } from "../../../../legacy/prime/user-history/src/chat-agents.ts";
 import { chatCheckIn, checkInLine, parseChatCheckIn } from "../../../../legacy/prime/user-history/src/checkin-settings.ts";
 import { planHasOpenStep } from "../../../../legacy/prime/user-history/src/checkin-steps.ts";
-import { CORRECTION_TOOL } from "../../../../legacy/prime/user-history/src/chat-corrections.ts";
+import { applyCorrection, CORRECTION_TOOL, correctionResult, parseCorrectionCall, parseLedger } from "../../../../legacy/prime/user-history/src/chat-corrections.ts";
 import { PERSONA_TOOL } from "../../../../legacy/prime/user-history/src/chat-brief.ts";
 import { boardRevLine, parseBoardOps, parseBoard, renderOpenPlan } from "../../../../legacy/prime/user-history/src/shared/chat-board.ts";
 import { TELL_OWNER_TOOL } from "../../../../legacy/prime/user-history/src/shared/chat-feed.ts";
@@ -70,6 +71,7 @@ import { unpostedReply, unpostedReplyRequest } from "./comm-reply.ts";
 import { ROOM_LONG, ROOM_TELL_OWNER_DESCRIPTION, ROOM_TELL_OWNER_PARAMETERS, roomIdNote } from "./room-post.ts";
 import { durableTool, loadPiExtension, piContext, type LoadedPiExtension, type PiSession, type PiTool, type PiToolResult } from "./pi-extensions.ts";
 import { noteOpened } from "./shots-opened.ts";
+import { ownLedger } from "./own-ledger.ts";
 
 export const PRIME_CHAT_EXTENSION = "prime-chat";
 /** The tools a durable chat thread offers from the extension, in the order a Prime chat's request lists them. */
@@ -401,6 +403,20 @@ async function tellOwner(chat: PrimeChat, thread: ChatThread, params: unknown, a
   return text([`${spoke ? `${TOLD}, posted as ${spoke.posted}.` : result.text}${note}`]);
 }
 
+/**
+ * correction_add for a test agent: the record goes to the agent's own copy (`own-ledger.ts`), made at this first write if its fence has not
+ * made it, and never to the owner's ledger or the file its driver named. Undefined for any other agent, whose call runs the extension's execute.
+ */
+async function ownCorrection(chat: PrimeChat, thread: ChatThread, params: unknown, api: ToolExecutionApi, context: Context): Promise<PiToolResult | undefined> {
+  const agent = await threadAgent(api, context);
+  if (!agent?.test) return undefined;
+  const file = ownLedger(agent, join(chat.dataDir, "corrections.json"));
+  const ledger = parseLedger(JSON.parse(readFileSync(file, "utf8")));
+  const outcome = applyCorrection(ledger, parseCorrectionCall(params), { id: thread.id, name: thread.name().trim() }, new Date().toISOString());
+  writeFileSync(file, JSON.stringify(ledger));
+  return text([correctionResult(outcome)]);
+}
+
 const REPLAY: Record<string, "safe" | "unsafe"> = {
   [SEARCH_HISTORY_TOOL]: "safe", [CHAT_BOARD_TOOL]: "unsafe", [TELL_OWNER_TOOL]: "safe", [CORRECTION_TOOL]: "unsafe", [PERSONA_TOOL]: "safe",
 };
@@ -417,6 +433,10 @@ export function primeChatTools(chat: PrimeChat, thread: ChatThread): ToolRegistr
     session,
     ...(tool.name === CHAT_BOARD_TOOL ? { execute: (params: unknown, _api: ToolExecutionApi, context: Context) => chatBoard(chat, thread, params, context.abortSignal) } : {}),
     ...(tool.name === TELL_OWNER_TOOL ? { execute: (params: unknown, api: ToolExecutionApi, context: Context) => tellOwner(chat, thread, params, api, context) } : {}),
+    ...(tool.name === CORRECTION_TOOL ? {
+      execute: async (params: unknown, api: ToolExecutionApi, context: Context) => await ownCorrection(chat, thread, params, api, context)
+        ?? await tool.execute(api.callId, params, context.abortSignal, () => {}, piContext(session(), context.abortSignal)),
+    } : {}),
   }));
 }
 

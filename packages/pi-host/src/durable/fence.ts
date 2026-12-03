@@ -1,5 +1,5 @@
 /**
- * The paths and argv of a test agent's fence (`test-fence.ts` has the why). This file imports only node's own modules, so the apps/chat
+ * The paths and argv of a test agent's fence (`test-fence.ts` has the why). This file imports only node's own modules and own-ledger.ts, so the apps/chat
  * release carries it too and runs a test agent's duty helpers under the same fence (apps/chat server/duty-run.ts).
  */
 import { execFileSync } from "node:child_process";
@@ -8,6 +8,7 @@ import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, readlink
 import { readdir } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { ownLedger, ownerLedgerPath } from "./own-ledger.ts";
 
 /**
  * The ways out of a fenced command (`fence-net.ts`): the chat proxy for the chat server's port and the egress proxy. On Linux each is a
@@ -267,18 +268,22 @@ export function ledgerRefusal(file: string, home = homedir()): string | undefine
 }
 
 /**
- * The named ledger and the paths it hides: the file must pass `ledgerRefusal`, else this throws,
- * so the agent's kernel fails to start rather than read the owner's ledger. The ledger paths are those pi-host's prompt and the board skill
- * read: AGENT_CHAT_SHARED_DIR, AGENT_CHAT_DATA_DIR and ~/.prime/agent/browser-chat. On macOS no file can be shown at another path, so
- * those paths are hidden and the board skill reads the file by `LEDGER_ENV`.
+ * The agent's own ledger and the paths it hides: a named file must pass `ledgerRefusal`, else this throws,
+ * so the agent's kernel fails to start rather than read the owner's ledger. The fence shows the agent's own copy (`own-ledger.ts`), made
+ * here from the named file or the owner's ledger, which its correction_add writes in place. The ledger paths are those pi-host's prompt and
+ * the board skill read: AGENT_CHAT_SHARED_DIR, AGENT_CHAT_DATA_DIR and ~/.prime/agent/browser-chat. On macOS no file can be shown at another
+ * path, so those paths are hidden and the board skill reads the copy by `LEDGER_ENV`. The owner messages the legacy chat checked for
+ * corrections (correction-checks.json) are hidden too.
  */
-function ledgerOf(file: string, home: string, platform: NodeJS.Platform): { ledger: NamedLedger; hidden: string[] } {
-  const why = ledgerRefusal(file, home);
+function ledgerOf(agent: { dir: string; corrections?: string }, home: string, platform: NodeJS.Platform): { ledger: NamedLedger; hidden: string[] } {
+  const why = agent.corrections && ledgerRefusal(agent.corrections, home);
   if (why) throw new Error(why);
   const dirs = [process.env.AGENT_CHAT_SHARED_DIR, process.env.AGENT_CHAT_DATA_DIR, join(home, ".prime", "agent", "browser-chat")];
   const at = [...new Set(dirs.flatMap(dir => dir ? [join(dir, "corrections.json")] : []).filter(existsSync).map(real))];
   const sync = [join(home, LEDGER_SYNC)].filter(existsSync).map(real);
-  return { ledger: { file: real(file), at }, hidden: [...sync, ...platform === "linux" ? [] : at] };
+  const checks = [...new Set(dirs.flatMap(dir => dir ? [join(dir, "correction-checks.json")] : []).filter(existsSync).map(real))];
+  const file = ownLedger(agent, ownerLedgerPath(home));
+  return { ledger: { file: real(file), at }, hidden: [...sync, ...checks, ...platform === "linux" ? [] : at] };
 }
 
 /** The named ledger's file for a path of the owner's ledger, which pi-host's file tools read outside the fence; else undefined. */
@@ -410,7 +415,7 @@ function fenceFile(name: string, text: string): string {
 export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonly Overlay[]; corrections?: string }, scope: FenceScope = {}, home = homedir(), platform = process.platform, roots: readonly string[] = CHECKOUT_ROOTS): Fence {
   const overlays = overlaysOf(agent.overlays ?? [], home, platform, roots);
   const covered = platform === "linux" ? roots.filter(isDir).map(real) : [];
-  const named = agent.corrections ? ledgerOf(agent.corrections, home, platform) : undefined;
+  const named = ledgerOf(agent, home, platform);
   const readOnly = [home, ...DATA_ROOTS].filter(existsSync).map(real);
   const scratch = scope.thread ? `${scope.thread}-${scope.conversation ?? 1}` : undefined;
   const made = [agent.dir, ...scratch ? [join(home, "scratch", scratch)] : []];

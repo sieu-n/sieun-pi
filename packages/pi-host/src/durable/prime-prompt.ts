@@ -50,6 +50,7 @@ import { contextSummary } from "./context-summary.ts";
 import { digestFlags, digestPrefix, HarnessDigestDoc, keptDeliveries, queryText, withDigests } from "./prime-harness.ts";
 import { follower, holdsUpdates, UPDATED_SECTIONS, updateSection } from "./section-updates.ts";
 import { HARNESS_DIGEST_SUFFIX } from "./vendor/prime-harness.ts";
+import { ledgerRead } from "./own-ledger.ts";
 
 /**
  * Which tools Prime's builder is told the session has. It gates the REPL parts of Prime's text on `ipython`.
@@ -138,7 +139,7 @@ export interface PrimePromptInput {
   brief?: readonly string[];
   /** The folder of the corrections ledger (`corrections.json`); default `chatDataDir(agentDir)`. */
   ledgerDir?: string;
-  /** A test agent's named ledger file (`AgentRef.corrections`), read in place of the one in `ledgerDir`. */
+  /** A test agent's own ledger copy, else its named file (`own-ledger.ts` `ledgerRead`), read in place of the one in `ledgerDir`. */
   ledgerFile?: string;
   /** The conversation's local harness store (`conversationHarnessDir`), merged over the global one in the digest. */
   harnessDir?: string;
@@ -777,6 +778,7 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
   const brief = at.agent && briefFile(at.agent);
   const harnessDir = at.thread ? conversationHarnessDir(at.thread, at.conversationId, at.agent) : at.agent && agentHarnessDir(at.agent);
   const shown = at.shown ?? {};
+  const ledgerFile = at.agent && ledgerRead(at.agent);
   return {
     agentDir: options.agentDir,
     cwd: at.cwd,
@@ -784,7 +786,7 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
     ...(harnessDir ? { harnessDir } : {}),
     ...(at.agent ? { agent: agentName(at.agent) } : {}),
     ...(at.agent?.overlays?.length ? { overlays: at.agent.overlays } : {}),
-    ...(at.agent?.test && at.agent.corrections ? { ledgerFile: at.agent.corrections } : {}),
+    ...(ledgerFile ? { ledgerFile } : {}),
     ...(at.query ? { query: at.query } : {}),
     ...(at.task ? { task: at.task } : {}),
     ...(brief ? { agentBrief: brief } : {}),
@@ -909,7 +911,7 @@ export function primePrompt(options: PrimePromptOptions): Extension {
     const shown = input.shown[NEW_CORRECTIONS_SECTION] ?? (await moves(input, context) ? "" : undefined);
     if (shown === undefined) return undefined;
     const named = await threadAgent(input.read, context);
-    const ledger = ledgerNow(named?.test && named.corrections ? named.corrections : ledgerPath(options.ledgerDir ?? chatDataDir(options.agentDir)));
+    const ledger = ledgerNow((named && ledgerRead(named)) ?? ledgerPath(options.ledgerDir ?? chatDataDir(options.agentDir)));
     if (!ledger) return shown;
     const root = input.conversationId === ROOT_CONVERSATION_ID;
     // The block hides the rules the context's own brief cites. That brief is pinned too, so the ids are read off the guidance the context

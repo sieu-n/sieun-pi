@@ -240,6 +240,9 @@ export function archivePaths(repo, sha) {
   const cacheShape = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${shape}`], { env: gitEnv }).status === 0 ? [shape] : [];
   const fence = ["packages/pi-host/src/durable/fence.ts", "packages/pi-host/src/durable/fence-net.ts", "packages/pi-host/src/durable/fence-bin/net-init"];
   const fenceFiles = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${fence[0]}`], { env: gitEnv }).status === 0 ? fence : [];
+  // fence.ts makes a test agent's own corrections copy with own-ledger.ts; a commit from before it holds no such file.
+  const ownLedger = "packages/pi-host/src/durable/own-ledger.ts";
+  const ownLedgerFiles = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${ownLedger}`], { env: gitEnv }).status === 0 ? [ownLedger] : [];
   // fence-net.ts writes a test agent's egress log by fence-log.ts's path, and server/agents.ts and the relay's op remove it there.
   const egressLog = "packages/pi-host/src/durable/fence-log.ts";
   const egressFiles = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${egressLog}`], { env: gitEnv }).status === 0 ? [egressLog] : [];
@@ -251,7 +254,7 @@ export function archivePaths(repo, sha) {
     // server/agent-folder.ts lists a folder's instruction files with the function pi-host's prompt loads them by.
     "packages/pi-host/src/durable/context-files.ts",
     // server/fence-guard.ts names a test agent's calls by pi-host's header, and server/boards.ts runs its duty helpers under pi-host's fence.
-    ...fenceFiles, ...egressFiles,
+    ...fenceFiles, ...egressFiles, ...ownLedgerFiles,
     // server/app.ts holds an agent's long or table edit with the room's word cap and note that tell_owner uses (long-edit.ts).
     "packages/pi-host/src/durable/long-edit.ts",
     // server/http.ts and server/request-log.ts name the code that held a stalled loop with pi-host's stall profiler.
