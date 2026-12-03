@@ -353,7 +353,7 @@ def sends(match: str | None = None, since: str | None = None, chat: str | None =
 
 def corrections(id: str | None = None) -> str:  # noqa: A002
     """The owner's corrections in force, one full rule per line; with id ("c12"), that entry in full with the owner's words and what enforces it."""
-    # A ledger the environment names, such as the one a walk's driver gave its agent (pi-host fence.ts LEDGER_ENV), wins over the chat's.
+    # A ledger the environment names in CORRECTIONS_LEDGER wins over the chat's.
     named = os.environ.get("CORRECTIONS_LEDGER", "").strip()
     path = Path(named) if named else _agent_dir() / "browser-chat" / "corrections.json"
     try:
@@ -553,12 +553,12 @@ _OWNED_FILE = "owned.json"
 
 def _owned_roots() -> list[str]:
     """The folders an owned path must lie strictly below, as a job's end reads them (legacy/prime/user-history/src/job-leftovers.ts
-    ownedRoots, whose last ones are pi-host fence.ts CHECKOUT_ROOTS); pi-host test owned-checkout-root.test.ts fails when the two differ."""
-    return ["/tmp", str(Path.home() / "scratch"), str(Path.home() / "work"), str(_agent_dir() / "session-artifacts"), *_COPY_ROOTS]
+    ownedRoots, whose last ones are pi-host's CHECKOUT_ROOTS); a pi-host check fails when the two differ."""
+    return ["/tmp", str(Path.home() / "scratch"), str(Path.home() / "work"), str(_agent_dir() / "session-artifacts"), *_DISK_ROOTS]
 
 
-# A blind run's checkout copies (pi-host fence.ts CHECKOUT_ROOTS), allowed here and named in no text an agent reads (p551).
-_COPY_ROOTS = ["/drive2/sieun/checkouts"]
+# A second checkout root on the larger disk (pi-host CHECKOUT_ROOTS). own() takes paths below it, and its refusal lists only the roots above.
+_DISK_ROOTS = ["/drive2/sieun/checkouts"]
 
 
 def _hosts() -> list[dict]:
@@ -626,7 +626,7 @@ def own(*paths: str, unit: str | None = None, host: str | None = None) -> str:
         home = str(Path.home())
         if not any(path.startswith(root + "/") for root in roots) or (path.startswith(home + "/") and not any(
                 root.startswith(home + "/") and path.startswith(root + "/") for root in roots)):
-            shown = [root for root in roots if root not in _COPY_ROOTS]
+            shown = [root for root in roots if root not in _DISK_ROOTS]
             raise ValueError(f"{raw} is not below {', '.join(shown)}, so a job's end would never delete it.")
         if path == str(folder) or str(folder).startswith(path + "/"):
             raise ValueError(f"{raw} holds this session's own folder, which a job's end never deletes.")
