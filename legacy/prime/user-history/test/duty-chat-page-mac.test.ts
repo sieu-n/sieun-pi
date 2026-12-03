@@ -338,6 +338,30 @@ test("a subscribe snapshot that already holds the slot-wait error also holds the
   assert.equal(posts.filter(path => path.endsWith("/prompt")).length, 3);
 });
 
+// 12-03 05:27Z: the slot came at 05:36Z, two token hook errors followed, and the reply at 05:37:45Z left the follow-ups no time in 10 min.
+test("a slot the pool names past the first frame's bound still gets the follow-ups, once its retried turn ends with no error", async t => {
+  const slotAt = new Date(Date.now() + 1_500).toISOString();
+  const { posts, port } = await fakeService(t, frame => {
+    frame("message_end", { ...slotWait, errorMessage: `pi-pool: this session waits for its slot at ${slotAt}.` });
+    frame("agent_end");
+    frame("auto_retry_start");
+    setTimeout(() => {
+      frame("agent_start");
+      frame("message_end", { role: "assistant", content: [], stopReason: "error", errorMessage: "pi-pool: the token hook gave no token; the retry uses a new hook run." });
+      frame("agent_end");
+      setTimeout(() => {
+        frame("agent_start");
+        frame("message_update", { role: "assistant", content: [{ type: "text", text: "ok" }] });
+        frame("message_end", { role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop" });
+        frame("agent_end");
+      }, 500);
+    }, 2_000);
+  });
+  const { sends } = await sendProbe({ port, capability: "cap", csrfToken: "token" }, 1_000, null, 20_000);
+  assert.deepEqual(sends.map(send => Boolean(send.create)), [true, false, false, false]);
+  assert.equal(posts.filter(path => path.endsWith("/prompt")).length, 3);
+});
+
 test("a slot wait that outlasts the new thread's bound sends no follow-up, so the new-thread send is still read", async t => {
   const { posts, port } = await fakeService(t, frame => {
     frame("message_end", slotWait);

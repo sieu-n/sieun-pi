@@ -54,6 +54,8 @@ const SWITCHES = 10;
 const SENDS = 4;
 /** pi-pool can hold a new thread's first turn with no frame at all: over 2 min on the Mac at 15:41Z on 10-19, while at 15:17Z it answered an error in 3 s. */
 const FIRST_REPLY_MS = 10 * 60_000;
+/** How long the follow-ups wait for the new thread's pi-pool slot. The precheck's 15 min is a soft target (chat-duty-run.ts `precheckHardStopMs`). */
+const POOL_SLOT_WAIT_MS = 30 * 60_000;
 /** The Mac's catalog copy, which this box's chat writes (src/host-catalogs.ts `copyPath`) and d7's sessions_off_high reads. */
 const MAC_COPY = join(homedir(), ".cache/sieun-pi/hosts/mac.sessions.json");
 
@@ -388,10 +390,10 @@ async function browse(config: ChatConfig, chatId: string): Promise<BrowserOutput
 }
 
 /**
- * `firstReplyMs` bounds the new thread's turn, its slot-wait retries included; tests make it short. `startSkill` is the New chat box's start
+ * `firstReplyMs` bounds the new thread's first turn, and `slotWaitMs` its wait once pi-pool holds it for a slot; tests make both short. `startSkill` is the New chat box's start
  * skill (new-chat.json), which the page puts before the owner's first message (startMessage), so the new-thread send takes his path.
  */
-export async function sendProbe(config: ChatConfig, firstReplyMs = FIRST_REPLY_MS, startSkill: string | null = null): Promise<{ id: string; sends: SendTiming[] }> {
+export async function sendProbe(config: ChatConfig, firstReplyMs = FIRST_REPLY_MS, startSkill: string | null = null, slotWaitMs = POOL_SLOT_WAIT_MS): Promise<{ id: string; sends: SendTiming[] }> {
   const origin = `http://127.0.0.1:${config.port}`;
   const base = `${origin}/${config.capability}/`;
   const post = chatPost(config);
@@ -460,12 +462,17 @@ export async function sendProbe(config: ChatConfig, firstReplyMs = FIRST_REPLY_M
       }
       return { error, slotAt };
     };
+    // Once the pool holds the turn, the follow-ups wait for its slot up to `slotWaitMs` instead of the first frame's bound: on 12-03 at 05:15Z
+    // and 05:27Z the slot moved from 05:24Z to 05:26Z, and from 05:36Z through two token hook errors to a reply at 05:37:45Z, 10 s before the
+    // 10 min bound, so both runs timed only the new-thread send.
+    let bound = createdAt + firstReplyMs;
     for (let from = first.index, turn = end.index; ; ) {
       const { error, slotAt } = failed(from, turn);
       if (!error) break;
+      if (slotAt !== null) bound = Math.max(bound, createdAt + slotWaitMs);
       // A slot past the bound cannot come in this probe: on 11-12 at 10:36Z the Mac's pool named 18:19Z, and the probe sat its whole 10 min.
-      if (slotAt !== null && slotAt > createdAt + firstReplyMs) return { id, sends };
-      const left = createdAt + firstReplyMs - Date.now();
+      if (slotAt !== null && slotAt > bound) return { id, sends };
+      const left = bound - Date.now();
       const next = left > 0 ? await until(turn + 1, frame => mine(frame) && kind(frame) === "agent_end", left, "turn after the slot wait").catch(() => null) : null;
       if (!next) return { id, sends };
       from = turn + 1;
