@@ -58,7 +58,7 @@ def traced_listdir(path="."):
 wf.open, os.listdir = traced_open, traced_listdir
 table = wf.scan()
 inside = wf.inside(table, json.loads(sys.argv[1]))
-wf.strays(table, {"01a239cf-0000-7000-8000-000000000000"})
+wf.strays({"01a239cf-0000-7000-8000-000000000000"})
 print(json.dumps({"opened": [path for path in opened if path.startswith("/proc/")], "parsed": sorted(parsed), "inside": [{"pid": e["pid"], "dir": e["dir"]} for e in inside]}))
 `;
   return JSON.parse(execFileSync("/usr/bin/python3", ["-B", "-c", script, JSON.stringify(dirs)], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));

@@ -39,9 +39,12 @@ function footprint(pids: readonly number[], args: readonly string[], input = "")
     "runpy.run_path(sys.argv[0], run_name='__main__')",
   ].join("\n");
   return new Promise((resolve, reject) => {
-    const child = execFile("/usr/bin/python3", ["-B", "-c", script, pids.join(","), HELPER, ...args], { maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+    // `--session` reads the agents' cgroups, and this test's detached processes sit in its own.
+    const own = "/sys/fs/cgroup" + readFileSync("/proc/self/cgroup", "utf8").trim().split("::").pop();
+    const env = { ...process.env, FOOTPRINT_AGENT_CGROUPS: own };
+    const child = execFile("/usr/bin/python3", ["-B", "-c", script, pids.join(","), HELPER, ...args], { env, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
       if (error) { reject(error); return; }
-      try { resolve(JSON.parse(stdout) as unknown); } catch (failure) { reject(failure); }
+      try { resolve(JSON.parse(stdout.trim().split("\n").pop()!) as unknown); } catch (failure) { reject(failure); }
     });
     child.stdin?.end(input);
   });

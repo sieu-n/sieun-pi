@@ -406,12 +406,89 @@ def job_rigs(table, seen):
     return sorted(rigs.values(), key=lambda rig: -rig["bytes"])
 
 
-def strays(table, sessions):
-    """The processes the kernels of `sessions` left detached: its RLM_HARNESS_STATE_DIR names one of them, or it sits in one of their kernels' process groups, and no kernel or Prime process is above it."""
-    groups = {table[pid][1] for pid in table if (owner := kernel_of(pid, table[pid][3])) and owner[1] in sessions}
-    found = (process(table, pid, {}) for pid, (_, pgid, _, args) in table.items()
-             if args and not PRIME.search(" ".join(args[0])) and ((harness(args[1]) or ("", ""))[1] in sessions or pgid in groups) and detached(table, pid) and not shared(table, pid))
-    return [entry for entry in found if entry]
+def agent_groups():
+    """The cgroups agent commands run in on Linux, as (name, pids) pairs: each scope of the user manager's app.slice (prime-agent-tools.scope, where
+    cpu-protect.py moves what the Prime workers start, a pi-host kernel's pi-rlm-kernel-*.scope and a `systemd-run --scope` run), the Prime
+    daemon's unit, which holds a new command up to 2 s before the move, and its core scope in agents.slice. FOOTPRINT_AGENT_CGROUPS, a
+    colon-separated list of cgroup dirs, replaces them for a test. None on macOS or on a box with no user manager, where every process is read."""
+    if sys.platform == "darwin":
+        return None
+    named = os.environ.get("FOOTPRINT_AGENT_CGROUPS")
+    if named is not None:
+        dirs = [path for path in named.split(":") if path]
+    else:
+        uid = os.getuid()
+        apps = f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice"
+        try:
+            dirs = [os.path.join(apps, name) for name in sorted(os.listdir(apps)) if name.endswith(".scope") or name == "prime-agent-daemon.service"]
+        except OSError:
+            return None
+        dirs.append("/sys/fs/cgroup/agents.slice/prime-agent-daemon-core.scope")
+    groups = []
+    for path in dirs:
+        try:
+            with open(os.path.join(path, "cgroup.procs")) as file:
+                groups.append((os.path.basename(path), [int(line) for line in file.read().split()]))
+        except (OSError, ValueError):
+            pass
+    return groups
+
+
+def strays(sessions, emit=lambda entry: None):
+    """The processes the kernels of `sessions` left detached: its RLM_HARNESS_STATE_DIR names one of them, or it sits in one of their kernels'
+    process groups, and no kernel or Prime process is above it. Each one goes to `emit` as soon as it is found, so a caller that kills a slow
+    call still has the ones before. On Linux only the processes of `agent_groups` are read, with their ancestors for the Prime and shared checks,
+    and of a pi-rlm-kernel scope only when its name starts with the first 8 characters of one of `sessions`. The scan of every
+    process it replaces read about 2,600 processes and took 7 to 30 s a call at load 400 to 520 on us-metal02 on 12-03, and in the stall of 12-02
+    at 07Z five sweep calls passed their 30 s kill and stopped nothing."""
+    table = {}
+
+    def load(pid):
+        if pid not in table:
+            info = bsdinfo(pid)
+            if info is None:
+                return None
+            table[pid] = info + (procargs(pid),)
+        return table[pid]
+
+    def climb(pid):
+        hops, parent = 0, table[pid][0]
+        while parent > 1 and hops < 64 and load(parent) is not None:
+            parent, hops = table[parent][0], hops + 1
+
+    groups = agent_groups()
+    prefixes = {session[:8] for session in sessions}
+    candidates = []
+    for name, pids in groups if groups is not None else [("", allpids())]:
+        # A pi-host kernel's scope is named for its session: pi-rlm-kernel-<first 8 of the session id>-<stamp>-<suffix>.scope.
+        if name.startswith("pi-rlm-kernel-") and name[len("pi-rlm-kernel-"):].split("-", 1)[0] not in prefixes:
+            continue
+        candidates += pids
+    found, kernels = [], set()
+
+    def take(pid):
+        if any(entry["pid"] == pid for entry in found):
+            return
+        entry = process(table, pid, {})
+        if entry:
+            found.append(entry)
+            emit(entry)
+
+    for pid in candidates:
+        entry = load(pid)
+        if entry is None or not entry[3] or pid == os.getpid():
+            continue
+        climb(pid)
+        if (kernel := kernel_of(pid, entry[3])) and kernel[1] in sessions:
+            kernels.add(pid)
+        if not PRIME.search(" ".join(entry[3][0])) and (harness(entry[3][1]) or ("", ""))[1] in sessions and detached(table, pid) and not shared(table, pid):
+            take(pid)
+    pgids = {table[pid][1] for pid in kernels}
+    for pid in candidates:
+        entry = table.get(pid)
+        if entry and entry[3] and entry[1] in pgids and not PRIME.search(" ".join(entry[3][0])) and detached(table, pid) and not shared(table, pid):
+            take(pid)
+    return found
 
 
 def env_value(env, name):
@@ -713,7 +790,9 @@ if __name__ == "__main__":
         print(json.dumps({"processes": owners(scan()), "cpu_s": cpu()}))
         sys.exit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--session":
-        print(json.dumps({"strays": strays(scan(), set(sys.argv[2].split(","))), "cpu_s": cpu()}))
+        # One line per stray as it is found, then all of them with the CPU used: a caller that kills a slow call reads the lines before.
+        found = strays(set(sys.argv[2].split(",")), lambda entry: print(json.dumps({"stray": entry}), flush=True))
+        print(json.dumps({"strays": found, "cpu_s": cpu()}))
         sys.exit(0)
     kernels, seen = [], set()
     workers = {line.strip(): tree(int(line), kernels, seen) for line in sys.stdin if line.strip().isdigit()}

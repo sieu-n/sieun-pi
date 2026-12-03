@@ -561,7 +561,9 @@ export async function endLeftovers(source: LeftoverSource, dirs: string | readon
   const trees = await Promise.all((typeof dirs === "string" ? [dirs] : dirs).map(sessionTree));
   const sessions = [...new Set([...(session ? [session] : []), ...trees.flatMap(tree => tree.sessions)])];
   const handed = sessions.length ? await source.stopServices(sessions).catch(() => []) : [];
-  const stopped = sessions.length ? await stopProcesses(source, await source.strays(sessions)) : [];
+  // A failed strays read still lets the tabs, copies and owned paths go, and its error is thrown once they went.
+  let strayError: unknown = null;
+  const stopped = sessions.length ? await stopProcesses(source, await source.strays(sessions).catch(error => { strayError = error; return []; })) : [];
   if (session) source.later(KILL_AFTER_MS, () => { void source.strays(sessions).then(found => stopProcesses(source, found)).catch(() => []); });
   const recorded = await ownerTabRecords(typeof dirs === "string" ? [dirs] : dirs);
   const ids = [...new Set([...trees.flatMap(tree => tree.tabs), ...recorded.tabs])];
@@ -577,6 +579,7 @@ export async function endLeftovers(source: LeftoverSource, dirs: string | readon
   const copies = await source.removeCopies(transcripts).catch(() => []);
   const artifacts = await endArtifacts(source, transcripts).catch(() => []);
   const owned = await endOwned(source, trees.flatMap(tree => tree.ownedFiles), typeof dirs === "string" ? [dirs] : dirs, sessions).catch(() => ({ owned: [], units: [], elsewhere: [], away: {}, kept: [], containers: [] }));
+  if (strayError) throw strayError;
   return { stopped, tabs: Math.max(tabs, 0), copies, artifacts, owned: owned.owned, units: [...handed, ...owned.units], ...owned.elsewhere.length ? { elsewhere: owned.elsewhere } : {},
     ...Object.keys(owned.away).length ? { away: owned.away } : {}, ...sessions.length ? { sessions } : {}, ...owned.kept.length ? { kept: owned.kept } : {},
     ...owned.containers.length ? { containers: owned.containers } : {} };
@@ -590,14 +593,32 @@ async function endArtifacts(source: LeftoverSource, transcripts: readonly string
   return free.length ? source.removeTmp(free) : [];
 }
 
-function helper(args: readonly string[], input = ""): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const child = hostExecFile("/usr/bin/python3", ["-B", HELPER, ...args], { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
-      if (error) { reject(error); return; }
-      try { resolve(JSON.parse(stdout) as unknown); } catch (failure) { reject(failure); }
-    });
+/** Runs the footprint helper: its stdout, also the part printed before a kill at the 30 s timeout, and the error when it failed. */
+function helperRun(args: readonly string[], input = ""): Promise<{ stdout: string; error: Error | null }> {
+  return new Promise(resolve => {
+    const child = hostExecFile("/usr/bin/python3", ["-B", HELPER, ...args], { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => resolve({ stdout, error }));
     child.stdin?.end(input);
   });
+}
+
+async function helper(args: readonly string[], input = ""): Promise<unknown> {
+  const { stdout, error } = await helperRun(args, input);
+  if (error) throw error;
+  return JSON.parse(stdout) as unknown;
+}
+
+/**
+ * The strays `worker-footprint.py --session` printed: its closing `strays` line, else each `stray` line it printed before it was killed, so a
+ * call the 30 s timeout cut still stops what it found. In the stall of 12-02 at 07Z five sweep calls were killed and stopped nothing. A call
+ * that failed before it printed one throws its error.
+ */
+export function strayLines(stdout: string, error: Error | null): RawProcess[] {
+  const lines = stdout.split("\n").flatMap(line => { try { return [JSON.parse(line) as { stray?: RawProcess; strays?: RawProcess[] }]; } catch { return []; } });
+  const done = lines.find(line => Array.isArray(line?.strays));
+  if (done) return done.strays!;
+  const found = lines.flatMap(line => line?.stray ? [line.stray] : []);
+  if (error && !found.length) throw error;
+  return found;
 }
 
 /** Runs `docker` with these arguments: whether it exited 0, and its trimmed stdout; a box with no docker reads as a failed run. */
@@ -688,8 +709,8 @@ const clearedNow = (): ClearedTranscripts => cleared ??= clearedTranscripts();
 /** The real source: the footprint helper, process.kill, `aside repl`, timers that do not hold the service open and `removeRepoCopies`. */
 export const leftoverSource: LeftoverSource = {
   strays: async sessions => {
-    const answer = await helper(["--session", sessions.join(",")]) as { strays?: RawProcess[] };
-    return Array.isArray(answer?.strays) ? answer.strays : [];
+    const { stdout, error } = await helperRun(["--session", sessions.join(",")]);
+    return strayLines(stdout, error);
   },
   started: async pid => { const answer = await helper(["--started", String(pid)]); return typeof answer === "number" ? answer : null; },
   kill: (pid, signal) => { process.kill(pid, signal); },
