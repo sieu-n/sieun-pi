@@ -387,7 +387,13 @@ const FENCE_TREES = [join(".prime", "agent", "pi-host", "fence")];
  * its own ledger (`ledgerOf`). One cover over the agents folder needs no mount for another agent's folder, so an archive that removes one
  * between the fence's list and bwrap's start cannot fail the start, as "Can't mkdir parents for <agent>/.tmp" did at 06:40Z 12-03 (p551).
  */
-const AGENT_TREES = [join(".pi", "agent", "agents"), join(".prime", "agent", "browser-chat"), join(".prime", "agent", "browser-chat-pi", "prompts")];
+const AGENT_TREES = [join(".pi", "agent", "agents"), join(".pi", "agent", "chat"), join(".prime", "agent", "browser-chat"), join(".prime", "agent", "browser-chat-pi", "prompts")];
+/**
+ * The chat server's folder of each agent's duty and check-in files in its data folder, of which a test agent reads only its own, such as the
+ * check-in detail file its check-in brief names. The rest of ~/.pi/agent/chat stays absent: chat.sqlite held a Langfuse secret key in a
+ * post on 12-03, and its rooms, posts and test runs are every agent's. A test agent's chat tools and duty helpers reach the chat by its API.
+ */
+const CHAT_AGENTS = join(".pi", "agent", "chat", "agents");
 /** Folders whose links lead into those trees, the skills, AGENTS.md and rules files every agent reads, which stay readable. */
 const LINK_DIRS = [join(".prime", "agent"), join(".prime", "agent", "skills"), join(".claude", "rules")];
 /**
@@ -426,7 +432,7 @@ export function awayFromSource(at: string | undefined, overlays: readonly Pick<O
   return ![at, ...overlays.map(o => o.real)].some(path => path && checkouts.some(root => inside(realOf(resolve(path)), root)));
 }
 
-function absentOf(home: string, at: string | undefined, overlays: readonly Overlay[], writable: readonly string[], ledger: NamedLedger | undefined, data: readonly string[]): Absent | undefined {
+function absentOf(home: string, at: string | undefined, overlays: readonly Overlay[], writable: readonly string[], ledger: NamedLedger | undefined, data: readonly string[], agent?: string): Absent | undefined {
   // The log folder is made here, as a folder made later would show inside a fence that started before it.
   for (const path of FENCE_TREES) mkdirSync(join(home, path), { recursive: true });
   const named = [...awayFromSource(at, overlays, home) ? SOURCE_TREES : [], ...FENCE_TREES, ...AGENT_TREES].map(path => join(home, path)).filter(existsSync);
@@ -439,7 +445,8 @@ function absentOf(home: string, at: string | undefined, overlays: readonly Overl
   // tree stays as the mount point the agent's own ledger is bound on.
   const releases = new Set(linked.filter(existsSync).map(path => releaseOf(realpathSync.native(path), trees)).filter(dir => dir !== undefined));
   const reads = [...releases].flatMap(dir => RELEASE_READS.map(path => join(dir, path)));
-  const wanted = [...kernelCode, ...binDir ? [binDir] : [], ...linked, ...reads, ...paths, ...at ? [at] : [], ...writable, ...ledger ? ledger.at.length ? ledger.at : [ledger.file] : []];
+  const wanted = [...kernelCode, ...binDir ? [binDir] : [], ...linked, ...reads, ...paths, ...at ? [at] : [], ...writable, ...ledger ? ledger.at.length ? ledger.at : [ledger.file] : [],
+    ...agent && /^[\w.-]+$/.test(agent) ? [join(home, CHAT_AGENTS, agent)] : []];
   // realpathSync.native is one call a path, where realpathSync reads each part of it: the fence of each command builds this list.
   const keep = [...new Set(wanted.filter(existsSync).map(path => realpathSync.native(path)).filter(path => trees.some(tree => inside(path, tree))))];
   // A parent before the parents inside it, since each parent's tmpfs covers whatever an earlier step put inside it.
@@ -689,7 +696,7 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   for (const dir of binds) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const unset = [...new Set([...ALWAYS_UNSET, ...Object.keys(process.env).filter(name => SECRET_ENV.test(name))])];
   // The data roots, and away from sieun-pi the trees that hold pi-host's source, read as absent, and nothing is hidden in them again.
-  const away = platform === "linux" ? absentOf(home, scope.home ?? cwd, overlays, writable, named?.ledger, [...new Set(data.filter(existsSync).map(real).map(diskOf))]) : undefined;
+  const away = platform === "linux" ? absentOf(home, scope.home ?? cwd, overlays, writable, named?.ledger, [...new Set(data.filter(existsSync).map(real).map(diskOf))], agent.agent) : undefined;
   return {
     agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...others].filter(path => !away || !absentReal(away, path)), sockets: [...new Set(sockets)].filter(path => !away || !absentReal(away, path)), binds, unset,
     ...away ? { absent: away } : {},
