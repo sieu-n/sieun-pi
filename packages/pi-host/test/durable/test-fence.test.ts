@@ -26,7 +26,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { UNITS_ENV, fenceArgv, fenceOf, testFence } from "../../src/durable/test-fence.ts";
-import { inside } from "../../src/durable/fence.ts";
+import { inside, setupFence } from "../../src/durable/fence.ts";
 import { fenceNet } from "../../src/durable/fence-net.ts";
 import { parseAgentRef } from "../../src/durable/agent-profile.ts";
 import { overlaidCwd } from "../../src/durable/prime-prompt.ts";
@@ -282,7 +282,7 @@ test("a test agent's network reaches the chat only as itself and public addresse
   assert.deepEqual(seen, ["ag_fence-walk", undefined]);
 });
 
-test("a test agent's fence walks a 20,000-entry checkout for secret files off pi-host's loop", async () => {
+test("a test agent's fence walks a 20,000-entry checkout for secret files off pi-host's loop", async t => {
   // From 08:30Z to 10:28Z 12-02 the sync walk of his checkouts was 58 of 67 loop stall lines on us-metal02 (p531); 20,000 entries in 5,000
   // folders took 120 to 290 ms of readdirSync there.
   const big = join(dir, "big-home");
@@ -293,39 +293,60 @@ test("a test agent's fence walks a 20,000-entry checkout for secret files off pi
     for (let f = 0; f < 3; f++) writeFileSync(join(folder, `f${f}.ts`), "");
   }
   writeFileSync(join(checkout, "pkg7", ".env"), "TOKEN=p525\n");
-  // Three homes that reach the one checkout, each its own first walk: the box's own load moves a single reading by up to about 60 ms (its
-  // idle loop read 11 to 59 ms at load 300), and the old sync walk read 155 to 290 ms on every try.
-  const homes = [big, `${big}-2`, `${big}-3`];
-  for (const home of homes.slice(1)) symlinkSync(big, home);
-  const worst: number[] = [];
-  const agentDir = (n: number) => join(big, ".pi", "agent", "agents", `fence-big-${n}`);
-  // Each agent's network holder up first (fence-net.ts `holdNet`): its start runs once per agent, outside the walk, and waiting for it
-  // stretched the window this measures from about 50 ms to 400 to 950 ms, where the box's own load held the loop 100 ms and more.
-  for (const n of homes.keys()) {
-    mkdirSync(agentDir(n), { recursive: true });
-    await fenceNet(`ag_fence-big-${n}`, ports.chat, "pi-host", "linux", [], agentDir(n));
-  }
-  for (const [n, home] of homes.entries()) {
-    let last = performance.now();
-    let gap = 0;
+  // The longest run of pi-host's own CPU time between two turns of the loop. The wall time between turns failed this case three times on
+  // 12-03 at load 250 to 316 (holds of 246, 86, 255 ms and more), because a busy box stops the whole process; it does not add to this.
+  const held = async (run: () => unknown): Promise<number> => {
+    const cpu = () => { const used = process.threadCpuUsage(); return (used.user + used.system) / 1000; };
+    let last = cpu();
+    let most = 0;
     const tick = setInterval(() => {
-      const now = performance.now();
-      gap = Math.max(gap, now - last);
+      const now = cpu();
+      most = Math.max(most, now - last);
       last = now;
     }, 2);
     try {
       await new Promise(done => setTimeout(done, 20));
-      gap = 0;
-      last = performance.now();
-      const fence = await testFence({ agent: `ag_fence-big-${n}`, dir: agentDir(n), test: true }, { cwd: join(home, "src", "big") }, home, "linux");
+      most = 0;
+      last = cpu();
+      await run();
       await new Promise(done => setTimeout(done, 20));
-      assert.ok(fence?.hidden.includes(realpathSync(join(checkout, "pkg7", ".env"))), JSON.stringify(fence?.hidden));
     } finally {
       clearInterval(tick);
     }
-    worst.push(Math.round(gap));
+    return most;
+  };
+  // Pairs: a first fence in a home that reaches the checkout, which walks it, then a second fence there with the walk's list kept. The
+  // second one does all the same work but the walk, so the difference is the walk's own hold.
+  let homes = 0;
+  const pairs = async (fence: (home: string, agent: string) => Promise<unknown>): Promise<number[]> => {
+    const extra: number[] = [];
+    for (let n = 0; n < 5; n++) {
+      const home = `${big}-${++homes}`;
+      symlinkSync(big, home);
+      const agent = `fence-big-${homes}`;
+      const walk = await held(() => fence(home, agent));
+      extra.push(Math.round(walk - await held(() => fence(home, agent))));
+    }
+    return extra.sort((a, b) => a - b);
+  };
+  const agentDir = (agent: string) => join(big, ".pi", "agent", "agents", agent);
+  // Each agent's network holder up first (fence-net.ts `holdNet`): its start runs once per agent, outside what this measures.
+  for (let n = 1; n <= 5; n++) {
+    mkdirSync(agentDir(`fence-big-${n}`), { recursive: true });
+    await fenceNet(`ag_fence-big-${n}`, ports.chat, "pi-host", "linux", [], agentDir(`fence-big-${n}`));
   }
-  assert.ok(Math.min(...worst) < 50, `the loop was held ${worst.join(", ")} ms`);
+  const offLoop = await pairs(async (home, agent) => {
+    const fence = await testFence({ agent: `ag_${agent}`, dir: agentDir(agent), test: true }, { cwd: join(home, "src", "big") }, home, "linux");
+    assert.ok(fence?.hidden.includes(realpathSync(join(checkout, "pkg7", ".env"))), JSON.stringify(fence?.hidden));
+  });
+  // The same pairs with the walk on the loop, as `fenceOf` walked before p531: a fence set up with no `secretsReady` walks with readdirSync.
+  const onLoop = await pairs(async (home, agent) => {
+    mkdirSync(agentDir(agent), { recursive: true });
+    setupFence({ agent: `ag_${agent}`, dir: agentDir(agent) }, { cwd: join(home, "src", "big") }, home, "linux");
+  });
+  t.diagnostic(`extra CPU ms per pair: off the loop ${offLoop.join(", ")}; on the loop ${onLoop.join(", ")}`);
+  assert.ok(onLoop[2]! >= 50, `a walk on the loop held it ${onLoop.join(", ")} ms of CPU time more than a fence with no walk`);
+  assert.ok(offLoop[2]! < 50, `the walk held the loop ${offLoop.join(", ")} ms of CPU time more than a fence with no walk`);
 });
 
 test("a test agent with a checkout copy sees the copy at the real checkout's path, writes land in the copy, and the real one is out of sight", async () => {
