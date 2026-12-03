@@ -101,6 +101,9 @@ for (const step of steps) {
     const shown = () => out.waits.some((w) => w.session === step.name && w.label)
       || out.entries.some((e) => e.session === step.name && e.type === 'pi-pool-queue');
     while (!(shown() && listed())) await new Promise((r) => setTimeout(r, 100));
+  } else if (step.op === 'shown') {
+    // A re-ask's new place reaches the wait label after the pool answered; the next step waits for that label.
+    while (!out.waits.some((w) => w.session === step.name && w.label === step.label)) await new Promise((r) => setTimeout(r, 100));
   } else if (step.op === 'sleep') {
     await new Promise((r) => setTimeout(r, step.ms));
   }

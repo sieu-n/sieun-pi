@@ -143,6 +143,7 @@ class Wiring(unittest.TestCase):
                          {"op": "wait", "name": "job", "ms": 2500, "label": "second"}, {"op": "queued", "name": "job"},
                          {"op": "cli", "args": ["release", "first"]}, {"op": "clock", "ms": 31_000},
                          {"op": "wait", "name": "job", "ms": 3000, "label": "first"},
+                         {"op": "shown", "name": "job", "label": "a turn, place 1 of 1"},
                          {"op": "abort", "name": "job"}, {"op": "wait", "name": "job", "ms": DONE_MS, "label": "stopped"})
         self.assertIsNone(run["context"]["second"])
         self.assertIsNone(run["context"]["first"])
