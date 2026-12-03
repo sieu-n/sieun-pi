@@ -175,13 +175,21 @@ export function readSkillsAhead(): void {
   void skillsView.ahead().then(() => skillsText.ahead());
 }
 
+/**
+ * Since bd1f2bcd9 (12-02) this module loads in Settings' own chunk, after the page load's first screen painted (lazy-pages.svelte.ts), and
+ * the socket's first hello has mostly come by then: a listener for it heard none until the socket opened again, and on release bb61417
+ * a fresh profile read neither answer ahead (test/skills/skills-kept.spec.ts). A hello that already came starts the reads at once.
+ */
 if (typeof window !== "undefined") {
   const idle = (run: () => void) => (typeof requestIdleCallback === "function" ? requestIdleCallback(run) : setTimeout(run));
-  const off = live.on(event => {
-    if (event.type !== "hello") return;
-    off();
-    idle(readSkillsAhead);
-  });
+  if (live.greeted) idle(readSkillsAhead);
+  else {
+    const off = live.on(event => {
+      if (event.type !== "hello") return;
+      off();
+      idle(readSkillsAhead);
+    });
+  }
 }
 /** GET /api/skills/inventory, the scanner's inventory the `current` layout draws. */
 export const skillsInventory = new KeptAnswer<SkillsReport>("inventory", (since, wait) => api.skillsInventorySince(since, wait), ["inventory", "skills"], report => report, isReport);
