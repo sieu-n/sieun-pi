@@ -98,6 +98,7 @@ test("an archived test agent's egress log goes here and on its other box, and a 
 
   for (const agent of [walk, real, macWalk, macReal]) await archive(agent);
   await running.app.copies.all();
+  await running.app.agents.dropped();
   assert.equal(existsSync(walkLog!), false, "the archived test agent's log is gone here");
   assert.ok(existsSync(liveLog!) && existsSync(realLog!), "a live test agent and an archived real agent keep theirs");
   assert.deepEqual([...relay.egress], [macReal.id], "on the Mac only the archived test agent's log goes");
@@ -106,6 +107,7 @@ test("an archived test agent's egress log goes here and on its other box, and a 
   writeLog(walk.id);
   await running.app.threads.refresh();
   await call("GET", "/api/agents");
+  await running.app.agents.dropped();
   assert.equal(existsSync(walkLog!), false);
 });
 

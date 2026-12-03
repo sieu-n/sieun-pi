@@ -9,9 +9,8 @@
  * An empty index's first fill is waited for instead, so a fresh server's counts are Meilisearch's from its first search.
  */
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import type { DatabaseSync } from "node:sqlite";
-import { openIndexReadOnly, readIndexRows, type IndexRead, type IndexRow } from "../../../packages/pi-host/src/durable/index-db.ts";
+import { Worker } from "node:worker_threads";
+import type { IndexRead, IndexRow } from "../../../packages/pi-host/src/durable/index-db.ts";
 import { Meili, MeiliError, type MeiliTask } from "./meili.ts";
 import { indexedAuthor, SYSTEM_AUTHOR, withoutToolCalls } from "./search-snippet.ts";
 
@@ -76,7 +75,10 @@ export type EntryRow = IndexRow;
  */
 export interface EntrySource {
   box: string;
-  /** Read at each search as well, since it answers in about 0.1 ms: this box's own index. Another box is read every `PULL_SPACING_MS`. */
+  /**
+   * Read at each search as well, since it answers 10 new rows in 0.27 ms at the median from its worker thread (0.11 ms on the loop, box load
+   * 31 on 12-04): this box's own index. Another box is read every `PULL_SPACING_MS`.
+   */
   atSearch: boolean;
   /** False while the box is away; its rows read so far stay searchable. */
   up(): boolean;
@@ -175,22 +177,53 @@ export const entryDocId = (row: Pick<EntryRow, "entryId" | "kind" | "author" | "
   `e${row.entryId}_${createHash("sha1").update(`${row.kind}\u0000${row.author}\u0000${row.at}`).digest("hex").slice(0, 20)}`;
 export const postDocId = (room: string, post: string): string => `p_${room.replace(/[^\w-]/g, "_")}_${post.replace(/[^\w-]/g, "_")}`;
 
-/** This box's pi-host index.sqlite on a read-only connection, read as pi-host's `durable_index_read` reads it. */
+type FromReader = { page: IndexRead } | { error: Error };
+
+/**
+ * This box's pi-host index.sqlite, read as pi-host's `durable_index_read` reads it, on a worker thread (search-index-reader.ts). On the
+ * loop this read held the server 16.6 s in the 24 h to 21:30Z 12-03, 16 of its 116 stalls of 300 ms or more, while the read-only
+ * connection waited on pi-host's writer with almost no CPU.
+ */
 export class SqliteEntries implements EntrySource {
-  private db?: DatabaseSync;
+  private worker: Worker | null = null;
+  /** The reads posted to the worker, which answers them in the order they went. */
+  private readonly waiting: { resolve: (page: IndexRead) => void; reject: (error: Error) => void }[] = [];
   readonly atSearch = true;
   constructor(readonly box: string, private readonly path: string) {}
   up(): boolean {
     return true;
   }
-  read(cursor: string | undefined): IndexRead {
-    if (!this.db && !existsSync(this.path)) return { rows: [], cursor: cursor ?? "0", more: false };
-    this.db ??= openIndexReadOnly(this.path);
-    return readIndexRows(this.db, cursor);
+  read(cursor: string | undefined): Promise<IndexRead> {
+    const worker = this.ensureWorker();
+    if (!this.waiting.length) worker.ref();
+    worker.postMessage(cursor);
+    return new Promise((resolve, reject) => this.waiting.push({ resolve, reject }));
+  }
+  private ensureWorker(): Worker {
+    if (this.worker) return this.worker;
+    const worker = new Worker(new URL("./search-index-reader.ts", import.meta.url), { workerData: { path: this.path } });
+    worker.unref();
+    worker.on("message", (message: FromReader) => {
+      const read = this.waiting.shift();
+      if (!this.waiting.length) worker.unref();
+      if ("error" in message) read?.reject(message.error);
+      else read?.resolve(message.page);
+    });
+    worker.on("error", (error: Error) => this.drop(worker, error));
+    worker.on("exit", code => this.drop(worker, new Error(`the index reader thread exited with ${code}`)));
+    return (this.worker = worker);
+  }
+  /** A reader that failed or ended fails the reads it had; the next read starts a new one. */
+  private drop(worker: Worker, error: Error): void {
+    if (this.worker !== worker) return;
+    this.worker = null;
+    for (const read of this.waiting.splice(0)) read.reject(error);
   }
   close(): void {
-    this.db?.close();
-    this.db = undefined;
+    const worker = this.worker;
+    if (!worker) return;
+    this.drop(worker, new Error("the index reader was closed"));
+    void worker.terminate();
   }
 }
 

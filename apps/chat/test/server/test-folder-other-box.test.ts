@@ -139,6 +139,7 @@ test("an archived test agent's work and comm threads lose their own ~/scratch fo
   await archive(real);
   await archive(here.body);
   await running!.app.copies.all();
+  await running!.app.agents.dropped();
   assert.deepEqual([...relay.scratch].sort(), [...kept].sort(), "only the archived test agent's own work and comm folders go on the Mac");
   assert.ok(own.every(name => relay.scratchRemoved.includes(name)));
   assert.equal(existsSync(join(scratch, `${hereThread}-1`)), false, "the local test agent's work thread folder goes here");

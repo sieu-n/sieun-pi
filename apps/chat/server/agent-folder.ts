@@ -11,6 +11,7 @@
  * written whole through that box's relay, which takes no lock.
  */
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { lstat, readdir, rmdir, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { AgentFolder, AgentId, AgentMemoryFolder, ConfigFile, HarnessEntryView, MemoryInput } from "../web/src/lib/api/types.ts";
@@ -340,13 +341,39 @@ export function testScratchNames(agent: Pick<AgentRecord, "workThread" | "comm">
 }
 
 /** Removes one ~/scratch folder of this box by its exact name; false when the name is no `<thread>-<conversation>` or it was not there. */
-export function removeLocalScratch(name: string, home = homedir()): boolean {
+export async function removeLocalScratch(name: string, home = homedir()): Promise<boolean> {
   // Destructive on shared state: one folder of ~/scratch with a thread conversation's name, never a pattern or a deeper path.
   if (!SCRATCH_NAME.test(name)) return false;
   const dir = join(home, "scratch", name);
   const there = existsSync(dir);
-  rmSync(dir, { recursive: true, force: true });
+  await removeTree(dir);
   return there;
+}
+
+/**
+ * Removes a folder with what is in it, one entry at a time, as rmSync with `force` does: a missing path is no error, and a link goes without
+ * what it points at. For 20,000 files on 12-04 rmSync held the loop 128 ms and the recursive `rm` of node:fs/promises 120 ms, since it starts
+ * every file's removal at once; this walk took 0.9 to 1 s and held it under 1 ms.
+ */
+export async function removeTree(path: string): Promise<void> {
+  const stat = await lstat(path).catch(missing);
+  if (stat?.isDirectory()) await removeEntries(path);
+  else if (stat) await unlink(path).catch(missing);
+}
+
+async function removeEntries(dir: string): Promise<void> {
+  for (const entry of await readdir(dir, { withFileTypes: true }).catch(missing) ?? []) {
+    const child = join(dir, entry.name);
+    if (entry.isDirectory()) await removeEntries(child);
+    else await unlink(child).catch(missing);
+  }
+  await rmdir(dir).catch(missing);
+}
+
+/** Lets a removal pass over an entry that is already gone. */
+function missing(error: unknown): undefined {
+  if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+  throw error;
 }
 
 /** A memory entry as Prime's writer makes it, with the owner or an agent as its source. */
@@ -548,10 +575,10 @@ export function diskFiles(): BoxFiles {
     },
     removeFolder: async path => {
       const there = existsSync(path);
-      rmSync(path, { recursive: true, force: true });
+      await removeTree(path);
       return there;
     },
-    removeScratch: async name => removeLocalScratch(name),
+    removeScratch: name => removeLocalScratch(name),
     removeEgressLog: async agent => removeEgressLog(agent),
   };
 }

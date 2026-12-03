@@ -31,6 +31,7 @@ async function archived(name: string, testAgent: boolean): Promise<string> {
   mkdirSync(join(ownFolder(dir), ".tmp"), { recursive: true });
   assert.equal((await s.send("PATCH", `/api/c/${agent.thread}`, { archived: true })).status, 200);
   await until(async () => s.app.agents.record(agent.id)?.archived, Boolean);
+  await s.app.agents.dropped();
   return dir;
 }
 
@@ -57,6 +58,7 @@ test("a server start removes the folder an archived test agent wrote again befor
   const { store, state, host, config } = s.app.agents;
   const restarted = new (s.app.agents.constructor as new (...args: unknown[]) => typeof s.app.agents)(store, state, host, config);
   restarted.follow(new Map());
+  await restarted.dropped();
   assert.equal(existsSync(dir), false);
 });
 

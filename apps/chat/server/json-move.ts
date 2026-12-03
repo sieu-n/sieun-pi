@@ -80,6 +80,11 @@ export class JsonMove {
   private readonly touched = new Set<string>();
   private timer: NodeJS.Timeout | null = null;
   private exporting: Promise<void> = Promise.resolve();
+  /**
+   * The kind's `export_until`, which `open` reads and writes once: the serving process is the one writer of `db_kinds`, and on 12-03 the read
+   * at each export flush waited on chat.sqlite up to 5,767 ms with the loop standing still at box load 343.
+   */
+  private exportUntil: string | null = null;
 
   constructor(readonly chat: ChatDb, readonly dataDir: string, readonly kind: JsonKind, options: JsonMoveOptions = {}) {
     this.log = options.log ?? (() => {});
@@ -113,8 +118,7 @@ export class JsonMove {
 
   /** Whether the week of JSON exports is still on. */
   exportsOn(): boolean {
-    const until = this.state().exportUntil;
-    return until === null || this.now() < Date.parse(until);
+    return this.exportUntil === null || this.now() < Date.parse(this.exportUntil);
   }
 
   private known(file: string, sha: string): boolean {
@@ -161,8 +165,11 @@ export class JsonMove {
       result.imported.push(file);
       result.records += records;
     }
-    if (this.state().importedAt === null) {
-      this.db.prepare("UPDATE db_kinds SET imported_at = ?, export_until = ? WHERE kind = ?").run(iso(this.now()), iso(this.now() + this.exportDays * DAY_MS), kind);
+    const { importedAt, exportUntil } = this.state();
+    this.exportUntil = exportUntil;
+    if (importedAt === null) {
+      this.exportUntil = iso(this.now() + this.exportDays * DAY_MS);
+      this.db.prepare("UPDATE db_kinds SET imported_at = ?, export_until = ? WHERE kind = ?").run(iso(this.now()), this.exportUntil, kind);
     }
     if (!this.exportsOn()) result.archived = this.archive();
     if (result.imported.length) this.log(`chat db: ${kind} imported ${result.records} records from ${result.imported.length} JSON files`);

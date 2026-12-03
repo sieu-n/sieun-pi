@@ -9,10 +9,10 @@
  * (`App.ensureComms`), and a delivery that comes first makes it then, a DM's as a channel's or a Solo room's (phase 5, group-rooms.ts).
  */
 import { createHash } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AgentId, AgentSummary, RunStatus, ThinkingLevel } from "../web/src/lib/api/types.ts";
-import { AGENT_REF_DOC, agentFolderDir, agentRef, commRef, removeLocalScratch, sameRef, testScratchNames, type AgentRef } from "./agent-folder.ts";
+import { AGENT_REF_DOC, agentFolderDir, agentRef, commRef, removeLocalScratch, removeTree, sameRef, testScratchNames, type AgentRef } from "./agent-folder.ts";
 import { removeEgressLog } from "../../../packages/pi-host/src/durable/fence-log.ts";
 import { ownFolder } from "../../../packages/pi-host/src/durable/own-ledger.ts";
 import { freeSlug, isGroupRoom, isUntitled, type AgentRecord, type AgentRole, type AgentStore, type RoomId, type TakenOver } from "./agent-store.ts";
@@ -677,13 +677,29 @@ export class Agents {
     return [...this.archivedTests];
   }
 
-  /** Removes a test agent's folder under this box's agents dir, where the wiki mount reads it; folder-copy.ts `dropSpent` does it on other boxes. */
+  /**
+   * The removal running for each archived test agent, at most one: `follow` runs on every thread list read, and no read starts another until
+   * it ends. Each file goes to libuv's thread pool on its own (agent-folder.ts `removeTree`), because rmSync of these folders on the loop
+   * stood it still 22 times in the 24 h to 21:30Z 12-03, up to 2,702 ms with 197 ms on CPU, at box load 300 to 700.
+   */
+  private readonly drops = new Map<AgentRecord, Promise<void>>();
+
+  /** Resolves once the removals of test agents' folders running now have ended. */
+  async dropped(): Promise<void> {
+    await Promise.all(this.drops.values());
+  }
 
   private dropTestFolder(record: AgentRecord): void {
+    if (this.drops.has(record)) return;
+    this.drops.set(record, this.removeTestFolder(record).finally(() => this.drops.delete(record)));
+  }
+
+  /** Removes a test agent's folder under this box's agents dir, where the wiki mount reads it; folder-copy.ts `dropSpent` does it on other boxes. */
+  private async removeTestFolder(record: AgentRecord): Promise<void> {
     // Its work and comm threads' own ~/scratch folders on this box, by exact name (c273); a job's end removes a job's own.
     for (const name of testScratchNames(record)) {
       try {
-        removeLocalScratch(name, this.scratchHome);
+        await removeLocalScratch(name, this.scratchHome);
       } catch (error) {
         this.log(`could not remove test agent ${record.id}'s scratch folder ~/scratch/${name}: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -699,7 +715,7 @@ export class Agents {
     // Its folder and the folder of its own files beside it (pi-host own-ledger.ts `ownFolder`).
     for (const path of [dir, ownFolder(dir)].filter(existsSync)) {
       try {
-        rmSync(path, { recursive: true, force: true });
+        await removeTree(path);
       } catch (error) {
         this.log(`could not remove test agent ${record.id}'s folder ${path}: ${error instanceof Error ? error.message : String(error)}`);
       }
