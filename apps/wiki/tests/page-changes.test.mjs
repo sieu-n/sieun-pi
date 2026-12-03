@@ -30,17 +30,25 @@ test('a writer gets the commits and the scoped diff behind its page, and none fo
 	code_.commit('2026-11-30T10:10:00Z', 'comment');
 	const quiet = pageChanges(input);
 	assert.match(quiet, /No ref changed what the page states/);
-	assert.match(quiet, /Commits touched these refs and nothing the page states: src\/gate\.ts::admit, src\/gate\.ts/);
+	assert.match(quiet, /Commits touched these refs and nothing the page states, or for a whole file only comments: src\/gate\.ts::admit, src\/gate\.ts/);
 
 	code_.write('src/gate.ts', code(20, 'a comment only'));
 	const sha = code_.commit('2026-11-30T10:20:00Z', 'raise the gate to 20').slice(0, 10);
 	tools.write('src/run.sh', 'echo admitLimit two\n');
 	const toolSha = tools.commit('2026-11-30T10:30:00Z', 'run two').slice(0, 10);
 	const behind = pageChanges(input);
-	assert.match(behind, new RegExp(`2 of 3 refs changed what the page states\\. Name these shas in the write summary: ${sha}, ${toolSha}\\.`));
+	assert.match(behind, new RegExp(`3 of 3 refs changed what the page states, or for a whole-file or folder ref its code\\. Name these shas in the write summary: ${sha}, ${toolSha}\\.`));
 	assert.match(behind, new RegExp(`## src/gate\\.ts::admit\\n\\n- ${sha} 2026-11-30T10:20Z: raise the gate to 20\\n- 1 more commit\\(s\\) touched the file and nothing the page states\\.\\n\\n\`\`\`diff\\n@@`));
 	assert.match(behind, /-  return n < 10;\n\+  return n < 20;/);
-	assert.match(behind, /Commits touched these refs and nothing the page states: src\/gate\.ts\n/, 'a whole-file ref counts a commit only when a changed line holds a word the page cites');
+	// 2026-12-03: auto-sns-agent 9177aafa8d rewrote the deadline verdict of apps/crawler-v3/src/http/routes/crawl.py, which made
+	// two rows of apps/crawler-v3/architecture/crawl-door.html wrong, and this listed the whole-file ref as touching nothing the
+	// page states, because no changed line held a `<code>` word of the page.
+	assert.match(
+		behind,
+		new RegExp(`## src/gate\\.ts\\n\\n- ${sha} 2026-11-30T10:20Z: raise the gate to 20\\n- 1 more commit\\(s\\) touched only comments\\.\\n\\n\`\`\`diff\\n[\\s\\S]*-  return n < 10;\\n\\+  return n < 20;`),
+		'a whole-file ref shows every commit that changed its code, with the diff',
+	);
+	assert.doesNotMatch(behind, /Commits touched these refs/);
 	assert.match(behind, /## tools:src\/run\.sh[\s\S]*-echo one\n\+echo admitLimit two/);
 	assert.match(behind, /Read at 2026-11-30T12:00:00Z: stamp last_verified with this time/);
 	assert.match(behind, new RegExp(`auto-sns-agent HEAD [0-9a-f]{40}`));
@@ -73,7 +81,7 @@ test('a row added to a table the page names a key of is behind only when the pag
 	});
 
 	const behind = pageChanges(input(true));
-	assert.match(behind, new RegExp(`1 of 1 refs changed what the page states\\. Name these shas in the write summary: ${sha}\\.`));
+	assert.match(behind, new RegExp(`1 of 1 refs changed what the page states, or for a whole-file or folder ref its code\\. Name these shas in the write summary: ${sha}\\.`));
 	assert.match(behind, /\+  'customer-mail': \{ billed: false \},/);
-	assert.match(pageChanges(input(false)), /Commits touched these refs and nothing the page states: src\/table\.ts::INTEGRATIONS/);
+	assert.match(pageChanges(input(false)), /Commits touched these refs and nothing the page states, or for a whole file only comments: src\/table\.ts::INTEGRATIONS/);
 });
