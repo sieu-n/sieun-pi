@@ -95,3 +95,43 @@ test('a mask keeps the length, hides every value and leaves nothing the check fi
 	for (const v of values) assert.ok(!masked.text.includes(v));
 	assert.deepEqual(findStrongTokens(masked.text), []);
 });
+
+// devops guy, 12-03: a presigned S3 URL writes X-Amz-Credential%3D before the key id, and `\b` fails between `D` and `A`.
+for (const name of ['aws-access-key-id', 'github-token', 'slack-token']) {
+	for (const escape of ['%3D', '%22', '%2C']) {
+		test(`${name} after ${escape} in a URL is refused and masked`, () => {
+			const value = STRONG[name]();
+			const page = `<p>a</p>\n<pre>https://b.s3.amazonaws.com/k?X-Amz-Credential${escape}${value}%2F20251201%2Fus-east-1&amp;x=1</pre>`;
+			const found = findStrongTokens(page);
+			assert.deepEqual(found, [{ line: 2, rule: name }]);
+			const masked = maskStrongTokens(page);
+			assert.equal(masked.text.length, page.length);
+			assert.ok(!masked.text.includes(value));
+			assert.ok(masked.text.includes(`${escape}${value.slice(0, 4)}*`), 'the escape and the first 4 characters stay');
+			assert.deepEqual(findStrongTokens(masked.text), []);
+		});
+	}
+}
+
+for (const before of ['%0A', '%22', '%20export%20']) {
+	test(`an env line written as NAME%3Dvalue after ${before} is refused and masked`, () => {
+		const secret = pick(40);
+		const page = `line one\nline two\nbody=${before}MY_SERVICE_TOKEN%3D${secret.slice(0, 20)}%2F${secret.slice(20)}%22`;
+		assert.deepEqual(findStrongTokens(page), [{ line: 3, rule: 'env-secret-line' }]);
+		const masked = maskStrongTokens(page);
+		assert.equal(masked.text.length, page.length);
+		assert.ok(masked.text.includes('MY_SERVICE_TOKEN%3D*'), 'the name and its escaped = stay');
+		assert.ok(!masked.text.includes(secret.slice(0, 20)) && !masked.text.includes(secret.slice(20)));
+		assert.deepEqual(findStrongTokens(masked.text), []);
+	});
+}
+
+test('URL-encoded prose and ids pass', () => {
+	const text = [
+		`https://example.com/search?q%3Dsk-v1%20model%2C%22hello%22&id%3D${pick(40, HEX)}`,
+		`%0AGITHUB_TOKEN%3D%24%7BGITHUB_TOKEN%7D%0A`,
+		`X-Amz-Credential%3DAKIA${'X'.repeat(16)}%2F20251201`,
+	].join('\n');
+	assert.deepEqual(findStrongTokens(text), []);
+	assert.equal(maskStrongTokens(text).text, text);
+});

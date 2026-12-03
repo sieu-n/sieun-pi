@@ -50,13 +50,43 @@ function envSecret(line) {
 	return realBody(value);
 }
 
+/** An ASCII %XX escape, as a URL or a form body writes `=`, `"`, `,` or a newline. */
+const ESCAPE = /%([0-7][0-9A-Fa-f])/g;
+
 /**
- * Every strong token in `text`, as `{ line, rule, value }` with 1-based lines. Callers keep `value` to themselves.
- * @param {string} text
- * @returns {{ line: number, rule: string, value: string }[]}
+ * `src` with each ASCII %XX escape decoded, and `at(i)`, the index in `src` of the decoded text's character i. A rule's `\b`
+ * fails after a raw escape such as `X-Amz-Credential%3D` + an AWS key id, because `D` and `A` are both word characters,
+ * and an env line written as `NAME%3Dvalue` has no `=`. The scan reads the decoded text, and a mask writes `src` by `at`.
+ * @param {string} src
  */
-function scan(text) {
-	const src = String(text);
+function urlDecoded(src) {
+	if (!/%[0-7][0-9A-Fa-f]/.test(src)) return { text: src, at: (/** @type {number} */ i) => i };
+	const pos = new Int32Array(src.length + 1);
+	/** @type {string[]} */
+	const parts = [];
+	let n = 0;
+	let from = 0;
+	const keep = (/** @type {number} */ to) => {
+		parts.push(src.slice(from, to));
+		for (let k = from; k < to; k++) pos[n++] = k;
+	};
+	for (const m of src.matchAll(ESCAPE)) {
+		keep(m.index);
+		parts.push(String.fromCharCode(parseInt(m[1], 16)));
+		pos[n++] = m.index;
+		from = m.index + 3;
+	}
+	keep(src.length);
+	pos[n] = src.length;
+	return { text: parts.join(''), at: (/** @type {number} */ i) => pos[i] };
+}
+
+/**
+ * Every strong token in `src`, as `{ line, rule, value, from }`: 1-based lines, the value as decoded, and where it starts in
+ * the decoded text. Callers keep `value` to themselves.
+ * @param {string} src
+ */
+function scan(src) {
 	const starts = [0];
 	for (let i = src.indexOf('\n'); i !== -1; i = src.indexOf('\n', i + 1)) starts.push(i + 1);
 	const lineOf = (/** @type {number} */ index) => {
@@ -69,20 +99,22 @@ function scan(text) {
 		}
 		return lo + 1;
 	};
-	/** @type {{ line: number, rule: string, value: string }[]} */
+	const dec = urlDecoded(src);
+	/** @type {{ line: number, rule: string, value: string, from: number }[]} */
 	const found = [];
 	for (const rule of STRONG_TOKENS) {
-		for (const m of src.matchAll(rule.re)) {
+		for (const m of dec.text.matchAll(rule.re)) {
 			const value = m[1];
 			if (!(rule.body ?? realBody)(value)) continue;
-			found.push({ line: lineOf(m.index + m[0].indexOf(value)), rule: rule.rule, value });
+			const from = m.index + m[0].indexOf(value);
+			found.push({ line: lineOf(dec.at(from)), rule: rule.rule, value, from });
 		}
 	}
-	return found.sort((a, b) => a.line - b.line);
+	return { dec, found: found.sort((a, b) => a.line - b.line) };
 }
 
 /** `{ line, rule }` for each strong token in `text`, never the value. @param {string} text */
-export const findStrongTokens = (text) => scan(text).map(({ line, rule }) => ({ line, rule }));
+export const findStrongTokens = (text) => scan(String(text)).found.map(({ line, rule }) => ({ line, rule }));
 
 /**
  * `{ line, rule }` for each strong token `after` holds that `before` does not, so a page with an old token stays editable.
@@ -90,24 +122,38 @@ export const findStrongTokens = (text) => scan(text).map(({ line, rule }) => ({ 
  * @param {string} after
  */
 export function addedStrongTokens(before, after) {
-	const old = new Set(before ? scan(before).map((f) => f.value) : []);
-	return scan(after)
-		.filter((f) => !old.has(f.value))
+	const old = new Set(before ? scan(String(before)).found.map((f) => f.value) : []);
+	return scan(String(after))
+		.found.filter((f) => !old.has(f.value))
 		.map(({ line, rule }) => ({ line, rule }));
 }
 
 /**
  * `text` with each strong token's value overwritten by `*` of the same length, and `{ line, rule }` for each. A vendor token
  * keeps its first 4 characters, an env line its name and a key block its BEGIN and END lines, so a reader still sees what
- * stood there. The length stays, so a file masked in place keeps its offsets.
+ * stood there. A %XX escape inside a value turns into 3 stars, so the length stays and a file masked in place keeps its
+ * offsets.
  * @param {string} text
  */
 export function maskStrongTokens(text) {
 	const src = String(text);
-	const found = scan(src);
-	let out = src;
-	for (const { value } of found) out = out.split(value).join(maskOf(value));
-	return { text: out, findings: found.map(({ line, rule }) => ({ line, rule })) };
+	const { dec, found } = scan(src);
+	if (!found.length) return { text: src, findings: [] };
+	const star = new Uint8Array(src.length);
+	for (const { value, from } of found) {
+		const mask = maskOf(value);
+		for (let i = 0; i < value.length; i++) if (mask[i] === '*') star.fill(1, dec.at(from + i), dec.at(from + i + 1));
+	}
+	/** @type {string[]} */
+	const parts = [];
+	let i = 0;
+	while (i < src.length) {
+		let j = i;
+		while (j < src.length && star[j] === star[i]) j++;
+		parts.push(star[i] ? '*'.repeat(j - i) : src.slice(i, j));
+		i = j;
+	}
+	return { text: parts.join(''), findings: found.map(({ line, rule }) => ({ line, rule })) };
 }
 
 /** @param {string} value */
