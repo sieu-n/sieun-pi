@@ -211,6 +211,15 @@ export async function readCopy(file: string): Promise<Partial<SavedCopy>> {
   throw new Error("the copy ends before its closing line");
 }
 
+/**
+ * How long a roster list on a peer's link goes unanswered before the peer asks whether a new connection to the box answers (`probe`). The
+ * Mac's roster lists answered in 0.2 s at the median and 7.7 s at p99 over 40,831 Mac lists to 12-03. From 05:49:51Z to 05:58:54Z on 12-03
+ * the link to the Mac carried a roster list that never answered while the relay read the Mac each minute over new connections, and the idle
+ * check's get_state to it timed out at 30 s in each of 9 minutes. Lists on that link closed after 950 to 1,040 s, Linux's TCP retransmit
+ * limit, 18 times from 11-26 to 12-03.
+ */
+export const ROSTER_STALL_MS = 20_000;
+
 export type PeerOptions = {
   /** The box's hosts.json name, for logs and errors. */
   name: string;
@@ -242,6 +251,14 @@ export type PeerOptions = {
    * copy follows the roster_update stream.
    */
   pollMs?: number;
+  /**
+   * Whether a new connection to the box answers its hello now (`HostCatalogs` dials one through the bridge). Set, a roster list on `client`
+   * with no answer in ROSTER_STALL_MS asks it, and a yes means `client`'s link died while the box stayed up, so the link is dropped and dialed
+   * again. Unset, a roster list waits until the link closes.
+   */
+  probe?: () => Promise<boolean>;
+  /** The wait before `probe` is asked; unset, ROSTER_STALL_MS. */
+  stallMs?: number;
   log: (line: string) => void;
   /** The rows or the state changed. */
   onChange: () => void;
@@ -429,10 +446,39 @@ export class SessionPeer {
         await own.waitForHello(this.options.deadlines.helloMs);
       }
       // No deadline: the list keeps running until the box answers or the link closes, and a slow one only delays the copy.
-      const response = await (own ?? this.options.client).request(all ? { type: "list", all: true } : { type: "list" }, 2 ** 31 - 1, { recoverable: false });
-      if (!response.success) throw new Error(response.error);
-      return parseSummaries(response.data);
+      const asked = (own ?? this.options.client).request(all ? { type: "list", all: true } : { type: "list" }, 2 ** 31 - 1, { recoverable: false });
+      const stall = all ? undefined : this.watchStall(asked);
+      try {
+        const response = await asked;
+        if (!response.success) throw new Error(response.error);
+        return parseSummaries(response.data);
+      } finally { clearTimeout(stall); }
     } finally { own?.close(); }
+  }
+
+  /**
+   * Once `asked`, a list on the peer's link, has gone ROSTER_STALL_MS with no answer, asks `probe` whether a new connection to the box answers,
+   * and when one does while `asked` still waits, drops the link (its waiting requests fail) and dials it again.
+   */
+  private watchStall(asked: Promise<unknown>): ReturnType<typeof setTimeout> | undefined {
+    const probe = this.options.probe;
+    if (!probe) return undefined;
+    const stallMs = this.options.stallMs ?? ROSTER_STALL_MS;
+    let answered = false;
+    void asked.then(() => { answered = true; }, () => { answered = true; });
+    const timer = setTimeout(() => {
+      void probe().catch(() => false).then(fresh => {
+        if (!fresh || answered || this.closed) return;
+        this.options.log(`copy ${this.name}: a roster list had no answer in ${stallMs / 1000} s while a new connection to the box answered its hello, so the link is dialed again`);
+        this.options.client.resetTransportForReconnect();
+        this.subscribed = false;
+        this.error = "the link stopped answering";
+        this.setState("connecting");
+        this.scheduleReconnect();
+      });
+    }, stallMs);
+    timer.unref?.();
+    return timer;
   }
 
   private async roster(): Promise<void> {

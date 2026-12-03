@@ -88,10 +88,21 @@ export class HostCatalogs {
       const client = new DaemonClient(bridge.socketPath(host.name));
       const peer = new SessionPeer({ name: host.name, client, fullClient: () => this.fullListClient(host),
         fullList: () => this.listsInWorker && !onPiHost ? fullListInWorker(bridge.socketPath(host.name), { socketMs: 5000, helloMs: 10_000 }) : null, file: copies ? copyPath(host.name) : null, deadlines: { socketMs: 5000, helloMs: 10_000, subscribeMs: 30_000 },
-        changeMs: CHANGE_DEBOUNCE_MS, reconnectMs: RECONNECT_MS, pollMs: REMOTE_POLL_MS, reach: () => this.away(host), log: line => this.log(`hosts: ${line}`),
+        changeMs: CHANGE_DEBOUNCE_MS, reconnectMs: RECONNECT_MS, pollMs: REMOTE_POLL_MS, reach: () => this.away(host), probe: () => this.answersHello(host),
+        log: line => this.log(`hosts: ${line}`),
         onChange: () => { if (copies) this.pruneCopies(host.name); this.onChange(); } });
       this.remotes.set(host.name, { host, client, peer });
     }
+  }
+
+  /** Whether a new connection to `host`'s daemon through the bridge answers its hello in 10 s (`PeerOptions.probe`). */
+  private async answersHello(host: Host): Promise<boolean> {
+    const fresh = this.fullListClient(host);
+    try {
+      await fresh.reconnect(5000);
+      await fresh.waitForHello(10_000);
+      return true;
+    } catch { return false; } finally { fresh.close(); }
   }
 
   /**
