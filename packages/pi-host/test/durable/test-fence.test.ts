@@ -28,6 +28,7 @@ import { DurableRlm } from "../../src/durable/rlm.ts";
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { UNITS_ENV, fenceArgv, fenceOf, testFence } from "../../src/durable/test-fence.ts";
 import { inside } from "../../src/durable/fence.ts";
+import { fenceNet } from "../../src/durable/fence-net.ts";
 import { parseAgentRef } from "../../src/durable/agent-profile.ts";
 import { overlaidCwd } from "../../src/durable/prime-prompt.ts";
 import { UNIT_TAG_DIR } from "../../src/durable/owner-tag.ts";
@@ -296,6 +297,13 @@ test("a test agent's fence walks a 20,000-entry checkout for secret files off pi
   const homes = [big, `${big}-2`, `${big}-3`];
   for (const home of homes.slice(1)) symlinkSync(big, home);
   const worst: number[] = [];
+  const agentDir = (n: number) => join(big, ".pi", "agent", "agents", `fence-big-${n}`);
+  // Each agent's network holder up first (fence-net.ts `holdNet`): its start runs once per agent, outside the walk, and waiting for it
+  // stretched the window this measures from about 50 ms to 400 to 950 ms, where the box's own load held the loop 100 ms and more.
+  for (const n of homes.keys()) {
+    mkdirSync(agentDir(n), { recursive: true });
+    await fenceNet(`ag_fence-big-${n}`, ports.chat, "pi-host", "linux", [], agentDir(n));
+  }
   for (const [n, home] of homes.entries()) {
     let last = performance.now();
     let gap = 0;
@@ -308,7 +316,7 @@ test("a test agent's fence walks a 20,000-entry checkout for secret files off pi
       await new Promise(done => setTimeout(done, 20));
       gap = 0;
       last = performance.now();
-      const fence = await testFence({ agent: `ag_fence-big-${n}`, dir: join(big, ".pi", "agent", "agents", `fence-big-${n}`), test: true }, {}, home, "linux");
+      const fence = await testFence({ agent: `ag_fence-big-${n}`, dir: agentDir(n), test: true }, {}, home, "linux");
       await new Promise(done => setTimeout(done, 20));
       assert.ok(fence?.hidden.includes(realpathSync(join(checkout, "pkg7", ".env"))), JSON.stringify(fence?.hidden));
     } finally {

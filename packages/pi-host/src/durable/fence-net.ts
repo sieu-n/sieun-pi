@@ -11,13 +11,18 @@
  * HTTP(S)_PROXY name them, and its sandbox profile refuses every other outbound connection (fence.ts `sandboxProfile`).
  */
 import { lookup } from "node:dns/promises";
-import { existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
 import { type AddressInfo, connect, isIP, type Socket } from "node:net";
 import { networkInterfaces } from "node:os";
+import type { Readable } from "node:stream";
 import { dirname, join } from "node:path";
-import { FENCE_AGENT_HEADER, fenceDir, type FenceNet } from "./fence.ts";
+import { FENCE_AGENT_HEADER, fenceDir, type FenceNet, heldNet, holderArgv, PROXY_PORT } from "./fence.ts";
 import { egressId, logEgress } from "./fence-log.ts";
+
+const SYSTEMD_RUN = "/usr/bin/systemd-run";
 
 /** Ports the egress proxy opens. */
 const EGRESS_PORTS = new Set([80, 443]);
@@ -240,11 +245,13 @@ const nets = new Map<string, Promise<FenceNet>>();
  * The two sockets of `agent`'s network in this process, started on first use. `tag` keeps two processes that serve the same agent, pi-host
  * and the chat server's duty helpers, on sockets of their own. `refuseHosts` are the agent's closed hosts (`parseRefuseHosts`).
  */
-export function fenceNet(agent: string, chatPort: number, tag = "pi-host", platform = process.platform, refuseHosts: readonly string[] = []): Promise<FenceNet> {
+export function fenceNet(agent: string, chatPort: number, tag = "pi-host", platform = process.platform, refuseHosts: readonly string[] = [], dir?: string): Promise<FenceNet> {
   refuseLists.set(agent, refuseHosts);
   const key = `${agent}:${chatPort}:${tag}`;
+  const folder = platform === "linux" ? dir : undefined;
+  const held = (net: Promise<FenceNet>) => (folder === undefined ? net : net.then(async got => ({ ...got, ...await holdNet(agent, got, folder) })));
   const known = nets.get(key);
-  if (known) return known;
+  if (known) return held(known);
   const base = join(fenceDir(), "net", `${agent.replace(/[^\w.-]/g, "_")}.${tag}`);
   const started = platform === "linux"
     ? Promise.all([listen(chatProxy(agent, chatPort), `${base}.chat.sock`), listen(egressProxy(agent), `${base}.proxy.sock`)]).then(([chat, proxy]) => ({ chat, chatPort, proxy }))
@@ -252,5 +259,69 @@ export function fenceNet(agent: string, chatPort: number, tag = "pi-host", platf
       .then(([chat, proxy]) => ({ chat: `127.0.0.1:${chat}`, chatPort, proxy: `127.0.0.1:${proxy}`, tcp: { chat, proxy } }));
   nets.set(key, started);
   started.catch(() => nets.delete(key));
+  return held(started);
+}
+
+const holding = new Map<string, Promise<{ held?: string }>>();
+
+/**
+ * The holder of `agent`'s one network namespace on Linux (fence.ts `FenceNet.held`), started when none lives: a bwrap in a user scope of
+ * its own, so it outlives a pi-host restart as kernels do, that ends once `dir`, the agent's folder, is gone. Its scope and file names are
+ * a hash alone. A holder that fails to start leaves each command in a network of its own, which host.log says.
+ */
+function holdNet(agent: string, net: FenceNet, dir: string): Promise<{ held?: string }> {
+  const name = `net-${createHash("sha256").update(`${net.chat}\0${net.chatPort}\0${dir}`).digest("hex").slice(0, 12)}`;
+  const file = join(fenceDir(), "net", `${name}.json`);
+  // A folder not made yet gets its holder on a later call, as the holder ends once its folder is gone.
+  if (heldNet(file) || !existsSync(dir)) return Promise.resolve(existsSync(dir) ? { held: file } : {});
+  const known = holding.get(file);
+  if (known) return known;
+  const started = startHolder(net, dir, file, name).then(() => ({ held: file }), (error: unknown) => {
+    process.stderr.write(`${new Date().toISOString()} pi-host fence-net: no network holder for ${agent}: ${error instanceof Error ? error.message : String(error)}\n`);
+    return {};
+  }).finally(() => holding.delete(file));
+  holding.set(file, started);
   return started;
+}
+
+async function startHolder(net: FenceNet, dir: string, file: string, name: string): Promise<void> {
+  const argv = holderArgv(net, dir, file);
+  const [cmd, ...args] = existsSync(SYSTEMD_RUN) ? [SYSTEMD_RUN, "--user", "--scope", "--quiet", "--collect", `--unit=${name}-${Date.now().toString(36)}`, ...argv] : argv;
+  // No stderr pipe: the holder's processes would keep it open for good.
+  const child = spawn(cmd!, args, { stdio: ["ignore", "ignore", "ignore", "pipe"], detached: true });
+  const ended = new Promise<string>(done => child.once("exit", (code, signal) => done(`${cmd} ended with ${signal ?? `code ${code}`}`)));
+  const info = await text(child.stdio[3] as Readable);
+  child.unref();
+  const parsed = /"child-pid": (\d+)[\s\S]*"net-namespace": (\d+)/.exec(info);
+  if (!parsed) throw new Error(`bwrap gave no pid: ${await Promise.race([ended, new Promise<string>(done => setTimeout(() => done("no pid in its info"), 2000))])}`);
+  const holder = { pid: Number(parsed[1]), net: Number(parsed[2]), dir };
+  // Ready once the proxy port listens in its namespace, so the first command that joins it finds both forwards.
+  const until = Date.now() + 10_000;
+  while (!listening(holder.pid, PROXY_PORT)) {
+    if (Date.now() > until) throw new Error(`port ${PROXY_PORT} did not open in 10 s in pid ${holder.pid}`);
+    await new Promise(done => setTimeout(done, 25));
+  }
+  const part = `${file}.${process.pid}`;
+  writeFileSync(part, JSON.stringify(holder), { mode: 0o600 });
+  renameSync(part, file);
+}
+
+/** Read to its end; bwrap closes its info fd once it wrote it. */
+const text = (stream: Readable): Promise<string> =>
+  new Promise(done => {
+    let out = "";
+    stream.setEncoding("utf8");
+    stream.on("data", (chunk: string) => { out += chunk; });
+    stream.once("close", () => done(out));
+    stream.once("error", () => done(out));
+  });
+
+/** Whether a TCP socket listens on 127.0.0.1:`port` in the network namespace of `pid`. */
+function listening(pid: number, port: number): boolean {
+  try {
+    const hex = port.toString(16).toUpperCase().padStart(4, "0");
+    return readFileSync(`/proc/${pid}/net/tcp`, "utf8").split("\n").some(line => line.includes(`0100007F:${hex} `) && / 0A /.test(line));
+  } catch {
+    return false;
+  }
 }

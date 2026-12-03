@@ -14,7 +14,18 @@ import { ownLedger, ownerLedgerPath } from "./own-ledger.ts";
  * The ways out of a fenced command (`fence-net.ts`): the chat proxy for the chat server's port and the egress proxy. On Linux each is a
  * socket outside its network namespace; on macOS `tcp` names the loopback port of each, the only ones its profile lets it connect to.
  */
-export interface FenceNet { chat: string; chatPort: number; proxy: string; tcp?: { chat: number; proxy: number } }
+export interface FenceNet {
+  chat: string;
+  chatPort: number;
+  proxy: string;
+  tcp?: { chat: number; proxy: number };
+  /**
+   * On Linux, the file that names the process holding the agent's one network namespace (fence-net.ts `holdNet`), which each fenced command
+   * joins, so its kernel, its bash calls and its units reach each other's loopback ports. Without it each command has a namespace of its own:
+   * on release-2d2bc79 a builder's dev server in a unit answered neither its kernel's curl nor its Chrome (p551, 12-03).
+   */
+  held?: string;
+}
 
 export interface Fence {
   /** The agent the fence is for, which the namespace names in `WHOAMI` and the chat proxy in its header. */
@@ -199,6 +210,7 @@ const UNIT_CLIENT = (): string => BIN("unit-client");
 const NET_INIT = (): string => BIN("net-init");
 const SYSTEMD_RUN = "/usr/bin/systemd-run";
 const SYSTEMCTL = "/usr/bin/systemctl";
+const NSENTER = "/usr/bin/nsenter";
 
 /** Data roots outside his home, read-only like it. */
 const DATA_ROOTS = ["/drive2/sieun"];
@@ -700,9 +712,10 @@ function bwrapLink(): string {
 export function fenceCommand(fence: Fence, platform = process.platform): string[] {
   const argv = fenceArgv(fence, platform);
   if (platform !== "linux") return argv;
-  const end = argv.indexOf("--");
+  const at = argv.indexOf(BWRAP);
+  const end = argv.indexOf("--", at);
   const dir = join(fenceDir(), "args");
-  const options = [...argv.slice(1, end), ...inside(dir, RUN) ? [] : ["--tmpfs", dir]];
+  const options = [...argv.slice(at + 1, end), ...inside(dir, RUN) ? [] : ["--tmpfs", dir]];
   const text = options.map(arg => `${arg}\0`).join("");
   const file = join(dir, createHash("sha256").update(text).digest("hex").slice(0, 32));
   if (!existsSync(file)) {
@@ -711,7 +724,44 @@ export function fenceCommand(fence: Fence, platform = process.platform): string[
     writeFileSync(part, text, { mode: 0o600 });
     renameSync(part, file);
   }
-  return ["/usr/bin/python3", "-I", "-c", LAUNCH, bwrapLink(), file, ...argv.slice(end)];
+  return [...argv.slice(0, at), "/usr/bin/python3", "-I", "-c", LAUNCH, bwrapLink(), file, ...argv.slice(end)];
+}
+
+/** A process that holds an agent's network namespace (fence-net.ts `holdNet`): its pid outside, its namespace's inode, the folder it lives with. */
+export interface NetHolder { pid: number; net: number; dir: string }
+
+/** The holder `file` names while it lives, or undefined: no file, its pid gone, or the pid reused by a process in another namespace. */
+export function heldNet(file: string): NetHolder | undefined {
+  try {
+    const held = JSON.parse(readFileSync(file, "utf8")) as NetHolder;
+    return readlinkSync(`/proc/${held.pid}/ns/net`) === `net:[${held.net}]` ? held : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The bwrap line of a holder: a network namespace with the chat and proxy forwards, alive while `dir`, its agent's folder, exists, after
+ * which it removes `file`. bwrap writes its pid and namespace to fd 3.
+ */
+export const holderArgv = (net: FenceNet, dir: string, file: string): string[] => [
+  BWRAP, "--dev-bind", "/", "/", "--unshare-net", "--unshare-pid", "--info-fd", "3", "--",
+  NET_INIT(), net.chat, String(net.chatPort), net.proxy, String(PROXY_PORT), "--",
+  "/bin/sh", "-c", 'while [ -d "$1" ]; do sleep 60; done; rm -f "$2"', "sh", dir, file,
+];
+
+/** Agents whose holder was gone at a command's start, each logged once. */
+const split = new Set<string>();
+
+/** The live holder of `net`, or undefined, logging once per agent that a command falls back to a network of its own. */
+function joined(net: FenceNet, agent = "?"): NetHolder | undefined {
+  if (!net.held) return undefined;
+  const held = heldNet(net.held);
+  if (!held && !split.has(agent)) {
+    split.add(agent);
+    process.stderr.write(`${new Date().toISOString()} pi-host fence-net: the network holder ${net.held} of ${agent} is gone, so its commands run in networks of their own until it starts again\n`);
+  }
+  return held;
 }
 
 /** The argv prefix a fenced command runs under. A box with no such tool throws, so a test agent's kernel fails to start instead. */
@@ -721,7 +771,11 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
     const empty = fenceFile("empty", "");
     const net = fence.net;
     const proxy = `http://127.0.0.1:${PROXY_PORT}`;
+    // In its agent's network namespace when its holder lives; else in one of its own, which forwards the two ports itself.
+    const held = net && joined(net, fence.agent);
+    const own = held ? undefined : net;
     return [
+      ...held ? [NSENTER, "-t", String(held.pid), "-U", "-n", "--preserve-credentials", "--"] : [],
       BWRAP, "--dev-bind", "/", "/",
       // Its own /tmp first, so a later bind under /tmp, such as a test's home, shows in it.
       ...fence.tmp ? ["--bind", fence.tmp.dir, fence.tmp.at, ...fence.tmp.shown.flatMap(path => ["--ro-bind", path, path])] : [],
@@ -768,12 +822,12 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       ...fence.tmp ? ["--perms", "0555", "--tmpfs", fence.tmp.dir] : [],
       ...fence.agent ? ["--ro-bind", fenceFile(join("id", fence.agent.replace(/[^\w.-]/g, "_")), fence.agent), whoami()] : [],
       ...fence.units ? ["--ro-bind", fence.units, fence.units, "--ro-bind", UNIT_CLIENT(), SYSTEMD_RUN, "--ro-bind", UNIT_CLIENT(), SYSTEMCTL, "--setenv", UNITS_ENV, fence.units] : [],
-      ...net ? ["--unshare-net", "--ro-bind", net.chat, net.chat, "--ro-bind", net.proxy, net.proxy] : [],
+      ...own ? ["--unshare-net", "--ro-bind", own.chat, own.chat, "--ro-bind", own.proxy, own.proxy] : [],
       ...net ? ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].flatMap(name => ["--setenv", name, proxy]) : [],
       ...net ? ["--setenv", "NO_PROXY", "127.0.0.1,localhost,::1", "--setenv", "no_proxy", "127.0.0.1,localhost,::1", "--setenv", "NODE_USE_ENV_PROXY", "1"] : [],
       ...fence.unset.flatMap(name => ["--unsetenv", name]),
       "--",
-      ...net ? [NET_INIT(), net.chat, String(net.chatPort), net.proxy, String(PROXY_PORT), "--"] : [],
+      ...own ? [NET_INIT(), own.chat, String(own.chatPort), own.proxy, String(PROXY_PORT), "--"] : held ? [NET_INIT(), "--"] : [],
     ];
   }
   if (platform === "darwin") {

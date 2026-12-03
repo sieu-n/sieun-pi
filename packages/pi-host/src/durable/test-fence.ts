@@ -49,7 +49,8 @@ export async function testFence(agent: Pick<AgentRef, "agent" | "dir" | "test" |
   await secretsReady(home);
   const fence = fenceOf(agent, scope, home, platform);
   const chat = new URL(scope.chatUrl ?? (process.env[CHAT_URL_ENV] || DEFAULT_CHAT_URL));
-  const net = await fenceNet(agent.agent, Number(chat.port || 80), "pi-host", platform, agent.refuseHosts);
+  // One network namespace for the agent's kernels, bash calls and units on Linux, which lives as long as its folder.
+  const net = await fenceNet(agent.agent, Number(chat.port || 80), "pi-host", platform, agent.refuseHosts, agent.dir);
   if (platform !== "linux") return { ...fence, net };
   // A unit the agent starts runs under the same fence, its broker and network included.
   const units = await unitBroker(agent.agent, unitScope => ({ ...fenceOf(agent, { ...unitScope, ...scope.home ?? scope.cwd ? { home: scope.home ?? scope.cwd } : {} }, home, platform), units: brokerSocket(agent.agent), net }));
