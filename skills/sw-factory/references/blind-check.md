@@ -16,7 +16,7 @@ A new param on an agent tool gets the same check: its tool and param text say wh
    A push of `config/AGENTS.md`, or a saved edit of it or of `config/settings.shared.json` in the metal shared checkout, is in every new session's prompt within a minute, so tell the owners of running blind runs the minute it lands, and they mark or rerun the runs that straddle it.
    A blind driver records the pi-host and chat app releases at each run's start and end, reads the hand-overs in its window (`journalctl --user -u sieun-pi-apps-chat.service | grep 'took the port'`, and `SIGTERM: disposing` and `listening` in `~/.prime/agent/pi-host/host.log`), and reruns a void run without waiting to be told, since a releasing job cannot message another job.
    A pi-host restart voids a run past its first sign, but a chat app hand-over voids one only when the run lost a post, tool call or hand-over during it.
-   It also voids the run when commits between the two releases change a tool's description or refusal text or a skill the agent loads, and no other server or web client change does.
+   It also voids the run when the two releases differ in a tool's description or refusal text, or when prime-sync installs a changed skill the run opened, and no other change does.
 3. Run `node apps/chat/scripts/blind-replies.mjs --out ~/work/<job>/blind-runs.jsonl` against live :5184, and `node apps/chat/scripts/blind-reactions.mjs --out ~/work/<job>/reaction-runs.jsonl` for reactions and threads.
    For lists, run `blind-replies.mjs --set lists --cwd /home/sieun/src/sieun-pi`, which asks for a multi-result check and a one-line answer.
    For a list of options (rule 11), run `blind-replies.mjs --set options`, which asks what other apps do for a feature.
