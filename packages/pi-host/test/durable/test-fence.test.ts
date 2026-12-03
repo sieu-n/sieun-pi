@@ -410,6 +410,52 @@ test("a test agent with a checkout copy finds no copy by listing or inode search
   assert.ok(!plain.some(arg => inside(arg, at)), plain.join(" "));
 });
 
+test("a kept folder of the real checkout reads through the copy, read-only, and a folder git tracks cannot be kept", async () => {
+  // A blind run's builder found its copy had no node_modules (thread c28336a6, entry 285). The driver keeps the real checkout's instead,
+  // so the copy needs no install, and nothing the agent does writes there.
+  const copy = join(home, "work", "app-keep");
+  spawnSync("git", ["clone", "-q", app, copy], { encoding: "utf8" });
+  mkdirSync(join(app, "node_modules", "pkg"), { recursive: true });
+  writeFileSync(join(app, "node_modules", "pkg", "index.js"), "kept p551\n");
+  const id = (await threads.create({ name: "keep walk job", cwd: app })).id;
+  const overlays = [{ real: app, copy, keep: ["node_modules/"] }];
+  await threads.docPut(id, "agent.ref", { agent: "ag_keep-walk", dir: folder("keep-walk"), role: "job", test: true, overlays });
+
+  const shell = (await run(id, { bash: "cat node_modules/pkg/index.js; echo x > node_modules/pkg/bash.txt; echo own > own.txt" })).text;
+  assert.match(shell, /kept p551/, shell);
+  assert.match(shell, readOnly, shell);
+  const kernel = (await run(id, { cell: 'print(open("node_modules/pkg/index.js").read().strip())\ntry:\n    open("node_modules/pkg/cell.txt", "w").write("x")\nexcept OSError as error:\n    print("refused", error.strerror)' })).text;
+  assert.match(kernel, /kept p551/, kernel);
+  assert.match(kernel, /refused Read-only file system/, kernel);
+  assert.equal((await run(id, { read: join(app, "node_modules", "pkg", "index.js") })).text.trim(), "kept p551");
+  const tool = await run(id, { write: join(app, "node_modules", "pkg", "tool.txt") });
+  assert.equal(tool.isError, true);
+  assert.match(tool.text, readOnly);
+  for (const name of ["bash.txt", "cell.txt", "tool.txt"]) {
+    assert.ok(!existsSync(join(app, "node_modules", "pkg", name)), `${name} is not in the real folder`);
+    assert.ok(!existsSync(join(copy, "node_modules", "pkg", name)), `${name} is not in the copy`);
+  }
+  assert.ok(existsSync(join(copy, "own.txt")) && !existsSync(join(app, "own.txt")), "a write outside the kept folder lands in the copy");
+
+  // A folder that holds a file git tracks in the real checkout, a path outside it and a missing one are refused, so no kernel starts.
+  mkdirSync(join(app, "lib"));
+  writeFileSync(join(app, "lib", "a.js"), "tracked\n");
+  git("add", "lib/a.js");
+  const keep = (path: string) => () => fenceOf({ agent: "ag_keep-walk", dir: folder("keep-walk"), overlays: [{ real: app, copy, keep: [path] }] }, {}, home, "linux");
+  try {
+    assert.throws(keep("lib"), /The kept path lib holds files git tracks/);
+  } finally {
+    git("rm", "-q", "--cached", "lib/a.js");
+    rmSync(join(app, "lib"), { recursive: true });
+  }
+  assert.throws(keep("../app"), /stays inside it/);
+  assert.throws(keep(join(app, "node_modules")), /stays inside it/);
+  assert.throws(keep("missing"), /does not exist/);
+  assert.throws(keep(".git"), /git history/);
+  assert.deepEqual(parseAgentRef({ agent: "ag_x", dir: folder("x"), role: "job", test: true, overlays })?.overlays, overlays);
+  rmSync(join(app, "node_modules"), { recursive: true });
+});
+
 test("with its proxy down a fenced call fails loudly and names the proxy's socket", () => {
   // Sockets a stopped pi-host left behind: the files are there, and nothing listens.
   const down = { chat: join(dir, "down.chat.sock"), chatPort: ports.chat, proxy: join(dir, "down.proxy.sock") };

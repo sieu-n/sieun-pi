@@ -438,7 +438,7 @@ export class Agents {
     const record: AgentRecord = {
       id: `ag_${slug}`, slug, name: thread.name || slug, room: `dm_${slug}`, workThread: thread.id, host: thread.box ?? this.config.box,
       ...(thread.box && thread.box !== this.config.box && agentsDir ? { agentsDir } : {}), home: thread.cwd, createdAt: thread.createdAt, archived: thread.archived, ...(test ? { test: true as const } : {}),
-      ...(test && overlays?.length ? { overlays: overlays.map(o => ({ real: o.real, copy: o.copy })) } : {}),
+      ...(test && overlays?.length ? { overlays: overlays.map(o => ({ real: o.real, copy: o.copy, ...o.keep?.length ? { keep: [...o.keep] } : {} })) } : {}),
     };
     this.store.agents.agents.push(record);
     this.store.agents.aliases[thread.id] = record.id;

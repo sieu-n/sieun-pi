@@ -10,6 +10,10 @@
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none --test-timeout=120000 test/server/test-agent-reach.test.ts
  */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import type { AgentSummary, Room } from "../../web/src/lib/api/types.ts";
 import { FIXTURE_AGENTS as agents, FIXTURE_IDS as ids } from "../../server/fixture/seed.ts";
@@ -173,6 +177,36 @@ describe("a walk's test agent reaches only test agents and test rooms", () => {
     const mac = await s.send<{ error: string }>("POST", "/api/agents", { name: "reach overlay mac", test: true, host: "mac", overlays });
     assert.equal(mac.status, 400, JSON.stringify(mac.body));
     assert.match(mac.body.error, /not available on/);
+  });
+
+  test("a driver's kept paths go on the test agent's refs, and a path git tracks, outside the checkout or missing is a 400", async () => {
+    // A blind run's copy had no node_modules (thread c28336a6, entry 285); the driver keeps the real checkout's, read-only in the fence.
+    const real = realpathSync(mkdtempSync(join(tmpdir(), "reach-keep-")));
+    try {
+      mkdirSync(join(real, "node_modules", "pkg"), { recursive: true });
+      mkdirSync(join(real, "lib"));
+      writeFileSync(join(real, "lib", "a.js"), "tracked\n");
+      for (const args of [["init", "-q"], ["add", "lib/a.js"]]) execFileSync("git", ["-C", real, ...args]);
+      const pair = (keep: string[]) => [{ real, copy: "/home/t/work/run-2/app", keep }];
+      const made = await s.send<Made>("POST", "/api/agents", { name: "reach keep walk", test: true, overlays: pair(["node_modules/"]) });
+      assert.equal(made.status, 200, JSON.stringify(made.body));
+      const kept = pair(["node_modules"]);
+      assert.deepEqual(s.app.agents.record(made.body.id)!.overlays, kept);
+      const job = (await s.app.host.create({ name: "reach keep job" })).id;
+      s.app.agents.fileJob(job, s.app.agents.record(made.body.id)!);
+      for (const thread of [made.body.thread, job]) {
+        const ref = await until(async () => (await s.app.host.docGet(thread, "agent.ref")) as { overlays?: unknown } | null, value => Boolean(value?.overlays));
+        assert.deepEqual(ref?.overlays, kept, thread);
+      }
+      for (const [keep, error] of [["lib", /The kept path lib holds files git tracks/], ["../x", /stays inside it/], ["/abs", /stays inside it/], ["gone", /does not exist/]] as const) {
+        const bad = await s.send<{ error: string }>("POST", "/api/agents", { name: `reach keep ${keep}`, test: true, overlays: pair([keep]) });
+        assert.equal(bad.status, 400, JSON.stringify(bad.body));
+        assert.match(bad.body.error, error);
+        assert.equal(s.app.agents.list().some(agent => agent.name === `reach keep ${keep}`), false);
+      }
+    } finally {
+      rmSync(real, { recursive: true, force: true });
+    }
   });
 
   test("the owner's route and a real agent's set_room_member cross test and real as before", async () => {

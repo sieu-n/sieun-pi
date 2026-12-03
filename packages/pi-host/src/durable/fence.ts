@@ -2,11 +2,12 @@
  * The paths and argv of a test agent's fence (`test-fence.ts` has the why). This file imports only node's own modules, so the apps/chat
  * release carries it too and runs a test agent's duty helpers under the same fence (apps/chat server/duty-run.ts).
  */
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { type Dirent, existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 
 /**
  * The ways out of a fenced command (`fence-net.ts`): the chat proxy for the chat server's port and the egress proxy. On Linux each is a
@@ -40,23 +41,52 @@ export interface Fence {
 /**
  * A copy a blind run's driver made of a real checkout, which a test agent's fence shows at the real checkout's path. On 12-02 a builder run
  * on us-metal02 read another session's uncommitted settings files in the real app checkout and found the fix its ask replays with `git log
- * -S`. Both are real paths: `real` an existing checkout folder, `copy` a folder under ~/work or ~/scratch outside it.
+ * -S`. Both are real paths: `real` an existing checkout folder, `copy` a folder under ~/work or ~/scratch outside it. `keep` names paths of
+ * the real checkout, relative to it, that the fence shows read-only from the real checkout inside the copy, such as node_modules, so a copy
+ * needs no install. Git tracks no file in any of them (`keptPath`).
  */
-export interface Overlay { real: string; copy: string }
+export interface Overlay { real: string; copy: string; keep?: string[] }
 
 /** The pairs in an `agent.ref` value's `overlays`, or undefined when any pair is not two absolute paths. */
 export function parseOverlays(value: unknown): Overlay[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const pairs = value.map(pair => pair && typeof pair === "object" ? pair as Record<string, unknown> : {});
-  if (!pairs.every(pair => typeof pair.real === "string" && typeof pair.copy === "string" && isAbsolute(pair.real) && isAbsolute(pair.copy))) return undefined;
-  return pairs.map(pair => ({ real: pair.real as string, copy: pair.copy as string }));
+  const keeps = (keep: unknown): keep is string[] | undefined => keep === undefined || Array.isArray(keep) && keep.every(path => typeof path === "string");
+  if (!pairs.every(pair => typeof pair.real === "string" && typeof pair.copy === "string" && isAbsolute(pair.real) && isAbsolute(pair.copy) && keeps(pair.keep))) return undefined;
+  return pairs.map(pair => ({ real: pair.real as string, copy: pair.copy as string, ...(pair.keep as string[] | undefined)?.length ? { keep: [...pair.keep as string[]] } : {} }));
+}
+
+/** Whether `target`, a real path, sits in one of the overlay's kept paths, which the fence shows from the real checkout. */
+export const inKept = (o: Overlay, target: string): boolean => (o.keep ?? []).some(path => inside(target, join(o.real, path)));
+
+/**
+ * A kept path of the real checkout `real` (`Overlay.keep`), normalized; it throws a plain line when the path is absolute, leaves the checkout,
+ * names its .git, goes through a link, does not exist there, or holds a file git tracks there. With `onDisk` false only the name is checked,
+ * as apps/chat does for a checkout on another box.
+ */
+export function keptPath(real: string, path: string, onDisk = true): string {
+  const clean = normalize(path).replace(/\/+$/, "");
+  if (!path || isAbsolute(path) || clean === "." || clean.split("/").includes("..")) throw new Error(`A kept path is named relative to its checkout and stays inside it, and ${JSON.stringify(path)} does not.`);
+  if (clean.split("/")[0] === ".git") throw new Error(`The kept path ${clean} is the checkout's git history, which stays out.`);
+  if (!onDisk) return clean;
+  const at = join(real, clean);
+  if (!existsSync(at)) throw new Error(`The kept path ${clean} does not exist in ${real}.`);
+  if (realOf(at) !== join(realOf(real), clean)) throw new Error(`The kept path ${clean} in ${real} goes through a link; name the folder it leads to.`);
+  let tracked: string;
+  try {
+    tracked = execFileSync("git", ["--literal-pathspecs", "-C", real, "ls-files", "--", clean], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  } catch (error) {
+    throw new Error(`git could not list the files of ${real} to check the kept path ${clean}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+  }
+  if (tracked.trim()) throw new Error(`The kept path ${clean} holds files git tracks in ${real}, such as ${tracked.split("\n")[0]}.`);
+  return clean;
 }
 
 /** The path a fenced command sees at `path` held by pi-host's own process: the copy's file for a path inside an overlaid checkout. */
 export function overlaid(fence: Pick<Fence, "overlays">, path: string): string {
-  for (const { real, copy } of fence.overlays ?? []) {
+  for (const o of fence.overlays ?? []) {
     const target = realOf(path);
-    if (inside(target, real)) return join(copy, relative(real, target));
+    if (inside(target, o.real) && !inKept(o, target)) return join(o.copy, relative(o.real, target));
   }
   return path;
 }
@@ -325,7 +355,7 @@ function overlaysOf(pairs: readonly Overlay[], home: string, platform: NodeJS.Pl
   const roots = ["work", "scratch"].map(name => realOf(join(home, name)));
   return pairs.map(pair => {
     if (!isDir(pair.real) || !isDir(pair.copy)) throw new Error(`The checkout copy ${pair.copy} for ${pair.real} needs both folders to exist.`);
-    const o = { real: real(pair.real), copy: real(pair.copy) };
+    const o = { real: real(pair.real), copy: real(pair.copy), ...pair.keep?.length ? { keep: pair.keep.map(path => keptPath(real(pair.real), path)) } : {} };
     if (!roots.some(root => inside(o.copy, root) && o.copy !== root)) throw new Error(`The checkout copy ${pair.copy} is not under ~/work or ~/scratch.`);
     if (inside(o.copy, o.real) || inside(o.real, o.copy)) throw new Error(`The checkout copy ${pair.copy} and ${pair.real} hold one another.`);
     return o;
@@ -360,6 +390,10 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       // /proc/<pid>/cwd of a process outside opens the real checkout.
       ...(fence.overlays ?? []).flatMap(o => ["--bind", o.copy, o.real]),
       ...fence.overlays?.length ? ["--unshare-pid", "--proc", "/proc"] : [],
+      // Each kept path of the real checkout over the copy's, read-only, and the hidden files in it hidden again, which its bind uncovered.
+      ...(fence.overlays ?? []).flatMap(o => (o.keep ?? []).map(path => join(o.real, path)).flatMap(path => [
+        "--ro-bind", path, path, ...fence.hidden.filter(file => inside(file, path)).flatMap(file => isDir(file) ? ["--tmpfs", file] : ["--ro-bind", empty, file]),
+      ])),
       // Each copy's own path empty and read-only, so no listing or inode search there finds the copy; its writes go through the real path.
       // The mount table still names the copy as the source of the real path's mount (p551).
       ...(fence.overlays ?? []).flatMap(o => ["--tmpfs", o.copy, "--remount-ro", o.copy]),

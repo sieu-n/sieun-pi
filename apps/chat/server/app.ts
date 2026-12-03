@@ -47,7 +47,7 @@ import { DbOutboxLog, JsonOutboxLog, OUTBOX } from "./outbox-db.ts";
 import { boxCwd, projectCwd, projectList, usualProject } from "./projects.ts";
 import { agentPost, react, ReactionError, reactionInput, reactionList, reactionsOf, reactionText } from "./reactions.ts";
 import { memberRefusal, searchReach, sendRefusal } from "./test-reach.ts";
-import { type Overlay, parseOverlays } from "../../../packages/pi-host/src/durable/fence.ts";
+import { keptPath, type Overlay, parseOverlays } from "../../../packages/pi-host/src/durable/fence.ts";
 import { doneInput, markDone, threadRootOf } from "./thread-done.ts";
 import { markPin, pinInput, pinnedPosts } from "./pins.ts";
 import { forwardInput, forwardOf } from "./forward.ts";
@@ -2053,7 +2053,7 @@ export class App {
 
   /**
    * The checkout copies a blind run's driver asks a new test agent's fence to show at real checkout paths (pi-host fence.ts `Overlay`): a
-   * list of `{ real, copy }` absolute paths, on a test agent on a Linux box alone. pi-host checks the folders when the fence is made.
+   * list of `{ real, copy, keep? }` absolute paths, on a test agent on a Linux box alone. pi-host checks the folders when the fence is made.
    */
   private overlaysOf(input: { overlays?: unknown; test?: boolean; kind?: string; parent?: string }, box: string): Overlay[] | undefined {
     if (input.overlays === undefined) return undefined;
@@ -2062,7 +2062,16 @@ export class App {
     if (!pairs?.length) throw new Error("A new agent's overlays are a list of { real, copy }, each an absolute path, a real checkout and its copy under ~/work or ~/scratch.");
     const platform = box === this.config.box ? process.platform : this.routing?.info(box)?.platform;
     if (platform !== "linux") throw new Error(`A checkout copy at a real checkout's path is not available on ${platform === "darwin" ? "macOS" : platform ?? box}; it needs bwrap on Linux.`);
-    return pairs;
+    // Each kept path (`Overlay.keep`), checked on disk when the checkout is on this server's box; pi-host checks it again at each fence.
+    // A message that starts with "A " answers 400 (http.ts).
+    const kept = (real: string, path: string): string => {
+      try {
+        return keptPath(real, path, box === this.config.box);
+      } catch (error) {
+        throw new Error(`A new agent's kept path is refused. ${error instanceof Error ? error.message : String(error)}`);
+      }
+    };
+    return pairs.map(pair => ({ ...pair, ...pair.keep ? { keep: pair.keep.map(path => kept(pair.real, path)) } : {} }));
   }
 
   /**

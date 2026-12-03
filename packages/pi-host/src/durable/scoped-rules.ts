@@ -42,7 +42,7 @@ import { dirname, join, relative } from "node:path";
 import { render, SessionRules } from "../../../pi-claude-rules/src/core/rules.ts";
 import { cellStart, cellSteps } from "../../../sieun-rules/src/kernel-cwd.ts";
 import { threadAgent } from "./agent-profile.ts";
-import { inside, type Overlay, realOf } from "./fence.ts";
+import { inKept, inside, type Overlay, realOf } from "./fence.ts";
 import { contextSummary } from "./context-summary.ts";
 
 /** A rule file one context holds: the call whose result carries it, and the context's newest entry when it loaded. */
@@ -133,12 +133,13 @@ export function writtenPaths(call: ToolHookCall, ctx: Record<string, unknown>, r
 /**
  * For a test agent whose fence shows a driver's checkout copy at a real checkout's path (fence.ts `Overlay`): the path in the copy of a path
  * the agent names, and back. Its writes land in the copy, so the real checkout's files never change and its rule files are not the agent's.
+ * A path in a kept folder (`Overlay.keep`) stays the real one, as the fence shows that folder from the real checkout.
  */
 export function overlayPaths(overlays: readonly Overlay[] | undefined): { at: (path: string) => string; back: (path: string) => string } {
-  const pairs = (overlays ?? []).map(o => ({ real: realOf(o.real), copy: realOf(o.copy) }));
+  const pairs = (overlays ?? []).map(o => ({ real: realOf(o.real), copy: realOf(o.copy), ...o.keep ? { keep: o.keep } : {} }));
   const move = (path: string, from: "real" | "copy", to: "real" | "copy") => {
     const target = realOf(path);
-    const pair = pairs.find(o => inside(target, o[from]));
+    const pair = pairs.find(o => inside(target, o[from]) && !(from === "real" && inKept(o, target)));
     return pair ? join(pair[to], relative(pair[from], target)) : path;
   };
   return pairs.length ? { at: path => move(path, "real", "copy"), back: path => move(path, "copy", "real") } : { at: path => path, back: path => path };

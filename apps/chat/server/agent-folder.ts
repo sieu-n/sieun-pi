@@ -40,12 +40,12 @@ export type AgentRef = (
 
 const REF_KEYS = ["agent", "dir", "role", "comm", "room", "work", "test"] as const;
 
-/** Whether a doc value is this ref, field by field, so key order does not count; `overlays` by its pairs in order. */
+/** Whether a doc value is this ref, field by field, so key order does not count; `overlays` by its pairs and their kept paths in order. */
 export const sameRef = (a: unknown, b: AgentRef): boolean => {
   if (!a || typeof a !== "object") return false;
   const have = a as Record<string, unknown>;
   const want = b as Record<string, unknown>;
-  const pairs = (value: unknown) => Array.isArray(value) ? JSON.stringify(value.map(o => [(o as Overlay).real, (o as Overlay).copy])) : undefined;
+  const pairs = (value: unknown) => Array.isArray(value) ? JSON.stringify(value.map(o => [(o as Overlay).real, (o as Overlay).copy, (o as Overlay).keep ?? []])) : undefined;
   return REF_KEYS.every(key => have[key] === want[key]) && pairs(have.overlays) === pairs(want.overlays);
 };
 
