@@ -118,3 +118,27 @@ test("a socket that opens again with nothing changed gets no sidebar or agents b
   await expect(nav).toBeVisible();
   expect(await nav.getByRole("link").count(), "the sidebar keeps its rooms").toBe(links);
 });
+
+test("a page load names the mark its kept lists hold, and its hello carries only the rows changed since", async ({ page, request }) => {
+  // Until 12-03 a load named no mark and got each bucket that differed whole: 183 to 602 KB on 3 reloads of a box page (hello-keep.ts `keepMark`).
+  test.setTimeout(90_000);
+  const { sockets } = await rig(page);
+  await page.goto("/");
+  await expect.poll(() => sockets[0]?.hello !== undefined, { timeout: 30_000 }).toBe(true);
+  await expect(page.getByRole("navigation", { name: "Conversations" })).toBeVisible({ timeout: 30_000 });
+  // The kept buckets and their mark land in idle time after the hello.
+  await page.waitForTimeout(3_000);
+  const room = ((await (await request.post("/api/rooms", { data: { name: `hello-load-${tag()}`, kind: "channel" } })).json()) as { id: string }).id;
+  const opened = sockets.length;
+  await page.reload();
+  await expect.poll(() => sockets.slice(opened).find(socket => socket.hello) !== undefined, { timeout: 30_000 }).toBe(true);
+  const next = sockets.slice(opened).find(socket => socket.hello)!;
+  expect(next.url, "the load names the kept mark").toMatch(/[?&]n=[^&]+\.\d+/);
+  const hello = next.hello!;
+  expect(hello.partial?.conversations ?? [], "no bucket goes whole").toEqual([]);
+  expect(Object.keys(hello.rows?.conversations ?? {}), "the new room's bucket goes as rows").toContain(String(bucketOf(room)));
+  expect(hello.conversations.map(row => row.id), "the room's row comes").toContain(room);
+  await page.waitForTimeout(1_000);
+  expect(next.sent.filter(text => text.includes('"type":"buckets"')), "every bucket's digest matched").toEqual([]);
+  await expect(page.getByRole("navigation", { name: "Conversations" })).toBeVisible();
+});

@@ -163,6 +163,40 @@ function slice(): void {
   }
   void pageDb.putMany(HELLO_BUCKET_CACHE, pages).finally(() => {
     if (pending.size) schedule();
-    else if (!scheduled) releaseReload(HOLD);
+    else if (!scheduled) {
+      putMark();
+      releaseReload(HOLD);
+    }
   });
+}
+
+/**
+ * The page's mark of the last row event its kept lists hold (shared/hello-buckets.ts `markParam`), with the thread times their items are
+ * timed under, so a page load names `?n=` and its hello carries only the rows changed since in each bucket that differs, as a reconnect's
+ * does. Until 12-03 a load named no mark and got each such bucket whole: 183 to 602 KB on 3 reloads of a box page (journal 03:41 to 03:46Z).
+ */
+export interface KeptMark { boot: string; n: number; times: ThreadTimes }
+const MARK_KEY = "mark";
+let pendingMark: KeptMark | undefined;
+
+/**
+ * Keeps `mark` once every bucket a keep put before it landed, so a kept mark is never newer than a kept bucket. A load that finds an older
+ * mark gets rows changed since it, more than it needs, and a bucket whose digest still differs after them is asked for whole.
+ */
+export function keepMark(mark: KeptMark): void {
+  pendingMark = mark;
+  if (!pending.size && !scheduled) putMark();
+}
+
+function putMark(): void {
+  const mark = pendingMark;
+  pendingMark = undefined;
+  if (mark) void pageDb.putMany(HELLO_BUCKET_CACHE, [{ key: MARK_KEY, value: mark }]);
+}
+
+/** The mark the last page load kept with its lists, or undefined. */
+export function keptMark(pages: readonly KeptPage[]): KeptMark | undefined {
+  const value = pages.find(page => page.cache === HELLO_BUCKET_CACHE && page.key === MARK_KEY)?.value as Partial<KeptMark> | undefined;
+  if (typeof value?.boot !== "string" || !Number.isInteger(value.n) || typeof value.times !== "object" || value.times === null) return undefined;
+  return { boot: value.boot, n: value.n!, times: value.times };
 }

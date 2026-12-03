@@ -1294,6 +1294,8 @@ export type LiveCommand =
   | { type: "items"; conversation: ConversationId }
   /** Asks for a `pong`. A page that has heard nothing for a while sends it, and drops the socket when no answer comes (live.svelte.ts). */
   | { type: "ping" }
+  /** The page's socket opened, from a page that asked with `greet=ask`: the server sends its hello now (server/app.ts `Client.greet`). */
+  | { type: "greet" }
   /** The whole jobs and conversations lists after a hello with `rest`, answered as a `lists` event and its `list_part` messages. */
   | { type: "lists" }
   /** The whole items of these buckets, answered as a `buckets` event, after a hello whose `rows` left their digest differing. */

@@ -19,7 +19,7 @@ import { live, UNCHANGED } from "./live.svelte.ts";
 import { answerTag } from "./shared/answer-tag.ts";
 import { ReadAhead, type Ahead } from "./read-ahead.ts";
 import { noteOpened, OPENED_CACHE, openedRooms, pickAhead, restoreOpened } from "./opened.ts";
-import { bucketsDiffering, HELLO_BUCKET_CACHE, HeldList, heldNow, keepBuckets, keptLists, OLD_RECORD, type HelloHeld } from "./hello-keep.ts";
+import { bucketsDiffering, HELLO_BUCKET_CACHE, HeldList, heldNow, keepBuckets, keepMark, keptLists, keptMark, OLD_RECORD, type HelloHeld, type KeptMark } from "./hello-keep.ts";
 import { Burst } from "./list-burst.ts";
 import { IndexedList } from "./indexed-list.svelte.ts";
 import { RowGroups } from "./row-groups.ts";
@@ -462,6 +462,8 @@ class Global {
    * `?n=` so the hello carries only the rows changed since in each bucket that differs (shared/hello-buckets.ts `markParam`).
    */
   private heard: { boot: string; n: number } | undefined;
+  /** The mark the last page load kept with its lists, which this load's first try names (`restoreLists`). */
+  private restored: KeptMark | undefined;
   /** Each box's link as the last hello or `hosts` event gave it, which the page puts on the rows a hello or `buckets` brings without it. */
   private links: BoxLinks | undefined;
   /** The last hello's lists with its thread times, and the ids an event named since, from which `heldNow` digests only what changed. */
@@ -560,6 +562,9 @@ class Global {
   private takeHello(event: Extract<LiveEvent, { type: "hello" }>): void {
     this.takeLists(event, !event.rest);
     this.heard = event.n === undefined ? undefined : { boot: event.events.boot, n: event.n };
+    this.restored = undefined;
+    // The kept lists hold every row event up to the hello's (hello-keep.ts `keepMark`); a first cut is not kept.
+    if (this.heard && !event.rest) keepMark({ ...this.heard, times: event.times });
     this.ready = true;
     liveJobsAhead(this.jobs);
     this.restDue = !!event.rest;
@@ -574,6 +579,8 @@ class Global {
     this.restDue = false;
     this.offered = undefined;
     this.takeLists(event, true);
+    // The whole lists are newer than every row event the page took, so they hold the mark it heard (hello-keep.ts `keepMark`).
+    if (this.heard) keepMark({ ...this.heard, times: event.times });
     liveJobsAhead(this.jobs);
     for (const listener of this.settled) listener();
   }
@@ -651,8 +658,9 @@ class Global {
   restoreLists(pages: readonly KeptPage[]): void {
     const kept = keptLists(pages);
     if (this.lastHello || !kept) return;
-    // The kept items are what an earlier hello sent, so they are in its Timed form.
-    this.lastHello = kept as unknown as HeldLists;
+    // The kept items are what an earlier hello sent, so they are in its Timed form, under the kept mark's times when there is one.
+    this.restored = keptMark(pages);
+    this.lastHello = { ...(kept as unknown as HeldLists), ...(this.restored ? { times: this.restored.times } : {}) };
   }
 
   /**
@@ -688,6 +696,7 @@ class Global {
     const held = this.heldCurrent();
     keepBuckets("jobs", held.jobs, bucketsDiffering(stored.jobs, held.jobs, []));
     keepBuckets("conversations", held.conversations, bucketsDiffering(stored.conversations, held.conversations, []));
+    if (this.heard) keepMark({ ...this.heard, times: held.times });
     this.lastHello = held;
     this.sinceHello = { held, touched: new Set() };
   }
@@ -699,7 +708,9 @@ class Global {
       // A page that holds no lists, or only a first cut, asks for the first screen's rows first, with the threads its address opens.
       const lists = (this.offered = this.restDue ? undefined : this.heldNow());
       // Lists the events keep current hold every row event up to the last one the page took.
-      const mark: Record<string, string> = this.ready && lists && this.heard ? { n: markParam(this.heard.boot, this.heard.n) } : {};
+      // So do the lists the last page load kept, up to the mark it kept with them (hello-keep.ts `keepMark`).
+      const heard = this.ready ? this.heard : this.restored;
+      const mark: Record<string, string> = lists && heard ? { n: markParam(heard.boot, heard.n) } : {};
       // The sidebar, the agents and the thread times as the page holds them, which the hello leaves out when the server's are the same.
       const times = this.offered?.times;
       const parts = (this.offeredParts = this.ready && times && this.sidebar ? { sidebar: this.sidebar, agents: this.agents, times } : undefined);

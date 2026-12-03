@@ -188,6 +188,8 @@ class Live {
     url.searchParams.set("times", "ids");
     // And a box's link as one `hosts` event, in place of every row of the box again (shared/host-links.ts).
     url.searchParams.set("hosts", "boxes");
+    // And its hello only once it says the socket opened (`greet`), so a try dropped before it opened costs the server no hello.
+    url.searchParams.set("greet", "ask");
     if (this.lived !== undefined) url.searchParams.set("lived", String(Math.round(this.lived / 1000)));
     // The page's name, as its timing lines carry it, and its build, which the server's hello line names (app.ts `helloPage`).
     url.searchParams.set("page", pageName);
@@ -213,6 +215,7 @@ class Live {
       this.tries = 0;
       this.closedByServer = false;
       this.opens += 1;
+      socket.send(JSON.stringify({ type: "greet" } satisfies LiveCommand));
       this.greeted = false;
       this.openedAt = performance.now();
       this.heardAt = Date.now();

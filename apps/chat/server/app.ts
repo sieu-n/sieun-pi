@@ -165,6 +165,12 @@ type Client = {
   /** Its hello went, so it holds the sidebar every page holds (`App.sidebarNow`). */
   greeted?: true;
   /**
+   * Sends the hello of a socket that asked to say first that it opened (`/api/live?greet=ask`), at its `greet` command. A page drops a
+   * try that has not opened in 2 to 4 s (web live.svelte.ts `tryOpen`), and the server sent each such try a hello it never read: his
+   * hidden page nzkyiycu opened 6 sockets in 26 s at 06:34:48Z 12-03, each with a hello of 166 to 264 KB, about 1.4 MB.
+   */
+  greet?: () => void;
+  /**
    * The socket asked for a change of a thread's live items as what changed (`/api/live?items=delta`). A page loaded before 12-01 reads
    * only whole items.
    */
@@ -2359,8 +2365,13 @@ export class App {
     this.clients.add(client);
     // The counts as the socket joins: it gets every event sent from here on.
     const events: EventsSent = { boot: this.sent.boot, last: { ...this.sent.last } };
-    const ask = ++this.sidebarAsks.count;
-    void this.sidebar().then(built => {
+    // A socket that asked (`greet=ask`) gets its hello once the page says it opened (`Client.greet`).
+    const opened = held.get("greet") === "ask" ? new Promise<void>(resolve => (client.greet = resolve)) : Promise.resolve();
+    let ask = 0;
+    void opened.then(() => {
+      ask = ++this.sidebarAsks.count;
+      return this.sidebar();
+    }).then(built => {
       // The hello's sidebar is the one every page holds from here on, so the rows of the next change follow it on this page too.
       const sidebar = this.sidebarNow(built, ask);
       client.greeted = true;
@@ -2400,6 +2411,11 @@ export class App {
 
   private async command(client: Client, command: LiveCommand): Promise<void> {
     if (command.type === "ping") return this.send1(client, { type: "pong" });
+    if (command.type === "greet") {
+      const greet = client.greet;
+      client.greet = undefined;
+      return greet?.();
+    }
     if (command.type === "lists") {
       // The whole lists after a first cut (`firstCut`), in order with the events, so they are newer than every event before them.
       const lists = helloLists(new URLSearchParams(), { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello, { marks: this.marks, linked: !client.hosts });
