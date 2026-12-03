@@ -16,8 +16,9 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { after, before, test } from "node:test";
 import { fenceArgv, fenceOf } from "../../src/durable/test-fence.ts";
-import { egressRoute, fenceNet } from "../../src/durable/fence-net.ts";
+import { egressRoute, fenceNet, parseRefuseHosts, refusedHost } from "../../src/durable/fence-net.ts";
 import { egressLogPath, egressLogsFlushed, type EgressLine } from "../../src/durable/fence-log.ts";
+import { parseAgentRef } from "../../src/durable/agent-profile.ts";
 
 const LINUX = process.platform === "linux";
 
@@ -45,8 +46,8 @@ after(() => {
 });
 
 /** Runs `script` under the agent's fence and network, off this process's loop, which serves the agent's proxy. */
-async function fenced(agent: string, script: string): Promise<string> {
-  const net = await fenceNet(agent, 9, "egress-test", "linux");
+async function fenced(agent: string, script: string, refuse?: string[]): Promise<string> {
+  const net = await fenceNet(agent, 9, "egress-test", "linux", refuse);
   const argv = fenceArgv({ ...fenceOf({ agent, dir: join(home, "agents", agent) }, {}, home), net });
   // A refused CONNECT makes curl exit 7, so the script ends with a true.
   const out = await run(argv[0]!, [...argv.slice(1), "sh", "-c", `${script}; true`], { encoding: "utf8", timeout: 60_000 });
@@ -115,4 +116,71 @@ test("a log write that waits on the disk does not hold the proxy's loop, and its
   }
   const got = text.trim().split("\n").map(line => JSON.parse(line) as EgressLine);
   assert.deepEqual(got.map(line => line.status), [200, 200, 200]);
+});
+
+/** The prompt job's list for its blind sets (p538), copied here: 19 exact virev.ai hosts and two suffixes, and the hosts that stay open. */
+const LIST = JSON.parse(readFileSync(join(import.meta.dirname, "..", "fixtures", "refused-hosts.json"), "utf8")) as { refuse: string[]; keep_open: string[] };
+
+test("a driver's host list reads in one form, and a suffix matches below the domain and never the domain itself", () => {
+  const hosts = parseRefuseHosts(LIST.refuse)!;
+  assert.equal(hosts.length, 21);
+  assert.ok(hosts.includes(".convex.cloud") && hosts.includes(".convex.site") && !hosts.some(host => host.includes("*")));
+  assert.deepEqual(parseRefuseHosts(["*.convex.cloud", ".convex.cloud", "API.virev.ai."]), [".convex.cloud", "api.virev.ai"]);
+  for (const bad of ["convex.virev.ai", ["https://convex.virev.ai"], ["*"], [7], ["a b"]]) assert.equal(parseRefuseHosts(bad), undefined, JSON.stringify(bad));
+  for (const host of ["a.b.convex.cloud", "x.convex.site", "CONVEX.virev.ai", "convex.virev.ai.", "[convex.virev.ai]"]) assert.ok(refusedHost(hosts, host), host);
+  for (const host of [...LIST.keep_open, "convex.cloud", "convex.site", "notconvex.cloud", "convex.virev.ai.evil.com", "x.virev.ai"]) assert.ok(!refusedHost(hosts, host), host);
+});
+
+test("a closed host fails at connect, plain or tunneled, and is logged; open hosts pass; an agent with no list reaches all", { skip: !LINUX }, async () => {
+  const closed = [...LIST.refuse.filter(host => !host.startsWith("*")), "a.b.convex.cloud", "x.convex.site"];
+  const open = [...LIST.keep_open, "convex.cloud"];
+  // Every name goes to the test server, so only the list stops a closed one.
+  for (const host of [...closed, ...open]) egressRoute(host, { address: "127.0.0.1", port: (server.address() as AddressInfo).port });
+  // A host the proxy cannot connect to, for the shape a dead host shows.
+  egressRoute("dead.invalid", { address: "127.0.0.1", port: 9 });
+  try {
+    const agent = "ag_egress-closed";
+    const curl = (name: string, host: string) => [
+      `curl -s -m 10 -o /dev/null -w "${name} plain %{http_code}\\n" http://${host}/ ; echo "${name} plain exit=$?"`,
+      `curl -s -S -m 10 -p -o /dev/null -w "${name} tunnel %{http_code}\\n" http://${host}/ 2>&1; echo "${name} tunnel exit=$?"`,
+    ].join("; ");
+    const node = (name: string, host: string) => `node -e 'fetch("http://${host}/").then(r => console.log("${name} node", r.status), e => console.log("${name} node", e.message, e.cause?.code ?? e.cause?.message))'`;
+    const out = await fenced(agent, [
+      ...closed.map(host => curl(host, host)), ...open.map(host => curl(host, host)), curl("dead", "dead.invalid"),
+      node("closed", "convex.virev.ai"), node("open", "demo.virev.ai"), node("dead", "dead.invalid"),
+    ].join("; "), parseRefuseHosts(LIST.refuse));
+    console.log(out);
+    for (const host of closed) {
+      assert.match(out, new RegExp(`^${host} plain exit=52$`, "m"), `${host}\n${out}`);
+      assert.match(out, new RegExp(`^${host} tunnel exit=56$`, "m"), `${host}\n${out}`);
+    }
+    for (const host of open) {
+      assert.match(out, new RegExp(`^${host} plain 200$`, "m"), `${host}\n${out}`);
+      assert.match(out, new RegExp(`^${host} tunnel 200$`, "m"), `${host}\n${out}`);
+    }
+    assert.match(out, /^dead plain exit=52$/m, "a closed host fails as a host the proxy cannot connect to does");
+    assert.match(out, /^dead tunnel exit=56$/m, out);
+    assert.match(out, /^closed node fetch failed UND_ERR_SOCKET$/m, out);
+    assert.match(out, /^dead node fetch failed UND_ERR_SOCKET$/m, out);
+    assert.match(out, /^open node 200$/m, out);
+    assert.doesNotMatch(out, /fence|egress-closed|refused-host/i, "the failure names no fence, agent or list");
+    await egressLogsFlushed();
+    const logged = lines(agent).filter(line => line.reason === "refused-host");
+    assert.equal(logged.length, closed.length * 2 + 1, "a curl plain and tunneled per host, and the node fetch");
+    assert.deepEqual(new Set(logged.map(line => line.host)), new Set(closed));
+    assert.ok(logged.every(line => line.status === 0 && line.bytesIn === 0));
+
+    const free = await fenced("ag_egress-open", curl("convex.virev.ai", "convex.virev.ai"));
+    assert.match(free, /^convex\.virev\.ai plain 200$/m, `an agent with no list keeps its reach\n${free}`);
+  } finally {
+    for (const host of [...LIST.refuse, "a.b.convex.cloud", "x.convex.site", ...LIST.keep_open, "convex.cloud", "dead.invalid"]) egressRoute(host);
+  }
+});
+
+test("a test agent's ref keeps its closed hosts in one form, and a real agent's ref or a bad list reads as no ref", () => {
+  const dir = join(home, "agents", "ag_ref");
+  assert.deepEqual(parseAgentRef({ agent: "ag_ref", dir, role: "job", test: true, refuseHosts: ["*.convex.cloud", "API.virev.ai"] })?.refuseHosts, [".convex.cloud", "api.virev.ai"]);
+  assert.equal(parseAgentRef({ agent: "ag_ref", dir, role: "job", refuseHosts: ["api.virev.ai"] }), undefined);
+  assert.equal(parseAgentRef({ agent: "ag_ref", dir, role: "job", test: true, refuseHosts: ["https://api.virev.ai/"] }), undefined);
+  assert.equal(parseAgentRef({ agent: "ag_ref", dir, role: "job", test: true })?.refuseHosts, undefined);
 });

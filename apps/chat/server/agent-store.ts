@@ -47,6 +47,8 @@ export interface AgentRecord {
   overlays?: Overlay[];
   /** On a test agent alone, the absolute path of the corrections ledger shown in place of the owner's, as the driver named it at its create. */
   corrections?: string;
+  /** On a test agent alone, the hosts its egress proxy closes to it, as the driver named them at its create (pi-host fence-net.ts `parseRefuseHosts`). */
+  refuseHosts?: string[];
   /**
    * The owner chose the work thread's model `model` (`provider/id`) himself at `at`, with a PATCH from his own page (`App.patch`). Absent for
    * a model an agent, a job or a script set. On 11-28 fable-sweep.ts flagged agent factory for the Fable 5.2 he had set at 19:19 KST.

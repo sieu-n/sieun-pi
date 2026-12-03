@@ -1649,7 +1649,7 @@ export class Boards {
     await secretsReady();
     const fence = fenceOf({ agent: agent.id, dir: this.agents.folderDirOn(agent), ...agent.overlays ? { overlays: agent.overlays } : {}, ...agent.corrections ? { corrections: agent.corrections } : {} }, { cwd, sessionDir: dir });
     if (process.platform !== "linux") return fenceCommand(fence);
-    return fenceCommand({ ...fence, net: await fenceNet(agent.id, this.helperChatPort, "apps-chat") });
+    return fenceCommand({ ...fence, net: await fenceNet(agent.id, this.helperChatPort, "apps-chat", process.platform, agent.refuseHosts) });
   }
 
   async addWake(id: string, body: Record<string, unknown>): Promise<ReturnType<typeof armWake>> {

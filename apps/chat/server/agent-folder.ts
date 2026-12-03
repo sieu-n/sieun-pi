@@ -37,7 +37,7 @@ export type AgentRef = (
   | { agent: AgentId; dir: string; role: "work"; comm?: string }
   | { agent: AgentId; dir: string; role: "job" }
   | { agent: AgentId; dir: string; role: "comm"; room: RoomId; work: string }
-) & { test?: true; overlays?: Overlay[]; corrections?: string };
+) & { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[] };
 
 const REF_KEYS = ["agent", "dir", "role", "comm", "room", "work", "test", "corrections"] as const;
 
@@ -47,12 +47,16 @@ export const sameRef = (a: unknown, b: AgentRef): boolean => {
   const have = a as Record<string, unknown>;
   const want = b as Record<string, unknown>;
   const pairs = (value: unknown) => Array.isArray(value) ? JSON.stringify(value.map(o => [(o as Overlay).real, (o as Overlay).copy, (o as Overlay).keep ?? []])) : undefined;
-  return REF_KEYS.every(key => have[key] === want[key]) && pairs(have.overlays) === pairs(want.overlays);
+  const hosts = (value: unknown) => Array.isArray(value) && value.length ? JSON.stringify(value) : undefined;
+  return REF_KEYS.every(key => have[key] === want[key]) && pairs(have.overlays) === pairs(want.overlays) && hosts(have.refuseHosts) === hosts(want.refuseHosts);
 };
 
 /** The test flag, overlays and named corrections ledger a test agent's refs carry, and nothing for a real agent. */
-const testFields = (record: AgentRecord): { test?: true; overlays?: Overlay[]; corrections?: string } =>
-  record.test ? { test: true as const, ...record.overlays?.length ? { overlays: record.overlays } : {}, ...record.corrections ? { corrections: record.corrections } : {} } : {};
+const testFields = (record: AgentRecord): { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[] } =>
+  record.test ? {
+    test: true as const, ...record.overlays?.length ? { overlays: record.overlays } : {}, ...record.corrections ? { corrections: record.corrections } : {},
+    ...record.refuseHosts?.length ? { refuseHosts: record.refuseHosts } : {},
+  } : {};
 
 export type HarnessKind = HarnessEntryView["kind"];
 /** Prime's `_KINDS`, in the order its `save` writes them. */

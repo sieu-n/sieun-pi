@@ -36,12 +36,12 @@ fenceBin(resolve(import.meta.dirname, "fence-bin"));
  * The fence of a test agent's threads for one scope, with its unit broker and its own network on Linux; undefined for any other thread.
  * `chatUrl` is the chat server the scope's kernel or command calls, whose port the fence forwards to the chat proxy.
  */
-export async function testFence(agent: Pick<AgentRef, "agent" | "dir" | "test" | "overlays" | "corrections"> | undefined, scope: FenceScope & { chatUrl?: string } = {}, home = homedir(), platform = process.platform): Promise<Fence | undefined> {
+export async function testFence(agent: Pick<AgentRef, "agent" | "dir" | "test" | "overlays" | "corrections" | "refuseHosts"> | undefined, scope: FenceScope & { chatUrl?: string } = {}, home = homedir(), platform = process.platform): Promise<Fence | undefined> {
   if (!agent?.test) return undefined;
   await secretsReady(home);
   const fence = fenceOf(agent, scope, home, platform);
   const chat = new URL(scope.chatUrl ?? (process.env[CHAT_URL_ENV] || DEFAULT_CHAT_URL));
-  const net = await fenceNet(agent.agent, Number(chat.port || 80), "pi-host", platform);
+  const net = await fenceNet(agent.agent, Number(chat.port || 80), "pi-host", platform, agent.refuseHosts);
   if (platform !== "linux") return { ...fence, net };
   // A unit the agent starts runs under the same fence, its broker and network included.
   const units = await unitBroker(agent.agent, unitScope => ({ ...fenceOf(agent, unitScope, home, platform), units: brokerSocket(agent.agent), net }));

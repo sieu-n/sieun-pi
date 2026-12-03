@@ -1,0 +1,33 @@
+{
+ "refuse": [
+  "convex.virev.ai",
+  "convex-site.virev.ai",
+  "convex-staging.virev.ai",
+  "convex-staging-site.virev.ai",
+  "admin.virev.ai",
+  "api.virev.ai",
+  "staging-api.virev.ai",
+  "crawler.virev.ai",
+  "staging-crawler.virev.ai",
+  "vent.virev.ai",
+  "staging-vent.virev.ai",
+  "staging.virev.ai",
+  "obs.virev.ai",
+  "otlp.virev.ai",
+  "langfuse.virev.ai",
+  "relay.virev.ai",
+  "clerk.virev.ai",
+  "accounts.virev.ai",
+  "ai-api.virev.ai",
+  "*.convex.cloud",
+  "*.convex.site"
+ ],
+ "keep_open": [
+  "virev.ai",
+  "www.virev.ai",
+  "demo.virev.ai",
+  "cdn.virev.ai"
+ ],
+ "note": "Hosts a fenced test agent of this rig must fail to connect to, as a dead network does (work thread's ask to the fence job, 12-03). Counted from the app repo's own text: every virev.ai host a builder can find there, plus the deployment's direct convex.cloud and convex.site names. virev.ai and demo.virev.ai stay open because a landing builder must open them; cdn.virev.ai serves their pictures. Until the fence refuses these, the driver stops a run on any POST, PUT, PATCH or DELETE to one of them, with or without a key.",
+ "field": "refuseHosts on POST /api/agents {test: true}; array of strings; exact host, or a suffix as '*.convex.cloud' or '.convex.cloud' (any subdomain, not the bare domain). Needs the p551 pi-host install plus a chat release."
+}

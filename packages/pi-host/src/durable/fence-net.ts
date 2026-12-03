@@ -34,6 +34,26 @@ export function privateAddress(address: string): boolean {
     || v6.startsWith("feb") || v6.startsWith("ff");
 }
 
+/**
+ * The hosts a test agent's driver closed to it (apps/chat `POST /api/agents {test: true, refuseHosts}`), in one form: an exact lowercase
+ * host, or a suffix that starts with a dot. `*.convex.cloud` and `.convex.cloud` both read as `.convex.cloud`, which matches
+ * a.b.convex.cloud and never convex.cloud itself. Undefined for a value that is not a list of host names.
+ */
+export function parseRefuseHosts(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const hosts = value.map(entry => typeof entry === "string" ? entry.trim().toLowerCase().replace(/^\*\./, ".").replace(/\.$/, "") : "");
+  return hosts.every(host => /^\.?[a-z0-9_-]+(\.[a-z0-9_-]+)*$/.test(host)) ? [...new Set(hosts)] : undefined;
+}
+
+/** Whether `host`, as the client named it, is one of `hosts` (`parseRefuseHosts`). */
+export function refusedHost(hosts: readonly string[], host: string): boolean {
+  const name = host.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+  return hosts.some(entry => entry.startsWith(".") ? name.endsWith(entry) : name === entry);
+}
+
+/** Each agent's closed hosts, which `fenceNet` sets on every call, so its proxies read the agent's list as it is now. */
+const refuseLists = new Map<string, readonly string[]>();
+
 /** Host names the egress proxy sends to a set address and port, past its public address check. Only a test sets one (fence-egress-log.test.ts). */
 const routes = new Map<string, { address: string; port: number }>();
 export const egressRoute = (host: string, to?: { address: string; port: number }): void => void (to ? routes.set(host, to) : routes.delete(host));
@@ -102,8 +122,8 @@ const refuseSocket = (socket: Socket, why: string): void => {
 function egressProxy(agent: string): Server {
   const server = createServer(async (req: IncomingMessage, res) => {
     const start = new Date();
-    const line = { agent, kind: "http" as const, method: req.method, host: "", port: 0, bytesIn: 0, bytesOut: 0, reason: undefined as string | undefined };
-    res.once("close", () => logEgress({ ...line, status: res.statusCode, start: start.toISOString(), ms: Date.now() - start.getTime() }));
+    const line = { agent, kind: "http" as const, method: req.method, host: "", port: 0, bytesIn: 0, bytesOut: 0, reason: undefined as string | undefined, status: undefined as number | undefined };
+    res.once("close", () => logEgress({ ...line, status: line.status ?? res.statusCode, start: start.toISOString(), ms: Date.now() - start.getTime() }));
     let url: URL;
     try {
       url = new URL(req.url ?? "");
@@ -119,6 +139,12 @@ function egressProxy(agent: string): Server {
       res.writeHead(400).end(`refused: ${line.reason}\n`);
       return;
     }
+    // A closed host ends the connection with no answer, as a host that cannot be reached does, and its line says why.
+    if (refusedHost(refuseLists.get(agent) ?? [], url.hostname)) {
+      Object.assign(line, { reason: "refused-host", status: 0 });
+      res.socket?.destroy();
+      return;
+    }
     const target = await publicAddress(url.hostname, line.port);
     if ("refused" in target) {
       line.reason = target.refused;
@@ -130,10 +156,11 @@ function egressProxy(agent: string): Server {
       answer.on("data", (chunk: Buffer) => { line.bytesIn += chunk.length; });
       answer.pipe(res);
     });
+    // A host it cannot connect to ends the connection with no answer, as a CONNECT to it does and a closed host does.
     upstream.on("error", error => {
       line.reason = error.message;
-      if (!res.headersSent) res.writeHead(502);
-      res.end(`proxy: ${error.message}\n`);
+      line.status = 0;
+      res.socket?.destroy();
     });
     // Counted from here, as a data listener puts the request in flowing mode and a chunk read before the pipe would be lost.
     req.on("data", (chunk: Buffer) => { line.bytesOut += chunk.length; });
@@ -148,6 +175,10 @@ function egressProxy(agent: string): Server {
       agent, kind: "connect", host: host || (req.url ?? ""), port: Number.isInteger(port) ? port : 0, status, bytesIn, bytesOut,
       start: start.toISOString(), ms: Date.now() - start.getTime(), ...reason ? { reason } : {},
     });
+    if (host && refusedHost(refuseLists.get(agent) ?? [], host)) {
+      log(0, 0, 0, "refused-host");
+      return client.destroy();
+    }
     const target = host && Number.isInteger(port) ? await publicAddress(host, port) : { refused: `CONNECT names host:port, not ${req.url}` };
     if ("refused" in target) {
       log(403, 0, 0, target.refused);
@@ -177,9 +208,10 @@ const nets = new Map<string, Promise<FenceNet>>();
 
 /**
  * The two sockets of `agent`'s network in this process, started on first use. `tag` keeps two processes that serve the same agent, pi-host
- * and the chat server's duty helpers, on sockets of their own.
+ * and the chat server's duty helpers, on sockets of their own. `refuseHosts` are the agent's closed hosts (`parseRefuseHosts`).
  */
-export function fenceNet(agent: string, chatPort: number, tag = "pi-host", platform = process.platform): Promise<FenceNet> {
+export function fenceNet(agent: string, chatPort: number, tag = "pi-host", platform = process.platform, refuseHosts: readonly string[] = []): Promise<FenceNet> {
+  refuseLists.set(agent, refuseHosts);
   const key = `${agent}:${chatPort}:${tag}`;
   const known = nets.get(key);
   if (known) return known;

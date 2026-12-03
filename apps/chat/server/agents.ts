@@ -432,7 +432,7 @@ export class Agents {
    * `test` makes the agent and its DM room a walk's test agent and room, which no owner list, live event or badge shows, before its first
    * `agent.ref` is written, so pi-host reads it as a test agent from the start.
    */
-  add(thread: DurableThread, agentsDir?: string, test = false, overlays?: readonly Overlay[], corrections?: string): AgentRecord {
+  add(thread: DurableThread, agentsDir?: string, test = false, overlays?: readonly Overlay[], corrections?: string, refuseHosts?: readonly string[]): AgentRecord {
     const known = this.ofWorkThread(thread.id);
     if (known) return known;
     const slug = freeSlug(thread.name || "agent", this.store.takenSlugs());
@@ -441,6 +441,7 @@ export class Agents {
       ...(thread.box && thread.box !== this.config.box && agentsDir ? { agentsDir } : {}), home: thread.cwd, createdAt: thread.createdAt, archived: thread.archived, ...(test ? { test: true as const } : {}),
       ...(test && overlays?.length ? { overlays: overlays.map(o => ({ real: o.real, copy: o.copy, ...o.keep?.length ? { keep: [...o.keep] } : {} })) } : {}),
       ...(test && corrections ? { corrections } : {}),
+      ...(test && refuseHosts?.length ? { refuseHosts: [...refuseHosts] } : {}),
     };
     this.store.agents.agents.push(record);
     this.store.agents.aliases[thread.id] = record.id;

@@ -49,6 +49,7 @@ import { boxCwd, projectCwd, projectList, usualProject } from "./projects.ts";
 import { agentPost, react, ReactionError, reactionInput, reactionList, reactionsOf, reactionText } from "./reactions.ts";
 import { memberRefusal, searchReach, sendRefusal } from "./test-reach.ts";
 import { ledgerRefusal } from "../../../packages/pi-host/src/durable/fence.ts";
+import { parseRefuseHosts } from "../../../packages/pi-host/src/durable/fence-net.ts";
 import { CHECKOUT_ROOTS, copyRefusal, keptPath, type Overlay, parseOverlays } from "../../../packages/pi-host/src/durable/fence.ts";
 import { doneInput, markDone, threadRootOf } from "./thread-done.ts";
 import { markPin, pinInput, pinnedPosts } from "./pins.ts";
@@ -2018,11 +2019,12 @@ export class App {
    */
   async createAgent(input: {
     name?: string; brief?: string; model?: string; thinkingLevel?: string; cwd?: string; kind?: "chat" | "job"; parent?: string; test?: boolean; host?: string;
-    overlays?: unknown; corrections?: unknown;
+    overlays?: unknown; corrections?: unknown; refuseHosts?: unknown;
   }, owner = false): Promise<AgentSummary> {
     const box = input.host ?? this.config.box;
     const overlays = this.overlaysOf(input, box);
     const corrections = this.correctionsOf(input, box);
+    const refuseHosts = this.refuseHostsOf(input);
     let cwd: string;
     let agentsDir: string | undefined;
     // A root job filed under an agent on the same box works in that agent's home. A walk's test agent, made for no app, and every agent
@@ -2049,7 +2051,7 @@ export class App {
         if (input.parent) this.agents.alias(thread.id, input.parent);
         return;
       }
-      record = this.agents.add(thread, agentsDir, input.test === true, overlays, corrections);
+      record = this.agents.add(thread, agentsDir, input.test === true, overlays, corrections, refuseHosts);
     });
     this.threads.put(created);
     // The answer does not wait for the new thread's first agent.ref: the outbox holds a send into the thread until it lands (outbox.ts
@@ -2105,6 +2107,18 @@ export class App {
     const why = box === this.config.box ? ledgerRefusal(file) : undefined;
     if (why) throw new Error(why);
     return file;
+  }
+
+  /**
+   * The hosts a blind run's driver closes to a new test agent's egress proxy (pi-host fence-net.ts `parseRefuseHosts`): exact host names, or
+   * suffixes written `.convex.cloud` or `*.convex.cloud`. A request to one fails as an unreachable host does.
+   */
+  private refuseHostsOf(input: { refuseHosts?: unknown; test?: boolean; kind?: string; parent?: string }): string[] | undefined {
+    if (input.refuseHosts === undefined) return undefined;
+    if (input.test !== true || input.kind === "job" || input.parent) throw new Error("A new agent's refuseHosts are for a test agent only, made with test: true.");
+    const hosts = parseRefuseHosts(input.refuseHosts);
+    if (!hosts) throw new Error("A new agent's refuseHosts are a list of host names, each exact or a suffix written .example.com or *.example.com.");
+    return hosts;
   }
 
   /**
