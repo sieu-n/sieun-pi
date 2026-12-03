@@ -40,9 +40,19 @@ test("an agent's work thread he opened this week opens from the next page's read
   await expect.poll(() => keptPage(page, "opened", work)).toBe(true);
   // A new page load: a goto that changes only the hash would keep the page and its open view of the work thread.
   await page.evaluate(() => (location.hash = "#/c/ch_general"));
+  // The page kept the work thread's timeline in IndexedDB at its first open, so the kept page alone does not say the new page read it
+  // ahead. The read ahead is this page's read of its posts and its header; the open after it may read neither of them again.
+  const readAhead = new Set<string>();
+  page.on("requestfinished", (r) => {
+    const path = new URL(r.url()).pathname;
+    if (r.method() === "GET" && (path === `/api/c/${work}/items` || path === `/api/c/${work}`)) readAhead.add(path);
+  });
   await page.reload();
   await expect(conversation(page).locator("[data-message-id]").first()).toBeVisible({ timeout: 30_000 });
-  await expect.poll(() => keptPage(page, "timeline", work), { timeout: 30_000 }).toBe(true);
+  await expect.poll(() => readAhead.size, { timeout: 30_000 }).toBe(2);
+  // The page marks the work thread current once it took both answers, a task or two after their bodies came (stores.svelte.ts `readWhileFollowed`).
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
+  await expect.poll(() => keptPage(page, "timeline", work)).toBe(true);
 
   const asked = await hang(page, held);
   await page.evaluate((id) => (location.hash = `#/c/${id}`), work);
