@@ -10,19 +10,37 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer } from "ws";
 import type { Repl } from "../scripts/duties/aside-repl.ts";
 import { browseInAside, PROBE_LIB, type ProbeConfig } from "../scripts/duties/chat-page-mac-probe.ts";
-import { archiveLeftovers, browserReadings, droppedBeforeLogin, median, parseLoadavg, parsePing, probeLeftovers, probeName, releaseBreaks, replyExtra, runAway, sendProbe, type SendTiming } from "../scripts/duties/chat-page-mac.ts";
+import { archiveLeftovers, browserReadings, droppedBeforeLogin, daemonRoundTrip, median, parseLoadavg, probeLeftovers, probeName, releaseBreaks, replyExtra, runAway, sendProbe, type SendTiming } from "../scripts/duties/chat-page-mac.ts";
 import { MAC_HOST, macAwayItem, macTailnet } from "../scripts/duties/mac-reach.ts";
 import { HOST_AWAY } from "../src/shared/chat-duties.ts";
 
 const at = Date.parse("2026-10-19T15:00:00Z");
 
-test("median and ping parsing", () => {
+test("median", () => {
   assert.equal(median([]), undefined);
   assert.equal(median([3, 1, 2]), 2);
   assert.equal(median([4, 1, 2, 3]), 2.5);
-  assert.equal(parsePing("--- 100.83.139.73 ping statistics ---\n5 packets transmitted, 5 packets received, 0.0% packet loss\nround-trip min/avg/max/stddev = 189.151/191.666/194.255/2.115 ms\n"), 191.666);
-  assert.equal(parsePing("rtt min/avg/max/mdev = 0.020/0.031/0.045/0.008 ms"), 0.031);
-  assert.equal(parsePing("ping: cannot resolve us-metal02-dev: Unknown host"), undefined);
+});
+
+// 12-03 05:12Z: ping from the busy Mac read 1447 ms while the chat's get_queue calls to its daemon took 232 to 238 ms.
+test("the round trip is the chat's own get_queue calls to the Mac during the sends", () => {
+  const call = (ts: string, ms: number, extra: Record<string, unknown> = {}) => JSON.stringify({ ts, src: "chat", method: "get_queue", target: "a8d5a5f6488a", host: "mac", ms, outcome: "ok", ...extra });
+  const from = Date.parse("2026-12-03T05:15:50Z");
+  const to = Date.parse("2026-12-03T05:16:30Z");
+  const lines = [
+    call("2026-12-03T05:12:16.120Z", 1731),
+    call("2026-12-03T05:15:53.400Z", 235),
+    call("2026-12-03T05:15:55.175Z", 232),
+    "not json",
+    call("2026-12-03T05:15:55.310Z", 238),
+    call("2026-12-03T05:15:55.341Z", 900, { host: undefined }),
+    call("2026-12-03T05:15:55.400Z", 10_000, { outcome: "timeout" }),
+    call("2026-12-03T05:15:55.421Z", 9_000, { method: "get_connection_state" }),
+    call("2026-12-03T05:16:31.000Z", 2_000),
+  ];
+  assert.deepEqual(daemonRoundTrip(lines, "mac", from, to), { ms: 235, calls: 3 });
+  assert.equal(daemonRoundTrip(lines.slice(0, 3), "mac", from, to), undefined, "two calls are too few");
+  assert.equal(daemonRoundTrip(lines, "us-metal01", from, to), undefined);
 });
 
 test("an ssh the Mac dropped before login is told apart from a failed command", () => {

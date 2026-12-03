@@ -9,12 +9,13 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import WebSocket from "ws";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
+import { tailLines } from "../../src/cut-end.ts";
 import { credentialWaitAt } from "../../src/shared/credential-wait.ts";
 import { parseStartSkill, startMessage } from "../../src/shared/start-skill.ts";
 import { asideRepl } from "./aside-repl.ts";
 import { dutyChat } from "./duty-chat.ts";
 import { browseInAside } from "./chat-page-mac-probe.ts";
-import { macAway, macSilent } from "./mac-reach.ts";
+import { MAC_HOST, macAway, macSilent } from "./mac-reach.ts";
 
 /**
  * The Chat page from the Mac duty's precheck (`node --import tsx scripts/duties/chat-page-mac.ts`): whether the box's chat page on :5182 feels
@@ -33,7 +34,7 @@ import { macAway, macSilent } from "./mac-reach.ts";
  *   reading as their upper bound when none went. Those go only when the first turn
  *   ended without pi-pool's retry, since a new thread can wait 15 min and more for its slot (10-19 15:17Z). Per send, the extra wait is the
  *   time from the send to the first reply frame on the box, less the Mac's own time from its user entry to its reply entry in the session
- *   file, in Mac-to-box round trips (ping from the Mac). The reply is "ok", so the Mac's reply entry lands a few ms after its first token.
+ *   file, in Mac-to-box round trips (the chat's own daemon calls to the Mac during the sends, `daemonRoundTrip`). The reply is "ok", so the Mac's reply entry lands a few ms after its first token.
  *   The target is 1.5: one round trip is the network floor (the prompt's half trip out and the reply's half trip back), and the layer tap
  *   of 10-20 01:49Z read a 193 ms round trip, about 55 ms on the Mac's daemon before its user entry, and 0 ms in the bridge and relay filters.
  * - `release_breaks_24h`: releases (systemd stops and reloads of sieun-pi-chat) in 24 h after which the chat exits with an error within
@@ -149,10 +150,29 @@ export const median = (values: readonly number[]): number | undefined => {
   return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 };
 
-/** The average round trip from `ping -q` on macOS or Linux, in ms. */
-export function parsePing(text: string): number | undefined {
-  const match = /= [\d.]+\/([\d.]+)\/[\d.]+/.exec(text);
-  return match ? Number(match[1]) : undefined;
+/** The daemon calls `get_queue` that `daemonRoundTrip` times: a read the Mac's daemon answers from memory, sent after each prompt. */
+const ROUND_TRIP_METHOD = "get_queue";
+/** Fewer calls in the send window leave the round trip unread instead of resting on one or two. */
+const ROUND_TRIP_MIN_CALLS = 3;
+/** About 6 h of prime-calls.jsonl at its busiest hour (whole-system.ts), so the send window is always in the tail. */
+const PRIME_CALLS_TAIL_BYTES = 4_000_000;
+
+/**
+ * The Mac-to-box round trip during the sends: the median time of the chat service's own `get_queue` calls to `host`'s daemon that ended from
+ * `from` to `to` (prime-calls.jsonl), over the same relay tunnel the prompts and replies take. Until 12-03 it was `ping -c 5` from the Mac,
+ * which ran beside the Aside page loads: at 05:12Z on 12-03 it read 1447 ms while these calls took 232 to 238 ms, and at 05:20Z it lost 2 of 5
+ * replies with 348 to 538 ms on the rest, so the run's 700 ms extra read as 0.48 round trips.
+ */
+export function daemonRoundTrip(lines: readonly string[], host: string, from: number, to: number): { ms: number; calls: number } | undefined {
+  const times = lines.flatMap(text => {
+    if (!text.includes(`"${ROUND_TRIP_METHOD}"`)) return [];
+    let call: Record<string, unknown>;
+    try { call = JSON.parse(text) as Record<string, unknown>; } catch { return []; }
+    const at = typeof call.ts === "string" ? Date.parse(call.ts) : Number.NaN;
+    return call.method === ROUND_TRIP_METHOD && call.host === host && call.outcome === "ok" && typeof call.ms === "number" && at >= from && at <= to ? [call.ms] : [];
+  });
+  const ms = times.length >= ROUND_TRIP_MIN_CALLS ? median(times) : undefined;
+  return ms === undefined ? undefined : { ms, calls: times.length };
 }
 
 /** Cold load and cold tab switch from the Mac probe's JSON line. A switch with no paint measure counts as `timeoutMs`. */
@@ -487,19 +507,19 @@ export async function runAway(away: FlaggedSlice | undefined, reads: readonly un
 export async function measure(chatId: string): Promise<PrecheckOutput> {
   const at = Date.now();
   const config = JSON.parse(await readFile(join(DATA_DIR, "configuration.json"), "utf8")) as ChatConfig;
-  const host = config.publicOrigin ? new URL(config.publicOrigin).hostname : "";
   const away = await macAway(MAC, "tab switch, cold load and the Mac chat reply wait are", at);
   const offline = away?.excerpt;
   const skipped = Promise.resolve(new Error(offline));
-  const [browser, ping, journal] = await Promise.all([
+  const [browser, journal] = await Promise.all([
     offline ? skipped : settle(browse(config, chatId)),
-    offline ? skipped : settle(onMac(`ping -c 5 -q ${host}`, 40)),
     settle(exec("journalctl", ["--user", "-u", "sieun-pi-chat", "--since", `@${Math.floor((at - 25 * 3_600_000) / 1000)}`, "-o", "short-iso-precise", "--no-pager"], { timeoutMs: 60_000 })),
   ]);
   const silent = () => macSilent(MAC, "tab switch, cold load and the Mac chat reply wait are", at);
-  const early = await runAway(away, [browser, ping], silent);
+  const early = await runAway(away, [browser], silent);
   const startSkill = await readFile(join(DATA_DIR, "new-chat.json"), "utf8").then(text => parseStartSkill((JSON.parse(text) as { startSkill?: unknown }).startSkill ?? null), () => null);
+  const sendsFrom = Date.now();
   const replies = early ? new Error(early.excerpt) : await settle(sendProbe(config, FIRST_REPLY_MS, startSkill));
+  const sendsTo = Date.now();
   // After this run's own archive, so the leftovers of a run the hand-over cut go at the next run, its rerun included.
   if (!early) await archiveLeftovers(config).catch((error: Error) => { process.stderr.write(`probe leftovers: ${error.message}\n`); });
   const macSession = replies instanceof Error ? replies : await settle(onMac(`cat .prime/agent/sessions/${replies.id.replace(/[^0-9a-f-]/g, "")}.jsonl`, 40));
@@ -522,11 +542,17 @@ export async function measure(chatId: string): Promise<PrecheckOutput> {
       take("cold_tab_switch_ms", tabs);
       take("cold_load_s", load);
     }
-    const rtt = ping instanceof Error ? undefined : parsePing(ping);
-    if (rtt === undefined) sourceError(`ping from the Mac to ${host} gave no round trip: ${ping instanceof Error ? ping.message : ping.slice(-200)}`);
-    else if (replies instanceof Error) sourceError(`the Mac chat sends did not finish: ${replies.message}`);
+    if (replies instanceof Error) sourceError(`the Mac chat sends did not finish: ${replies.message}`);
     else if (macSession instanceof Error) sourceError(`the Mac's session file for ${replies.id} could not be read: ${macSession.message}`);
-    else take("mac_chat_reply_extra_rtt", replyExtra(replies.sends, macSession, rtt, at));
+    else {
+      const calls = await tailLines(join(DATA_DIR, "prime-calls.jsonl"), PRIME_CALLS_TAIL_BYTES).catch(() => []);
+      const trip = daemonRoundTrip(calls, MAC_HOST, sendsFrom, sendsTo);
+      if (trip === undefined) sourceError(`prime-calls.jsonl holds fewer than ${ROUND_TRIP_MIN_CALLS} ${ROUND_TRIP_METHOD} calls to the Mac's daemon during the sends, so the round trip is not measured`);
+      else {
+        flagged.push({ at, kind: "reply_round_trip", excerpt: `${trip.calls} ${ROUND_TRIP_METHOD} calls from the chat to the Mac's daemon during the sends, median ${Math.round(trip.ms)} ms` });
+        take("mac_chat_reply_extra_rtt", replyExtra(replies.sends, macSession, trip.ms, at));
+      }
+    }
   }
 
   if (journal instanceof Error) sourceError(`journalctl for sieun-pi-chat: ${journal.message}`);
