@@ -457,6 +457,27 @@ const LINK_DIRS = [join(".prime", "agent"), join(".prime", "agent", "skills"), j
  * On 12-03, with the runtime absent but for the skills, every away test agent's kernel started with aside_browser unavailable (p551).
  */
 const RELEASE_READS = [join("packages", "sieun-rules", "src")];
+const RULES_SRC = join("packages", "sieun-rules", "src");
+const LEGACY_RULES = join("legacy", "prime", "rules");
+/**
+ * The entries of a kept release folder that a Linux kernel loads, where the folder holds more. On release-7b1afa7 a test agent listed
+ * pi-host's release and read sieun-rules' src whole, with the Prime extension's own files, and legacy/prime/rules with its test file
+ * (p551, 12-03). A strace of a fenced kernel that imports its 12 skills, runs a command the send judge checks and opens a tab read, from
+ * sieun-rules' src, its Python files, their JSON lists, the child shims and send-check.ts with the modules it imports, and from
+ * legacy/prime/rules prime-shutdown.py alone. Any other folder is kept whole.
+ */
+function releaseLoaded(path: string): string[] {
+  if (path.endsWith(sep + LEGACY_RULES)) return [join(path, "prime-shutdown.py")];
+  if (!path.endsWith(sep + RULES_SRC) || !isDir(path)) return [path];
+  const judge = new Set<string>();
+  for (const queue = ["send-check.ts"]; queue.length;) {
+    const name = queue.pop()!;
+    if (judge.has(name) || !existsSync(join(path, name))) continue;
+    judge.add(name);
+    for (const [, next] of readFileSync(join(path, name), "utf8").matchAll(/(?:from|import)\s*\(?\s*["']\.\/([\w.-]+\.ts)["']/g)) queue.push(next!);
+  }
+  return readdirSync(path).filter(name => !name.endsWith(".ts") || judge.has(name)).map(name => join(path, name));
+}
 /** The runtime release that holds `path` inside an absent tree, by its install-manifest.json; else undefined. */
 function releaseOf(path: string, trees: readonly string[]): string | undefined {
   for (let dir = dirname(path); trees.some(tree => inside(dir, tree)) && dir !== dirname(dir); dir = dirname(dir)) {
@@ -626,7 +647,8 @@ function allowedOf(home: string, trees: readonly string[], at: string | undefine
     return undefined;
   }).filter(dir => dir !== undefined));
   install.push(...[...releases].flatMap(dir => [...RELEASE_READS, join("legacy", "prime", "rules")].map(path => join(dir, path))));
-  return [...homeShown(home, platform), ...wantedOf(home, trees, at, writable, ledger, agent), ...install].filter(existsSync);
+  return [...homeShown(home, platform), ...wantedOf(home, trees, at, writable, ledger, agent), ...install]
+    .flatMap(path => platform === "linux" ? releaseLoaded(path) : [path]).filter(existsSync);
 }
 
 /**
