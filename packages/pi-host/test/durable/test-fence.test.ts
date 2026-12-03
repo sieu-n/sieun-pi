@@ -143,15 +143,17 @@ after(async () => {
 const readOnly = /Read-only file system|EROFS/;
 
 test("a test agent's job cannot write or commit in a real checkout from its kernel, its bash tool or its write tool", async () => {
+  // A checkout that is neither its home nor a copy's real path is not in its home's allow list (fence.ts `homeAllowed`), so it is missing.
+  const gone = /No such file|ENOENT|can't cd/;
   const relative = await run(ids.walk, { cell: `import os\nos.chdir(${JSON.stringify(app)})\nopen("kernel.txt", "w").write("x")` });
-  assert.match(relative.text, readOnly);
+  assert.match(relative.text, gone);
   const commit = await run(ids.walk, { cell: `import subprocess\nr = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "leak"], cwd=${JSON.stringify(app)}, capture_output=True, text=True)\nprint(r.returncode, r.stderr)` });
-  assert.match(commit.text, readOnly);
+  assert.match(commit.text, gone);
   const shell = await run(ids.walk, { bash: `cd ${app} && echo x > bash.txt; git -c user.name=t -c user.email=t@t commit --allow-empty -m leak` });
-  assert.match(shell.text, readOnly);
+  assert.match(shell.text, gone);
   const tool = await run(ids.walk, { write: join(app, "tool.txt") });
   assert.equal(tool.isError, true);
-  assert.match(tool.text, readOnly);
+  assert.match(tool.text, gone);
   // Another agent's folder reads as absent (fence.ts `AGENT_TREES`).
   const other = await run(ids.walk, { write: join(folder("agent-factory"), "memory.md") });
   assert.match(other.text, /ENOENT|no such file/);
@@ -315,7 +317,7 @@ test("a test agent's fence walks a 20,000-entry checkout for secret files off pi
       await new Promise(done => setTimeout(done, 20));
       gap = 0;
       last = performance.now();
-      const fence = await testFence({ agent: `ag_fence-big-${n}`, dir: agentDir(n), test: true }, {}, home, "linux");
+      const fence = await testFence({ agent: `ag_fence-big-${n}`, dir: agentDir(n), test: true }, { cwd: join(home, "src", "big") }, home, "linux");
       await new Promise(done => setTimeout(done, 20));
       assert.ok(fence?.hidden.includes(realpathSync(join(checkout, "pkg7", ".env"))), JSON.stringify(fence?.hidden));
     } finally {
@@ -573,8 +575,8 @@ test("inside a fence with a checkout copy no process line or environment names t
     assert.equal(value("init_reads"), 3, out);
     // Its own process table shows its first process; its environment is read too.
     assert.ok(value("procs") >= 2 && value("environs") >= 2, out);
-    // The mount table names the copy still: the source of the real path's mount and the empty tmpfs on the copy's own path (p551).
-    assert.ok(value("mounts") >= 1 && value("mounts") <= 2, out);
+    // The mount table may name the copy as the source of the real path's mount, and no more (p551).
+    assert.ok(value("mounts") <= 1, out);
   }
   // A unit it starts shows its own command in `systemctl status`, `cat` and `show`, with no launcher line, fence folder or agent id (p551).
   const unit = `p551-ps-${process.pid}`;

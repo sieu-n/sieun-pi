@@ -54,7 +54,7 @@ const TRACES: Record<string, string> = {
   [join(prime, "browser-chat", "corrections.json")]: JSON.stringify({ corrections: [{ id: "c1", rule: `blind runs of ${OTHER}` }] }),
   [join(prime, "browser-chat-pi", "prompts", "p1.json")]: `{"text":"a blind run"}\n`,
 };
-/** Files it still reads: its own folder, the driver's ledger, and the chat files outside the hidden trees. */
+/** Files it still reads: its own folder and the driver's ledger; the chat's wakes file stands for the Prime chat data it does not read. */
 const KEPT: Record<string, string> = {
   [join(folder("mine"), "brief.md")]: "my brief\n",
   [named]: JSON.stringify({ corrections: [{ id: "c9", rule: "keep replies short" }] }),
@@ -133,7 +133,8 @@ test("a test agent's bash finds no other agent's folder or Prime chat file, and 
   assert.doesNotMatch(shell, /^found=/m, shell);
   assert.match(shell, /^agents=mine $/m, shell);
   assert.match(shell, /^chat=corrections\.json $/m, shell);
-  assert.match(shell, /^chatpi=wakes $/m, shell);
+  // Prime's chat data folder is in no list of its home (fence.ts `homeAllowed`), its wakes included.
+  assert.match(shell, /^chatpi=$/m, shell);
   assert.match(shell, /my brief/, shell);
   assert.match(shell, /keep replies short/, shell);
   assert.match(shell, /^own-wrote$/m, shell);

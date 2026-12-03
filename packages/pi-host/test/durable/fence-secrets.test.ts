@@ -26,7 +26,7 @@ test("a fence whose secret list is a minute old serves that list at once and fin
   const agent = { agent: "ag_fence-secrets", dir: join(home, "agent") };
   const ready = (fence as { secretsReady?: (home: string) => Promise<void> }).secretsReady;
   await ready?.(home);
-  assert.ok(fence.fenceOf(agent, {}, home, "linux").hidden.includes(join(app, ".env")));
+  assert.ok(fence.fenceOf(agent, { cwd: app }, home, "linux").hidden.includes(join(app, ".env")));
 
   mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const readdirSync = fs.readdirSync;
@@ -39,13 +39,13 @@ test("a fence whose secret list is a minute old serves that list at once and fin
     writeFileSync(join(app, "part3", "src", ".env.local"), "SECRET=2\n");
     mock.timers.tick(61_000);
     const from = performance.now();
-    const stale = fence.fenceOf(agent, {}, home, "linux");
+    const stale = fence.fenceOf(agent, { cwd: app }, home, "linux");
     const heldMs = performance.now() - from;
     assert.ok(heldMs < HELD_MS, `fenceOf held the loop ${Math.round(heldMs)} ms walking the checkouts`);
     assert.ok(stale.hidden.includes(join(app, ".env")), "the kept list is served");
 
     const end = performance.now() + 10_000;
-    while (!fence.fenceOf(agent, {}, home, "linux").hidden.includes(join(app, "part3", "src", ".env.local"))) {
+    while (!fence.fenceOf(agent, { cwd: app }, home, "linux").hidden.includes(join(app, "part3", "src", ".env.local"))) {
       assert.ok(performance.now() < end, "the walk behind never found the new .env.local");
       await new Promise(resolve => setTimeout(resolve, 20));
     }

@@ -21,6 +21,10 @@ import { loadPrimeChat, primeChatTools, type ChatThread, type PrimeChat } from "
 import { conversationPromptInput, primePromptParts } from "../../src/durable/prime-prompt.ts";
 import { FencedEnv, fenceArgv, fenceOf } from "../../src/durable/test-fence.ts";
 
+/** The board skill in the checkout, on pi-host's PYTHONPATH here, which a fence shows read-only (fence.ts `homeAllowed`). */
+const BOARD_SRC = join(import.meta.dirname, "../../../../skills/board/src");
+process.env.PYTHONPATH = BOARD_SRC;
+
 const context = BACKGROUND_CONTEXT;
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-host-own-ledger-")));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -84,7 +88,7 @@ async function block(agent: AgentRef): Promise<string> {
 function fencedRead(agent: AgentRef): string {
   const argv = fenceArgv(fenceOf(agent, {}, home, "linux"), "linux");
   const script = [`cat ${owners}; echo`, `echo env=$CORRECTIONS_LEDGER`, `python3 -c 'import board; print(board.corrections())'`].join("; ");
-  const env = { ...process.env, HOME: home, PYTHONPATH: join(import.meta.dirname, "../../../../skills/board/src") };
+  const env = { ...process.env, HOME: home, PYTHONPATH: BOARD_SRC };
   const run = spawnSync(argv[0]!, [...argv.slice(1), "sh", "-c", script], { encoding: "utf8", env });
   return `${run.stdout}\n${run.stderr}`;
 }

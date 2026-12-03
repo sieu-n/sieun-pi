@@ -22,9 +22,9 @@ test("a fence leaves out a secret file of the kept list that is gone, so bwrap c
     writeFileSync(join(temp, ".env.staging"), "SECRET=2\n");
     await fence.secretsReady(home2);
     const agent = { agent: "ag_fence-gone", dir: join(home2, "agent") };
-    assert.ok(fence.fenceOf(agent, {}, home2, "linux").hidden.includes(join(temp, ".env.staging")));
+    assert.ok(fence.fenceOf(agent, { cwd: app }, home2, "linux").hidden.includes(join(temp, ".env.staging")));
     rmSync(temp, { recursive: true, force: true });
-    const hidden = fence.fenceOf(agent, {}, home2, "linux").hidden;
+    const hidden = fence.fenceOf(agent, { cwd: app }, home2, "linux").hidden;
     assert.ok(!hidden.includes(join(temp, ".env.staging")), "a gone file is no mount point bwrap can make");
     assert.ok(hidden.includes(join(app, ".env")));
   } finally {

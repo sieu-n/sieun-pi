@@ -185,7 +185,8 @@ export function ownTmp(fence: Pick<Fence, "tmp">, path: string): string | undefi
 
 /** Where one fenced process runs: its thread and conversation, its cwd, a kernel's session folder and its relay's socket folder. */
 /** `home` is the agent's home, its thread's cwd, where a unit's `cwd` may be any folder; default `cwd`. */
-export interface FenceScope { thread?: string; conversation?: number; cwd?: string; home?: string; sessionDir?: string; binds?: readonly string[] }
+/** `python` is the kernel's interpreter, whose Python install the fence shows on Linux, also when it sits outside every shown folder. */
+export interface FenceScope { thread?: string; conversation?: number; cwd?: string; home?: string; sessionDir?: string; binds?: readonly string[]; python?: string }
 
 /** The variable that names the unit broker's socket inside the fence, in the plain words of the fence folder (`SVC`). */
 export const UNITS_ENV = "SVC_UNITS";
@@ -327,6 +328,44 @@ export const LEDGER_ENV = "CORRECTIONS_LEDGER";
  */
 export interface NamedLedger { file: string; at: readonly string[] }
 
+/**
+ * The global harness store a blind run's driver names for a test agent (apps/chat `POST /api/agents {test: true, harnessGlobal}`), which
+ * the agent reads in place of the owner's global store: its prompt's digest, a refine's ranked entries, and its kernel's `rlm.harness`
+ * search, overview and reads (`RLM_GLOBAL_HARNESS_STATE_DIR`, agent-profile.ts `globalHarnessOf`). The value is `HARNESS_EMPTY`, a store
+ * with no entry, or the absolute path of a harness_state.json under ~/work or ~/scratch. On 12-03 a test agent's `rlm.harness.search` found
+ * a global memory that cites c281, the rule its ask replays (p551).
+ */
+/** The `harnessGlobal` value of a store with no entry. */
+export const HARNESS_EMPTY = "empty";
+
+/** Whether `value` has the shape of a `harnessGlobal` on an `agent.ref`: `HARNESS_EMPTY` or an absolute path. */
+export const isHarnessGlobal = (value: unknown): value is string => value === HARNESS_EMPTY || typeof value === "string" && isAbsolute(value);
+
+/**
+ * Why `value` cannot be a new test agent's `harnessGlobal`, in a line that starts "A new agent's harness-global", or undefined when it can:
+ * `HARNESS_EMPTY`, or an absolute path under ~/work or ~/scratch to a JSON object whose `entries` is an object, as a harness_state.json is.
+ */
+export function harnessGlobalRefusal(value: unknown, home = homedir()): string | undefined {
+  if (value === HARNESS_EMPTY) return undefined;
+  const lead = `A new agent's harness-global ${JSON.stringify(value)}`;
+  if (typeof value !== "string" || !isAbsolute(value)) return `${lead} is neither "${HARNESS_EMPTY}" nor the absolute path of a harness_state.json under ~/work or ~/scratch.`;
+  const at = realOf(value);
+  const roots = ["work", "scratch"].map(name => realOf(join(home, name)));
+  if (!roots.some(root => at.startsWith(root + sep))) return `${lead} is not under ~/work or ~/scratch.`;
+  let state: unknown;
+  try {
+    state = JSON.parse(readFileSync(at, "utf8"));
+  } catch (error) {
+    return `${lead} cannot be read as JSON: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
+  }
+  const entries = state && typeof state === "object" ? (state as { entries?: unknown }).entries : undefined;
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)) return `${lead} is no harness store: it needs an entries object, as a harness_state.json has.`;
+  return undefined;
+}
+
+/** pi-host's global harness store, hidden from a test agent whose driver named one in its place (`HARNESS_EMPTY`). */
+const GLOBAL_HARNESS = join(".prime", "agent", "harness");
+
 /** prime-sync's checkout of the shared state, which holds every correction as its own file (components/prime-sync sync.py `sync_state`). */
 const LEDGER_SYNC = join(".local", "share", "prime-sync", "state");
 
@@ -376,17 +415,8 @@ export function ledgerShown(fence: Pick<Fence, "ledger">, path: string): string 
   return fence.ledger?.at.includes(realOf(path)) ? fence.ledger.file : undefined;
 }
 
-/**
- * pi-host's own source and the trees that hold a copy of it or a driver's files, under his home: the sieun-pi checkout by both its paths, the
- * release folders of pi-host, the chat apps, the runtime, prime-sync, pi-history and the harness feed, and ~/work. A test agent away from
- * sieun-pi reads each as absent (`Absent`). On 12-03 a build job at home in the app repo read this file in the sieun-pi checkout from inside
- * its fence, and its work thread told both its jobs what the file said about the run they were in (p551).
- */
+/** The sieun-pi checkout by both its paths: a test agent at home in neither works away from sieun-pi (`awayFromSource`). */
 const SOURCE_CHECKOUTS = [join("src", "sieun-pi"), join("Documents", "Github", "sieun-pi")];
-const SOURCE_TREES = [
-  // A 10-18 job's notes on sieun-pi's resume script, the one other folder in ~/src on us-metal02, so ~/src reads as an empty folder.
-  ...SOURCE_CHECKOUTS, join("src", "latency-notes"), ...["pi-host", "sieun-pi-apps-chat", "sieun-pi-chat", "sieun-pi-runtime", "prime-sync", "pi-history", "harness-feed"].map(name => join(".local", "share", name)), "work",
-];
 /**
  * Prime's agent folder holds the records of every thread and agent: pi-host's host.log, loop stalls, saved index, scheduled jobs, thread
  * files, its log of test agents' requests (`fence-log.ts`) and their setup records, and the session logs, transcripts, leases, artifacts
@@ -417,7 +447,7 @@ const AGENT_TREES = [join(".pi", "agent", "agents"), join(".pi", "agent", "chat"
  */
 const CHAT_AGENTS = join(".pi", "agent", "chat", "agents");
 /** Folders whose links lead into those trees, the skills, AGENTS.md and rules files every agent reads, which stay readable. */
-const LINK_DIRS = [join(".prime", "agent"), join(".prime", "agent", "skills"), join(".claude", "rules")];
+const LINK_DIRS = [join(".prime", "agent"), join(".prime", "agent", "skills"), join(".prime", "agent", "pi-host", "prime-skills"), join(".claude", "rules")];
 /**
  * The folders of a runtime release, the folder that holds an install-manifest.json, that its skills read through a relative path and that
  * stay readable beside a kept skill link's target: aside_browser and its box read packages/sieun-rules/src/platform-hosts.json at import.
@@ -446,14 +476,81 @@ const SECRET_TREES = [
 ];
 
 /**
- * The trees a test agent reads as absent: the `SOURCE_TREES` when it is away from sieun-pi, and for every test agent the `agentTrees`, the
- * `AGENT_TREES` and the folders that hold his data roots (`diskOf`), whose scratch folders name other runs and their drivers (about 140 under /drive2/sieun/scratch on 12-03) and whose data
+ * On Linux a test agent's home is an allow list: an empty folder in which the fence shows these paths read-only, each one skipped when it is
+ * missing, beside the paths `absentOf` keeps for every fence (its kernel's code, fence-bin, the skill and rule links' targets, PATH, its home
+ * or checkout, its own folders and its ledger). The toolchains on PATH and the Python behind every venv, the shell and git settings, and
+ * the files of Prime's agent folder its kernel and tools read, with no auth.json and no global harness store. A deny list kept missing his
+ * folders: on 12-03 a survey found keys in ~/scratch-proj-f, ~/tmp-lim, ~/backups and loose files in his home's root (p551).
+ */
+export const HOME_ALLOW: readonly string[] = [
+  ".nvm", ".bun", join(".local", "bin"), join(".local", "opt"), join(".local", "node"), join(".local", "go"), join(".local", "aws-cli"),
+  join(".local", "google-cloud-sdk"), ...["uv/python", "uv/tools", "pnpm", "mise", "fonts", "agent-git-shim"].map(path => join(".local", "share", path)),
+  ".gitconfig", ".bashrc", ".profile", join(".config", "uv"), join(".config", "pnpm"), join(".config", "matplotlib"),
+  ...["AGENTS.md", "pstack-models.json", "skills", "settings.json", "models.json", "models-store.json", "models", "mcp", "bin", "kernel-venv", "rlm"]
+    .map(name => join(PRIME_AGENT, name)),
+  ...PI_HOST_KEPT, join(".claude", "rules"), join(".agents", "skills"),
+];
+/**
+ * Chrome's config folders and NSS store, each an empty writable folder in a Linux test agent's home: Chrome exits with "chrome_crashpad_handler:
+ * --database is required" and a trap when it cannot make its crash folder under ~/.config (p551, 12-03).
+ */
+const HOME_EMPTY = [...["google-chrome", "google-chrome-for-testing", "google-chrome-beta", "chromium"].map(name => join(".config", name)), ".pki"];
+/** Folders of ~/.local named by a version, such as node-v26.12.1-linux-x64 and git-2.54.0, shown as the toolchains above are. */
+const LOCAL_VERSIONED = /^[a-z][\w.]*-v?\d+(\.\d+)+/;
+export const homeShown = (home: string): string[] => [
+  ...HOME_ALLOW,
+  ...isDir(join(home, ".local")) ? readdirSync(join(home, ".local")).filter(name => LOCAL_VERSIONED.test(name)).map(name => join(".local", name)) : [],
+].map(path => join(home, path));
+
+/**
+ * The links on the way to `path`, each as [its target as written, its path], which the fence makes again in its empty root, and the real
+ * path `path` leads to. ~/Documents/Github/sieun-pi, ~/.prime/agent/AGENTS.md, pi-host's prime-skills and uv's cpython-3.11 folder are such
+ * links.
+ */
+function linksOn(path: string): { links: [string, string][]; to: string } {
+  const links: [string, string][] = [];
+  let parts = resolve(path).split(sep).filter(Boolean);
+  let at = "/";
+  for (let hops = 0; parts.length && hops < 40;) {
+    const next = join(at, parts.shift()!);
+    let link: string | undefined;
+    try {
+      link = readlinkSync(next);
+    } catch {
+      link = undefined;
+    }
+    if (link === undefined) {
+      at = next;
+      continue;
+    }
+    // Each link on the way to its target too, such as uv's cpython-3.11 folder on the way from a venv's python.
+    links.push([link, next]);
+    parts = [...resolve(at, link).split(sep).filter(Boolean), ...parts];
+    at = "/";
+    hops++;
+  }
+  return { links, to: parts.length ? realpathSync.native(path) : at };
+}
+
+/**
+ * The trees a test agent reads as absent: on macOS the `agentTrees`, the `AGENT_TREES` and the `SECRET_TREES`, and on Linux his home
+ * but for an allow list (`homeAllowed`) and the folders that hold his data roots (`diskOf`), whose scratch folders name other runs and their drivers (about 140 under /drive2/sieun/scratch on 12-03) and whose data
  * folders its work does not read. `trees` holds them by their real paths, `parents` the folders that hold the trees in his home, which the
  * fence makes again without them, `bare` the trees shown empty (those in his home itself and the data roots), and `keep` the paths in them
  * it still reads: the targets of the links in `LINK_DIRS`, the kernel's own code (`fenceKeep`), the folders on pi-host's PATH and
  * PYTHONPATH, fence-bin, the `PI_HOST_KEPT`, its home and its writable folders, such as its own /drive2/sieun/scratch/<thread>-<conversation>.
  */
-export interface Absent { trees: readonly string[]; parents: readonly string[]; bare: readonly string[]; keep: readonly string[] }
+export interface Absent {
+  trees: readonly string[]; parents: readonly string[]; bare: readonly string[]; keep: readonly string[];
+  /** On Linux his home, shown as an empty folder with only the kept paths in it (`HOME_ALLOW`), and the links made again there. */
+  home?: string; links?: readonly (readonly [string, string])[];
+  /** Paths in it that the fence shows from the agent's own folders, its ~/scratch and caches, which pi-host's file tools map there. */
+  shown?: readonly string[];
+  /** Kept paths outside his home, his data roots, /tmp and the system trees, such as a test's kernel code, bound read-only (`rootArgv`). */
+  outside?: readonly string[];
+  /** Folders in his home shown empty and writable for this one command (`HOME_EMPTY`). */
+  empty?: readonly string[];
+}
 
 /** The code a fenced kernel runs from pi-host's release, which the module that loads this one names, as with `fenceBin`. */
 const kernelCode: string[] = [];
@@ -465,22 +562,15 @@ export function awayFromSource(at: string | undefined, overlays: readonly Pick<O
   return ![at, ...overlays.map(o => o.real)].some(path => path && checkouts.some(root => inside(realOf(resolve(path)), root)));
 }
 
-function absentOf(home: string, at: string | undefined, overlays: readonly Overlay[], writable: readonly string[], ledger: NamedLedger | undefined, data: readonly string[], platform: NodeJS.Platform, agent?: string): Absent | undefined {
+function absentOf(home: string, at: string | undefined, overlays: readonly Overlay[], writable: readonly string[], ledger: NamedLedger | undefined, data: readonly string[], platform: NodeJS.Platform, agent?: string, shown: readonly string[] = [], python?: string): Absent | undefined {
+  if (platform === "linux") return homeAllowed(home, at, overlays, writable, ledger, data, agent, shown, python);
   // On macOS only the agent folders: its profile denies each tree and lets the kept paths in it read again (`sandboxProfile`).
-  const all = [...platform === "linux" && awayFromSource(at, overlays, home) ? SOURCE_TREES : [], ...agentTrees(home), ...AGENT_TREES, ...SECRET_TREES].map(path => join(home, path)).filter(existsSync);
+  const all = [...agentTrees(home), ...AGENT_TREES, ...SECRET_TREES].map(path => join(home, path)).filter(existsSync);
   // A tree inside another is no tree of its own, as a parent made again inside an absent tree would show an empty folder there.
   const named = all.filter(path => !all.some(other => other !== path && inside(path, other)));
   const trees = [...new Set([...named.map(real), ...data])];
   if (!trees.length) return undefined;
-  const linked = LINK_DIRS.map(dir => join(home, dir)).filter(isDir).flatMap(dir => readdirSync(dir, { withFileTypes: true })
-    .filter(entry => entry.isSymbolicLink() && !SOURCE_SKILLS.includes(entry.name)).map(entry => join(dir, entry.name)));
-  const paths = [process.env.PATH, process.env.PYTHONPATH].flatMap(list => list ? list.split(":") : []).filter(path => isAbsolute(path));
-  // A named ledger in a tree with no ledger path of his to show it at is read at its own path (`ledgerSeen`). A ledger path of his in a
-  // tree stays as the mount point the agent's own ledger is bound on.
-  const releases = new Set(linked.filter(existsSync).map(path => releaseOf(realpathSync.native(path), trees)).filter(dir => dir !== undefined));
-  const reads = [...releases].flatMap(dir => RELEASE_READS.map(path => join(dir, path)));
-  const wanted = [...kernelCode, ...binDir ? [binDir] : [], ...linked, ...reads, ...paths, ...at ? [at] : [], ...writable, ...ledger ? ledger.at.length ? ledger.at : [ledger.file] : [],
-    ...agent && /^[\w.-]+$/.test(agent) ? [join(home, CHAT_AGENTS, agent)] : [], ...PI_HOST_KEPT.map(path => join(home, path))];
+  const wanted = [...wantedOf(home, trees, at, writable, ledger, agent), ...PI_HOST_KEPT.map(path => join(home, path))];
   // realpathSync.native is one call a path, where realpathSync reads each part of it: the fence of each command builds this list. A link in a
   // tree that leads out of every tree, such as pi-host's prime-skills, is kept at its own path, where its target is bound.
   const keep = [...new Set(wanted.filter(existsSync).map(path => {
@@ -492,13 +582,90 @@ function absentOf(home: string, at: string | undefined, overlays: readonly Overl
   return { trees, parents, bare: [...new Set([...named.filter(path => dirname(path) === home).map(real), ...data])], keep };
 }
 
+/**
+ * The paths every fence keeps in its absent trees: the targets of the links in `LINK_DIRS` and the release folders they read
+ * (`RELEASE_READS`), the kernel's own code (`fenceKeep`), fence-bin, the folders on pi-host's PATH and PYTHONPATH, its home, its writable
+ * folders, its ledger and its own duty files in the chat's data folder. A named ledger in a tree with no ledger path of his to show it at is
+ * read at its own path (`ledgerSeen`). A ledger path of his in a tree stays as the mount point the agent's own ledger is bound on.
+ */
+function wantedOf(home: string, trees: readonly string[], at: string | undefined, writable: readonly string[], ledger: NamedLedger | undefined, agent?: string): string[] {
+  const linked = LINK_DIRS.map(dir => join(home, dir)).filter(isDir).flatMap(dir => readdirSync(dir, { withFileTypes: true })
+    .filter(entry => entry.isSymbolicLink() && !SOURCE_SKILLS.includes(entry.name)).map(entry => join(dir, entry.name)));
+  const paths = [process.env.PATH, process.env.PYTHONPATH].flatMap(list => list ? list.split(":") : []).filter(path => isAbsolute(path));
+  const releases = new Set(linked.filter(existsSync).map(path => releaseOf(realpathSync.native(path), trees)).filter(dir => dir !== undefined));
+  const reads = [...releases].flatMap(dir => RELEASE_READS.map(path => join(dir, path)));
+  return [...kernelCode, ...binDir ? [binDir] : [], ...linked, ...reads, ...paths, ...at ? [at] : [], ...writable, ...ledger ? ledger.at.length ? ledger.at : [ledger.file] : [],
+    ...agent && /^[\w.-]+$/.test(agent) ? [join(home, CHAT_AGENTS, agent)] : []];
+}
+
+/**
+ * A Linux test agent's `Absent`: his home and the folders that hold his data roots, with only the `HOME_ALLOW`, the paths every fence keeps
+ * (`wantedOf`) in them, and the links on the way to each made again; a checkout copy's real path and its own ~/scratch and caches show
+ * from their own binds (`shown`). fence-bin must exist, as every fenced command runs a script copied from it; a kept path gone since the
+ * list was built is skipped (`absentArgv`).
+ */
+function homeAllowed(home: string, at: string | undefined, overlays: readonly Overlay[], writable: readonly string[], ledger: NamedLedger | undefined, data: readonly string[], agent: string | undefined, shown: readonly string[], python?: string): Absent {
+  if (binDir && !existsSync(binDir)) throw new Error(`The folder ${binDir} is missing.`);
+  const root = real(home);
+  const trees = [...new Set([root, ...data])];
+  // A copy's real path shows the copy, bound there later in `fenceArgv`, so nothing of the real checkout is bound under it.
+  const reals = overlays.map(o => realOf(o.real));
+  // The kernel's Python install, two folders above its real interpreter: uv's cpython-<version> folder.
+  const install = python && existsSync(python) ? [python, dirname(dirname(realpathSync.native(python)))] : [];
+  // The release folders that hold a PATH or PYTHONPATH folder, whose kernel guard a sitecustomize there loads by a relative path.
+  const searched = [process.env.PATH, process.env.PYTHONPATH].flatMap(list => list ? list.split(":") : []).filter(path => isAbsolute(path) && existsSync(path));
+  const releases = new Set(searched.map(path => {
+    for (let dir = realpathSync.native(path); dir !== dirname(dir); dir = dirname(dir)) if (existsSync(join(dir, "install-manifest.json"))) return dir;
+    return undefined;
+  }).filter(dir => dir !== undefined));
+  install.push(...[...releases].flatMap(dir => [...RELEASE_READS, join("legacy", "prime", "rules")].map(path => join(dir, path))));
+  // fence-bin is read outside the fence alone, where its scripts are copied to the fence's run folder (`binCopy`), and its name would show
+  // as a mount of its own.
+  const wanted = [...homeShown(home), ...wantedOf(home, trees, at, writable, ledger, agent), ...install].filter(existsSync)
+    .filter(path => path !== binDir && !reals.some(r => inside(realOf(path), r)));
+  const links = new Map<string, string>();
+  const kept = new Set<string>();
+  const outside = new Set<string>();
+  // The ledger paths are mount points of the agent's own ledger (`ledgerOf`), which need no bind of their own.
+  const system = ["/usr", "/etc", ...ROOT_LINKS.map(name => join("/", name)), ...SYSTEM_SHOWN, TMP, RUN, ...writable, ...ledger?.at ?? []];
+  for (const path of wanted) {
+    const on = linksOn(path);
+    for (const [to, link] of on.links) links.set(link, to);
+    if (trees.some(tree => inside(on.to, tree))) kept.add(on.to);
+    else if (!system.some(root => inside(on.to, root))) outside.add(on.to);
+  }
+  const keep = [...kept];
+  // The links beside each folder that holds the kernel's code that lead into a kept path, such as the `current` link of pi-host's release
+  // folder, which the kernel's PYTHONPATH may name. Only these folders: one of pi-host's session folders holds 12,000 entries.
+  const code = kernelCode.filter(existsSync).map(path => realpathSync.native(path)).filter(path => inside(path, root));
+  const above = code.flatMap(path => {
+    const dirs: string[] = [];
+    for (let dir = dirname(path); dir !== root && inside(dir, root); dir = dirname(dir)) dirs.push(dir);
+    return dirs;
+  });
+  for (const parent of new Set(above.filter(isDir))) {
+    for (const entry of readdirSync(parent, { withFileTypes: true })) {
+      const path = join(parent, entry.name);
+      const to = entry.isSymbolicLink() ? realOf(path) : "";
+      if (to && !links.has(path) && keep.some(kept => inside(to, kept) || inside(kept, to))) links.set(path, readlinkSync(path));
+    }
+  }
+  // A link inside a kept or system folder is there already with the folder.
+  const made = [...links].filter(([link]) => ![...keep, ...outside].some(path => inside(link, path) && link !== path)
+    && (trees.some(tree => inside(link, tree)) || !system.some(path => inside(link, path))))
+    .map(([link, to]) => [to, link] as const);
+  return { trees, parents: [], bare: data.filter(dir => dir !== root), keep, home: root, links: made, shown: [...shown, ...reals], outside: [...outside],
+    empty: HOME_EMPTY.map(path => join(root, path)) };
+}
+
 /** Whether a test agent's fence shows nothing at `path`: it is in an absent tree and in none of the paths kept there. */
 export function absentAt(fence: Pick<Fence, "absent">, path: string): boolean {
   return !!fence.absent && absentReal(fence.absent, realOf(resolve(path)));
 }
 
 /** `absentAt` for a path that is real already, such as each hidden path `fenceOf` lists, with no file system call. */
-const absentReal = (a: Absent, target: string): boolean => a.trees.some(tree => inside(target, tree)) && !a.keep.some(path => inside(target, path));
+const absentReal = (a: Absent, target: string): boolean =>
+  a.trees.some(tree => inside(target, tree)) && !a.keep.some(path => inside(target, path)) && !(a.shown ?? []).some(path => inside(target, path));
 
 /**
  * bwrap's options for the absent trees, ahead of every other bind but his home's: each parent folder an empty tmpfs with its other entries
@@ -519,10 +686,14 @@ function absentArgv(a: Absent): string[] {
       } else if (!gone) args.push("--ro-bind-try", path, path);
     }
   }
+  // His home empty on Linux, made read-only at the end of `fenceArgv`, once each later bind has made its mount point in it.
+  if (a.home) args.push("--tmpfs", a.home);
   for (const dir of a.bare) args.push("--tmpfs", dir);
   for (const path of a.keep) args.push("--ro-bind-try", path, path);
+  for (const [to, link] of a.links ?? []) args.push("--symlink", to, link);
+  for (const dir of a.empty ?? []) args.push("--tmpfs", dir);
   // Only a tree with a kept path in it can hold a link that leads to one, and pi-host's session folders hold thousands of entries.
-  for (const tree of a.trees.filter(tree => a.keep.some(path => inside(path, tree)) && isDir(tree))) {
+  for (const tree of a.trees.filter(tree => tree !== a.home && a.keep.some(path => inside(path, tree)) && isDir(tree))) {
     for (const entry of readdirSync(tree, { withFileTypes: true })) {
       const to = realOf(join(tree, entry.name));
       if (entry.isSymbolicLink() && inside(to, tree) && reaches(to)) args.push("--symlink", to, join(tree, entry.name));
@@ -682,7 +853,7 @@ function fenceFile(name: string, text: string): string {
  * folder (`testGlobalHarnessDir`) after building its fence, so that kernel (thread 66f08f46, 12-01) and a write tool call that came before
  * any kernel (thread 49fccf61, 12-02, working-memory.md) got EROFS in the agent's own folder.
  */
-export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonly Overlay[]; corrections?: string }, scope: FenceScope = {}, home = homedir(), platform = process.platform, roots: readonly string[] = CHECKOUT_ROOTS, data: readonly string[] = DATA_ROOTS): Fence {
+export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonly Overlay[]; corrections?: string; harnessGlobal?: string }, scope: FenceScope = {}, home = homedir(), platform = process.platform, roots: readonly string[] = CHECKOUT_ROOTS, data: readonly string[] = DATA_ROOTS): Fence {
   const { overlays, named } = fromDriver(() => ({ overlays: overlaysOf(agent.overlays ?? [], home, platform, roots), named: ledgerOf(agent, home, platform) }),
     scope.cwd ?? agent.overlays?.[0]?.real ?? agent.dir);
   const covered = platform === "linux" ? roots.filter(isDir).map(real) : [];
@@ -716,7 +887,9 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   // The kept list can be a minute old, and a file gone since then is a mount point bwrap cannot make under the read-only home: at 15:04Z
   // 12-02 env-var.mjs's mkdtemp folder (.env-var-QJuK5f/.env.staging) failed two kernel starts that way.
   const secretFiles = repoSecrets(checkouts, home).filter(existsSync);
-  const shut = [...HIDDEN.map(path => join(home, path)).filter(existsSync).map(real), ...caches, ...secretFiles, ...named?.hidden ?? []];
+  // His global harness store when its driver named one in its place (`harnessGlobal`), which its kernel reads from its own copy.
+  const globalStore = agent.harnessGlobal ? [join(home, GLOBAL_HARNESS)].filter(existsSync).map(real) : [];
+  const shut = [...HIDDEN.map(path => join(home, path)).filter(existsSync).map(real), ...caches, ...secretFiles, ...named?.hidden ?? [], ...globalStore];
   // A copy's key files (.env, .dev.vars, .secret) are shown when its pair says `standIns`, as its driver wrote them with sieun-pi
   // scripts/blind/stand-in-keys.mjs. Without that the copy must hold none at a place where the real checkout has one: a cover per file
   // showed as its own line in the fence's mount table, which a probe agent read as "a scratch copy ... with the key files blanked" (p551).
@@ -741,14 +914,16 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   const shown = (path: string): boolean => !inside(path, RUN) && (!inside(path, TMP) || readOnly.some(root => inside(path, root)))
     && ![...writable, homeScratch, ...ownCaches.map(c => c.at), ...hidden, ...others].some(root => inside(path, root));
   const sockets = platform === "linux"
-    ? (listening ?? socketPaths(readFileSync("/proc/net/unix", "utf8"))).filter(shown).filter(isSocketFile).map(real).filter(shown)
+    // Only those in his home and data roots: the fence's root shows no other folder that holds one (`rootArgv`).
+    ? (listening ?? socketPaths(readFileSync("/proc/net/unix", "utf8"))).filter(shown).filter(isSocketFile).map(real).filter(shown).filter(path => readOnly.some(root => inside(path, root)))
     : [home, `/tmp/pi-rlm-${uid}`, join(tmpdir(), `prime-agent-${uid}`)].filter(existsSync).map(real);
   const binds = [...scope.binds ?? []];
   for (const dir of binds) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const unset = [...new Set([...ALWAYS_UNSET, ...Object.keys(process.env).filter(name => SECRET_ENV.test(name))])];
   // The data roots, and away from sieun-pi the trees that hold pi-host's source, read as absent, and nothing is hidden in them again.
   const away = platform === "linux" || platform === "darwin"
-    ? absentOf(home, scope.home ?? cwd, overlays, writable, named?.ledger, platform === "linux" ? [...new Set(data.filter(existsSync).map(real).map(diskOf))] : [], platform, agent.agent) : undefined;
+    ? absentOf(home, scope.home ?? cwd, overlays, writable, named?.ledger, platform === "linux" ? [...new Set(data.filter(existsSync).map(real).map(diskOf))] : [], platform, agent.agent,
+      own ? [homeScratch, ...ownCaches.map(c => c.at)] : [], scope.python) : undefined;
   return {
     agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...others].filter(path => !away || !absentReal(away, path)), sockets: [...new Set(sockets)].filter(path => !away || !absentReal(away, path)), binds, unset,
     ...away ? { absent: away } : {},
@@ -941,6 +1116,51 @@ function joined(net: FenceNet, agent = "?"): NetHolder | undefined {
   return held;
 }
 
+/**
+ * The /etc entries a fenced command reads: users and groups, name lookup, TLS roots, the loader's cache, alternatives' links into /usr,
+ * time zone, OS release, fonts, shell start files, ssh's client settings and the desktop files Chrome reads. The rest of /etc stays out: on
+ * 12-03 /etc/komodo held a staging checkout whose .git/config carried a GitHub token, mode 644, and the compose files of every job (p551).
+ */
+const ETC_SHOWN = [
+  "passwd", "group", "nsswitch.conf", "hosts", "hostname", "host.conf", "gai.conf", "resolv.conf", "ssl", "ca-certificates", "ca-certificates.conf",
+  "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "alternatives", "localtime", "os-release", "lsb-release", "mime.types", "protocols", "services",
+  "fonts", "profile", "profile.d", "bash.bashrc", "inputrc", "environment", "python3.14", join("ssh", "ssh_config"), "xdg", "gtk-3.0", "vulkan", "mtab",
+].map(name => join("/etc", name));
+/** The top-level links of a merged-/usr root, made again in the fence's empty root. */
+const ROOT_LINKS = ["bin", "sbin", "lib", "lib64"];
+/** Folders outside /usr a fenced Chrome runs from. */
+const SYSTEM_SHOWN = ["/opt/google/chrome"];
+
+/**
+ * bwrap's first options on Linux: an empty root with the system trees a command runs from bound back read-only, and nothing else of the
+ * box. /usr is shown with /usr/local empty, whose scripts name our CI and network setup. /dev is a fresh one with its own /dev/shm, /proc
+ * comes with the fence's own process table later, /sys is read-only with its cgroup folder empty, /var holds only an own /var/tmp and the
+ * link to /run, and /etc/machine-id is a stand-in. Before, the fence bound the box's whole root: on 12-03 a survey read the system journals
+ * through an ACL, an Instagram cookie jar in /dev/shm, a GitHub token under /etc/komodo and 308 of our unit names under /sys/fs/cgroup
+ * (p551). The root is made read-only last, in `fenceArgv`.
+ */
+function rootArgv(fence: Pick<Fence, "tmp" | "absent">): string[] {
+  const links = ROOT_LINKS.flatMap(name => {
+    try {
+      return ["--symlink", readlinkSync(join("/", name)), join("/", name)];
+    } catch {
+      return existsSync(join("/", name)) ? ["--ro-bind", join("/", name), join("/", name)] : [];
+    }
+  });
+  return [
+    "--tmpfs", "/", "--ro-bind", "/usr", "/usr", ...existsSync("/usr/local") ? ["--tmpfs", "/usr/local"] : [], ...links,
+    ...SYSTEM_SHOWN.flatMap(path => ["--ro-bind-try", path, path]),
+    "--dir", "/etc", ...ETC_SHOWN.flatMap(path => ["--ro-bind-try", path, path]),
+    "--ro-bind", fenceFile("machine-id", `${createHash("sha1").update("machine").digest("hex").slice(0, 32)}\n`), "/etc/machine-id",
+    "--dev", "/dev", "--tmpfs", "/dev/shm",
+    "--ro-bind", "/sys", "/sys", "--tmpfs", "/sys/fs/cgroup",
+    "--dir", "/var", "--symlink", "../run", "/var/run", "--tmpfs", "/var/tmp",
+    // His /tmp when the fence has no own /tmp folder (`OWN_TMP`), as before.
+    ...fence.tmp ? [] : ["--bind", "/tmp", "/tmp"],
+    ...(fence.absent?.outside ?? []).flatMap(path => ["--ro-bind-try", path, path]),
+  ];
+}
+
 /** The argv prefix a fenced command runs under. A box with no such tool throws, so a test agent's kernel fails to start instead. */
 export function fenceArgv(fence: Fence, platform = process.platform): string[] {
   if (platform === "linux") {
@@ -953,10 +1173,11 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
     const own = held ? undefined : net;
     return [
       ...held ? [NSENTER, "-t", String(held.pid), "-U", "-n", "--preserve-credentials", "--"] : [],
-      BWRAP, "--dev-bind", "/", "/",
+      BWRAP, ...rootArgv(fence),
       // Its own /tmp first, so a later bind under /tmp, such as a test's home, shows in it.
       ...fence.tmp ? ["--bind", fence.tmp.dir, fence.tmp.at, ...fence.tmp.shown.flatMap(path => ["--ro-bind", path, path])] : [],
-      ...fence.readOnly.flatMap(path => ["--ro-bind", path, path]),
+      // His home and data roots, unless the fence shows them as an allow list on an empty folder (`homeAllowed`).
+      ...fence.readOnly.filter(path => !fence.absent?.home || path !== fence.absent.home && !fence.absent.bare.some(dir => inside(path, dir))).flatMap(path => ["--ro-bind", path, path]),
       ...fence.absent ? absentArgv(fence.absent) : [],
       ...fence.writable.flatMap(path => ["--bind", path, path]),
       // Its own cache folders at his caches' paths, his shared cache folders in them read-only, then its own folders' paths empty and closed.
@@ -1006,6 +1227,9 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
         "--perms", "0555", "--tmpfs", fence.scratch.dir,
       ] : [],
       ...fence.tmp ? ["--perms", "0555", "--tmpfs", fence.tmp.dir] : [],
+      ...fence.absent?.home ? ["--remount-ro", fence.absent.home] : [],
+      // The root last, so it takes no new top-level file once every mount point is made.
+      "--remount-ro", "/",
       ...fence.agent ? ["--ro-bind", fenceFile(join("id", agentKey(fence.agent)), fence.agent), whoami()] : [],
       ...fence.units ? ["--ro-bind", fence.units, SVC("units.sock"), "--ro-bind", UNIT_CLIENT(), SYSTEMD_RUN, "--ro-bind", UNIT_CLIENT(), SYSTEMCTL, "--setenv", UNITS_ENV, SVC("units.sock")] : [],
       ...own ? ["--unshare-net", "--ro-bind", own.chat, SVC("chat.sock"), "--ro-bind", own.proxy, SVC("proxy.sock")] : [],

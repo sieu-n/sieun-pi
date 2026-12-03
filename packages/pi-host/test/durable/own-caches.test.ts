@@ -2,7 +2,7 @@
  * A test agent writes its own caches, never his (`fence.ts` `OwnCache`, p551). Before, the fence bound his ~/.cache, ~/.npm and
  * ~/Library/Caches writable. uv's cache there holds hard links into pi-host's kernel venv, so a fenced write changed code every real agent's
  * kernel imports, and every box Chrome on the host reads one HTTP cache of script files there.
- * The home is a temporary folder: ~/.prime/kernel-venv stands for pi-host's kernel venv, and a file in it is a hard link into ~/.cache/uv.
+ * The home is a temporary folder: ~/.prime/agent/kernel-venv stands for pi-host's kernel venv, and a file in it is a hard link into ~/.cache/uv.
  */
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
@@ -19,7 +19,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 
 test("a fenced write into his ~/.cache lands in the agent's own folder, and a hard link into the kernel venv keeps its bytes and inode", () => {
   const archived = join(home, ".cache", "uv", "archive-v0", "abc", "pkg", "__init__.py");
-  const venv = join(home, ".prime", "kernel-venv", "lib", "pkg", "__init__.py");
+  const venv = join(home, ".prime", "agent", "kernel-venv", "lib", "pkg", "__init__.py");
   mkdirSync(join(archived, ".."), { recursive: true });
   mkdirSync(join(venv, ".."), { recursive: true });
   writeFileSync(archived, "real = 1\n");

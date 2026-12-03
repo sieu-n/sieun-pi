@@ -463,7 +463,7 @@ export class DurableRlm {
     const env = baseEnv();
     // A test agent's kernel, and every bash() child of it, runs inside its fence (`test-fence.ts`).
     const fence = await testFence(agent, {
-      thread: slot.thread.id, conversation: slot.conversation, cwd: slot.thread.cwd, sessionDir: slot.artifactDir, binds: [dirname(paths.socket)],
+      thread: slot.thread.id, conversation: slot.conversation, cwd: slot.thread.cwd, sessionDir: slot.artifactDir, binds: [dirname(paths.socket)], python,
       chatUrl: this.options.chatUrl ?? process.env[CHAT_URL_ENV] ?? DEFAULT_CHAT_URL,
     });
     Object.assign(env, {

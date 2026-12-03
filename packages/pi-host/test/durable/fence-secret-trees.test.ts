@@ -47,8 +47,8 @@ const PLANTED = [
   join("tmp-lim", "notes.txt"),
   join("wiki-box-work", "page.md"),
 ].map(path => join(home, path));
-/** Folders beside them that stay readable. */
-const KEPT = join(home, ".config", "kept-tool", "settings.json");
+/** A file beside them in a folder the fence shows (fence.ts `HOME_ALLOW`), which stays readable. */
+const KEPT = join(home, ".config", "matplotlib", "matplotlibrc");
 
 let rlm: DurableRlm;
 let threads: DurableThreads;

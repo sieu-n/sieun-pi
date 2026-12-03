@@ -21,6 +21,10 @@ import { conversationPromptInput, primePromptParts } from "../../src/durable/pri
 import { FencedEnv, fenceArgv, fenceOf } from "../../src/durable/test-fence.ts";
 import { sandboxProfile } from "../../src/durable/fence.ts";
 
+/** The board skill in the checkout, on pi-host's PYTHONPATH here, which a fence shows read-only (fence.ts `homeAllowed`). */
+const BOARD_SRC = join(import.meta.dirname, "../../../../skills/board/src");
+process.env.PYTHONPATH = BOARD_SRC;
+
 /** fence.ts `LEDGER_ENV`, by its value: the name the board skill reads. */
 const LEDGER_ENV = "CORRECTIONS_LEDGER";
 
@@ -95,7 +99,7 @@ function fencedRead(agent: { agent: string; dir: string; corrections?: string })
     `cat ${owners}; echo`, `echo env=$${LEDGER_ENV}`, `ls ${sync} 2>&1 | head -1`,
     `python3 -c 'import board; print(board.corrections()); print(board.corrections("c281"))'`,
   ].join("; ");
-  const env = { ...process.env, HOME: home, PYTHONPATH: join(import.meta.dirname, "../../../../skills/board/src") };
+  const env = { ...process.env, HOME: home, PYTHONPATH: BOARD_SRC };
   const run = spawnSync(argv[0]!, [...argv.slice(1), "sh", "-c", script], { encoding: "utf8", env });
   return `${run.stdout}\n${run.stderr}`;
 }

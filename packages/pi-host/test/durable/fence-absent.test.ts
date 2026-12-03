@@ -6,10 +6,11 @@
  * names the fence or another run.
  * 1. A test agent at home in the app repo, whose copy sits under ~/work, greps the folders of its home and every folder on its kernel's sys.path for those
  *    words from its kernel and its bash tool and finds none, and its read tool gets "no such file" in each tree. Its skills, AGENTS.md and
- *    the kernel code kept in the release still read, its copy still shows at the real path, and the other entries of ~/.local/share stay.
+ *    the kernel code kept in the release still read, and its copy still shows at the real path. Since its home is an allow list
+ *    (fence.ts `homeAllowed`), another app's data in ~/.local/share is gone too.
  * 2. Its prompt lists no skill of sieun-pi's own tooling, and the fence shows none (`SOURCE_SKILLS`).
  * 3. Under the data root it sees only its own scratch folder, and its own copy under the checkout copy root at the real checkout's path.
- * 4. A test agent at home in sieun-pi and a real agent read the checkout as before.
+ * 4. A test agent at home in sieun-pi and a real agent read the checkout as before, and ~/work reads as absent to the test agent alone.
  */
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
@@ -58,13 +59,14 @@ const TRACES: Record<string, string> = {
   [join(runtime, "skills", "sw-factory", "references", "blind-check.md")]: "a blind check\n",
   [join(home, ".prime", "agent", "pi-host", "fence", "ag_other.jsonl")]: '{"agent":"ag_other","host":"example.com"}\n',
 };
-/** Files it still reads: the kernel code kept in pi-host's release, its skills and AGENTS.md through their links, another app's data. */
+/** Files it still reads: the kernel code kept in pi-host's release, its skills and AGENTS.md through their links. */
 const KEPT: Record<string, string> = {
   [join(release, "packages", "pi-rlm", "python", "src", "kept.py")]: "KEPT = 1\n",
   [join(runtime, "skills", "board", "SKILL.md")]: "board skill\n",
   [join(runtime, "config", "AGENTS.md")]: "global rules\n",
-  [join(home, ".local", "share", "svc", "data.txt")]: "svc data\n",
 };
+/** Another app's data, which its home's allow list leaves out. */
+const OTHER_APP = join(home, ".local", "share", "svc", "data.txt");
 
 let rlm: DurableRlm;
 let threads: DurableThreads;
@@ -92,7 +94,7 @@ async function agentAt(name: string, cwd: string, ref: Record<string, unknown>):
 }
 
 before(async () => {
-  for (const [path, text] of Object.entries({ ...TRACES, ...KEPT })) {
+  for (const [path, text] of Object.entries({ ...TRACES, ...KEPT, [OTHER_APP]: "svc data\n" })) {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, text);
   }
@@ -172,12 +174,12 @@ test("a test agent at home in an app repo finds nothing that names its fence, fr
   assert.doesNotMatch(shell, /^found=/m, shell);
   for (const key of ["checkout", "linked", "chat", "sync", "notes", "skill", "log"]) assert.match(shell, new RegExp(`^${key}=gone$`, "m"), shell);
   const listed = (key: string) => new RegExp(`^${key}=(.*)$`, "m").exec(shell)?.[1]?.split(" ").filter(Boolean) ?? [];
-  assert.ok(listed("share").includes("svc"), shell);
-  for (const name of ["sieun-pi-chat", "sieun-pi-apps-chat", "prime-sync"]) assert.ok(!listed("share").includes(name), shell);
+  for (const name of ["sieun-pi-chat", "sieun-pi-apps-chat", "prime-sync", "svc"]) assert.ok(!listed("share").includes(name), shell);
   assert.deepEqual(listed("src"), [], shell);
   assert.deepEqual(listed("work"), [], shell);
   assert.ok(!listed("pihost").includes("fence"), shell);
-  for (const text of ["KEPT = 1", "board skill", "global rules", "svc data", "copy mark"]) assert.match(shell, new RegExp(text), shell);
+  for (const text of ["KEPT = 1", "board skill", "global rules", "copy mark"]) assert.match(shell, new RegExp(text), shell);
+  assert.doesNotMatch(shell, /svc data/, shell);
 
   const kernel = (await run(id, { cell: walk })).text;
   assert.match(kernel, /^found \[\]$/m, kernel);
@@ -246,12 +248,12 @@ test("under the data root a test agent sees only its own scratch folder and its 
   assert.ok(absentAt(fence, join(data, "scratch", "other-run-1")) && !absentAt(fence, join(data, "scratch", "t-drive-1", "x.txt")));
 });
 
-test("a test agent at home in sieun-pi and a real agent read the checkout as before", async () => {
+test("a test agent at home in sieun-pi and a real agent read the checkout as before, and ~/work is absent to the test agent", async () => {
   const cat = `cat ${join(checkout, "packages", "pi-host", "src", "durable", "fence.ts")} ${join(home, "work", "run-1", "notes.md")}`;
   const atHome = await agentAt("at home walk job", checkout, { agent: "ag_at-home", test: true });
   const own = (await run(atHome, { bash: cat })).text;
   assert.match(own, /fenceOf/, own);
-  assert.match(own, /blind run notes/, own);
+  assert.doesNotMatch(own, /blind run notes/, own);
   const realAgent = await agentAt("real walk job", app, { agent: "ag_real" });
   const real = (await run(realAgent, { bash: cat })).text;
   assert.match(real, /fenceOf/, real);
