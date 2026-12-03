@@ -20,7 +20,7 @@ import { definitionCode, symbolRef } from '../src/lib/definitions.mjs';
 import { citesLines, followed, under, verifiedAt } from '../src/lib/stale-rules.mjs';
 import { readWikiConfig } from '../src/lib/wiki-config.mjs';
 import { blobsAt, refBehind } from './behind-commits.mjs';
-import { parseMeta } from './wiki-health.mjs';
+import { firstLandOf, parseMeta, stagingLands } from './wiki-health.mjs';
 
 function git(root, args) {
 	const run = spawnSync('git', ['--literal-pathspecs', '-C', root, ...args], { maxBuffer: Infinity });
@@ -129,6 +129,13 @@ export function pageChanges({ page, html, repos, codeRepo, now = new Date() }) {
 		]);
 		const read = (rev, file) => texts.get(`${rev}:${file}`) ?? null;
 		const staging = repo === codeRepo && gitOk(root, ['rev-parse', '--verify', '-q', 'origin/staging']);
+		let landOf;
+		const onStaging = (sha) => {
+			if (gitOk(root, ['merge-base', '--is-ancestor', sha, 'origin/staging'])) return ', on origin/staging';
+			landOf ??= firstLandOf(root, stagingLands(root));
+			const land = landOf(sha);
+			return land ? `, on origin/staging via land ${land.commit.slice(0, 10)}` : ', not on origin/staging yet';
+		};
 		for (const line of git(root, ['status', '--short', '--', ...files]).split('\n').filter(Boolean)) dirty.push(`${repo}: ${line.trim()}`);
 		for (const { cited, ref } of list) {
 			const file = fileOf(ref);
@@ -145,8 +152,7 @@ export function pageChanges({ page, html, repos, codeRepo, now = new Date() }) {
 			behind += 1;
 			for (const c of states) {
 				shas.add(c.sha.slice(0, 10));
-				const landed = staging ? (gitOk(root, ['merge-base', '--is-ancestor', c.sha, 'origin/staging']) ? ', on origin/staging' : ', not on origin/staging yet') : '';
-				lines.push(`- ${c.sha.slice(0, 10)} ${minute(c.at)}${landed}: ${c.subject}`);
+				lines.push(`- ${c.sha.slice(0, 10)} ${minute(c.at)}${staging ? onStaging(c.sha) : ''}: ${c.subject}`);
 			}
 			if (touching.length > states.length)
 				lines.push(`- ${touching.length - states.length} more commit(s) touched ${symbol ? 'the file and nothing the page states' : 'only comments'}.`);

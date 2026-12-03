@@ -721,10 +721,43 @@ function commitNames(repo, revs) {
 }
 
 /**
+ * A function that gives the first of `lands` (from stagingLands) that carries a full commit sha of `repo`, or null when none does.
+ * Land `i` carries a commit that is an ancestor of the newest tip of some branch that lands up to `i` name, which
+ * `git rev-list --count <sha> --not <tips>` reads as 0. Dev branches never rebase, so that holds from the first such land on and a
+ * bisection finds it.
+ */
+export function firstLandOf(repo, lands) {
+	const tips = commitNames(repo, [...new Set(lands.flatMap((land) => land.tips.map((t) => t.tip)))]);
+	const newestUpTo = [];
+	const newest = new Map();
+	for (const land of lands) {
+		for (const { branch, tip } of land.tips) if (tips.has(tip)) newest.set(branch, tips.get(tip));
+		newestUpTo.push([...new Set(newest.values())]);
+	}
+	const carriedBy = (sha, i) =>
+		newestUpTo[i].length > 0 && Number(run('git', ['rev-list', '--count', sha, '--not', ...newestUpTo[i]], { cwd: repo })) === 0;
+	const firstLand = new Map();
+	return (sha) => {
+		if (!firstLand.has(sha)) {
+			let first = null;
+			if (lands.length && carriedBy(sha, lands.length - 1)) {
+				let [lo, hi] = [0, lands.length - 1];
+				while (lo < hi) {
+					const mid = (lo + hi) >> 1;
+					if (carriedBy(sha, mid)) hi = mid;
+					else lo = mid + 1;
+				}
+				first = lands[lo];
+			}
+			firstLand.set(sha, first);
+		}
+		return firstLand.get(sha);
+	};
+}
+
+/**
  * Curated pages with a line from notLandedLines about a commit of `repo` that a staging land now carries, with the first land that
- * carried it. A retired or experiment page keeps what held when it was written. A commit is carried by land `i` when it is an ancestor
- * of the newest tip of some branch that lands up to `i` name, which `git rev-list --count <sha> --not <tips>` reads as 0, and dev
- * branches never rebase, so that holds from the first such land on and a bisection finds it. A line about prod counts once `main`
+ * carried it (firstLandOf). A retired or experiment page keeps what held when it was written. A line about prod counts once `main`
  * holds that land, because a promote moves main to a staging land, and its `since` is when main got the land: the push from
  * `readPushes` (mainPushes) that brought it, else the later of the land and the page's check, since a page checked after the land
  * and before the promote was right. On 2026-11-15 the 04:58Z run counted apps/crawler-v3/platforms/meta-ads/store-and-api.html at
@@ -739,32 +772,7 @@ export function landedClaims(pages, repo, lands = stagingLands(repo), main = 'or
 	}
 	if (!found.length || !lands.length) return [];
 	const full = commitNames(repo, [...new Set(found.map((f) => f.sha))]);
-	const tips = commitNames(repo, [...new Set(lands.flatMap((land) => land.tips.map((t) => t.tip)))]);
-	const newestUpTo = [];
-	const newest = new Map();
-	for (const land of lands) {
-		for (const { branch, tip } of land.tips) if (tips.has(tip)) newest.set(branch, tips.get(tip));
-		newestUpTo.push([...new Set(newest.values())]);
-	}
-	const carriedBy = (sha, i) =>
-		newestUpTo[i].length > 0 && Number(run('git', ['rev-list', '--count', sha, '--not', ...newestUpTo[i]], { cwd: repo })) === 0;
-	const firstLand = new Map();
-	const landOf = (sha) => {
-		if (!firstLand.has(sha)) {
-			let first = null;
-			if (carriedBy(sha, lands.length - 1)) {
-				let [lo, hi] = [0, lands.length - 1];
-				while (lo < hi) {
-					const mid = (lo + hi) >> 1;
-					if (carriedBy(sha, mid)) hi = mid;
-					else lo = mid + 1;
-				}
-				first = lands[lo];
-			}
-			firstLand.set(sha, first);
-		}
-		return firstLand.get(sha);
-	};
+	const landOf = firstLandOf(repo, lands);
 	const onMain = new Map();
 	const promoted = (land) => {
 		if (!onMain.has(land.commit)) onMain.set(land.commit, spawnSync('git', ['merge-base', '--is-ancestor', land.commit, main], { cwd: repo }).status === 0);

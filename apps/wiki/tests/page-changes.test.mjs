@@ -1,5 +1,6 @@
 import './no-wiki-config.mjs';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { pageChanges } from '../scripts/page-changes.mjs';
 import { pageRepo } from './page-repo.mjs';
@@ -84,4 +85,24 @@ test('a row added to a table the page names a key of is behind only when the pag
 	assert.match(behind, new RegExp(`1 of 1 refs changed what the page states, or for a whole-file or folder ref its code\\. Name these shas in the write summary: ${sha}\\.`));
 	assert.match(behind, /\+  'customer-mail': \{ billed: false \},/);
 	assert.match(pageChanges(input(false)), /Commits touched these refs and nothing the page states, or for a whole file only comments: src\/table\.ts::INTEGRATIONS/);
+});
+
+// 2026-12-03: auto-sns-agent f73a96ecd8 landed on staging as d942900e9b at 15:27Z, and three wiki dream writers at 15:50Z wrote
+// "not on staging yet" on their pages from this report, because a land is a new commit with one parent, so a landed dev commit is
+// no ancestor of origin/staging.
+test('a dev commit that a staging land carries reads as on origin/staging via that land', (t) => {
+	const code_ = pageRepo(t, 'page-changes-land-');
+	code_.init();
+	code_.write('src/gate.ts', code(10, 'first'));
+	const base = code_.commit('2026-11-30T10:00:00Z', 'gate');
+	code_.write('src/gate.ts', code(20, 'first'));
+	const landed = code_.commit('2026-11-30T10:20:00Z', 'raise the gate to 20');
+	const git = (...args) => execFileSync('git', args, { cwd: code_.dir, env: code_.env }).toString().trim();
+	const land = git('commit-tree', 'HEAD^{tree}', '-p', base, '-m', `land: dev/sieun ${landed.slice(0, 10)}\n\nLand-From: dev/sieun ${landed}`);
+	git('update-ref', 'refs/remotes/origin/staging', land);
+	code_.write('src/gate.ts', code(30, 'first'));
+	const later = code_.commit('2026-11-30T10:40:00Z', 'raise the gate to 30');
+	const out = pageChanges({ page: 'apps/t.html', html: page('2026-11-30T10:05:00Z'), repos: new Map([['auto-sns-agent', code_.dir]]), codeRepo: 'auto-sns-agent' });
+	assert.match(out, new RegExp(`- ${landed.slice(0, 10)} 2026-11-30T10:20Z, on origin/staging via land ${land.slice(0, 10)}: raise the gate to 20`));
+	assert.match(out, new RegExp(`- ${later.slice(0, 10)} 2026-11-30T10:40Z, not on origin/staging yet: raise the gate to 30`));
 });
