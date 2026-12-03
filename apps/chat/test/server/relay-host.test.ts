@@ -474,17 +474,25 @@ describe("agents on another box", () => {
     s.relay.drop(true);
     await until(async () => s.remote.state().state, state => state === "away");
     const puts = mock.method(s.remote, "docPut");
+    // The put loop waits on a promise the link's up event settles (Boards.whenBoxUp, RelayHost.upAfter), so its second put starts in the
+    // microtasks after that event, before the loop's next turn, which this setImmediate marks. Until 12-03 the test read "at once" as under
+    // 1 s on the wall clock from `down = false`, which also timed the redial, the hello and a 100 ms poll, and failed at load 437.
+    let putsAtUp: number | undefined;
+    const off = s.remote.onLink(link => {
+      if (link.state === "up") setImmediate(() => (putsAtUp ??= puts.mock.callCount()));
+    });
     try {
       const written = await s.call("POST", `/api/agents/${agent.id}/board`, { actor: "agent", ops: [{ op: "plan_add", text: "Put while the Mac is away." }] });
       assert.equal(written.status, 200, JSON.stringify(written.body));
+      // A loop that retried would try again after retryWait, 500 ms and then 1,000 ms (outbox.ts), so 1.5 s holds two of its retries.
       await new Promise(resolve => setTimeout(resolve, 1_500));
       assert.equal(puts.mock.callCount(), 1, "one failed put, then a wait for the link instead of a retry each backoff");
       s.relay.down = false;
-      const back = Date.now();
       await until(async () => JSON.stringify(await s.relay.host.docGet(agent.thread, "chat.board")), board => board.includes("Put while the Mac is away."));
-      assert.ok(Date.now() - back < 1_000, `the put went when the link came back, ${Date.now() - back} ms later`);
+      assert.equal(putsAtUp, 2, "the put went in the same loop turn as the link's up event, with no timer between");
       assert.equal(puts.mock.callCount(), 2);
     } finally {
+      off();
       puts.mock.restore();
     }
   });
