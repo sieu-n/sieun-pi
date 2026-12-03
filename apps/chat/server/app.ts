@@ -1411,15 +1411,17 @@ export class App {
    * its exact name, and the submit goes to the box that runs it, through that box's relay as a room post does. NotFound when no thread has
    * that id or name, so pi-host answers "No sibling matches"; HostAway (503) when the box is away, and nothing is queued then. A walk's test
    * agent's thread reaches only a test agent's thread (test-reach.ts), and reads any other thread as one no thread matches: on 12-03 a
-   * refusal that named "agent factory · DM" with its id and box told a test agent that the real thread exists.
+   * refusal that named "agent factory · DM" with its id and box told a test agent that the real thread exists. pi-host sends `test` for a
+   * thread whose own ref names a test agent, which a root that a test agent's rlm.create_session started holds before this server files it;
+   * the field only narrows what a send reaches, so taking pi-host's word gives no thread more reach.
    */
-  async agentMessageAsAgent(from: string, input: { to?: unknown; text?: unknown; requestId?: unknown; whenBusy?: unknown }): Promise<{ thread: string; name: string; box: string; submission: number }> {
+  async agentMessageAsAgent(from: string, input: { to?: unknown; text?: unknown; requestId?: unknown; whenBusy?: unknown; test?: unknown }): Promise<{ thread: string; name: string; box: string; submission: number }> {
     const to = typeof input.to === "string" ? input.to.trim() : "";
     if (!to || typeof input.text !== "string" || !input.text.trim()) throw new ReactionError(400, "An agent message is { to: <thread id or name>, text }.");
     const rows = this.threads.threadsList().filter(row => !row.archived && row.id !== from);
     const byId = rows.find(row => row.id === to);
     const named = byId ? [byId] : rows.filter(row => row.name === to);
-    const found = this.testAgentThread(from) ? named.filter(row => this.testAgentThread(row.id)) : named;
+    const found = input.test === true || this.testAgentThread(from) ? named.filter(row => this.testAgentThread(row.id)) : named;
     if (!found.length) throw new NotFound(`No thread on any box has the id or name ${JSON.stringify(to)}.`);
     const where = (row: (typeof rows)[number]) => `${row.name} (${row.id}) on ${row.box ?? this.config.box}`;
     if (found.length > 1) throw new ReactionError(400, `${JSON.stringify(to)} names ${found.length} threads: ${found.map(where).join(", ")}; send to one full id.`);

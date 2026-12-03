@@ -1299,14 +1299,19 @@ export class DurableRlm {
    * A root's sibling send to a thread root this pi-host does not run, such as an agent on the Mac from metal: apps/chat knows every box's
    * threads and submits it on the target's box through that box's relay (`POST /api/threads/:id/agent-message`). On 11-25 a send from metal
    * to 5180 designer's work thread on the Mac failed with "No sibling matches", because the roots listed here are this box's only.
+   *
+   * A thread whose own ref names a test agent says so (`test`), so apps/chat keeps its send to test agents' threads before it files the
+   * thread: a root that a test agent's rlm.create_session starts holds that ref from its creation, and apps/chat files it at its next poll.
    */
   private async sendAcross(slot: Slot, self: Member, wanted: string, text: string, mode: ReturnType<typeof parseMode>) {
     const id = newMessageId();
     const chat = new ChatApp(this.options.chatUrl ?? process.env[CHAT_URL_ENV] ?? DEFAULT_CHAT_URL);
+    const test = (await threadAgent(this.harnessOf(slot.thread), context))?.test === true;
     let sent: Awaited<ReturnType<ChatApp["agentMessage"]>>;
     try {
       sent = await chat.agentMessage(slot.thread.id, {
         to: wanted, text: `${piThreadHeader(self.name, self.id)}\n\n${text}`, requestId: `agentmsg:${id}`, whenBusy: mode === "follow_up" ? "followUp" : "steer",
+        ...(test ? { test: true as const } : {}),
       }, undefined, this.options.agentMessageWaitMs);
     } catch (error) {
       // An answer from apps/chat, such as a 503 for a box that is away or a 400 for an ambiguous name, is the send's error, and so are tries

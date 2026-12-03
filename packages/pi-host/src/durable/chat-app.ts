@@ -142,7 +142,7 @@ export class ChatApp {
    * send from the Mac reached its target at 05:33:57Z while its sender got "did not answer", and one at 05:42Z got "the link to the chat
    * server closed" and was lost: the Mac's link dropped 19 times in 1.8 awake hours that day, and was back within 91 s each time.
    */
-  async agentMessage(thread: string, input: { to: string; text: string; requestId: string; whenBusy: "steer" | "followUp" }, signal?: AbortSignal, waitMs = AGENT_MESSAGE_WAIT_MS):
+  async agentMessage(thread: string, input: { to: string; text: string; requestId: string; whenBusy: "steer" | "followUp"; test?: true }, signal?: AbortSignal, waitMs = AGENT_MESSAGE_WAIT_MS):
     Promise<{ thread: string; name: string; box: string; submission: number } | { missing: string }> {
     const began = Date.now();
     let tries = 0, unknown = 0, pause = 1_000;

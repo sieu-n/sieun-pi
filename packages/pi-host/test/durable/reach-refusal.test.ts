@@ -4,6 +4,7 @@
  * agent factory · DM (ad110739-3fb0-41c5-8a73-15ddf3d6a768) on us-metal02 is not a thread this agent can reach.", which told it that a
  * real thread of that name exists. The send goes the way a kernel's call goes: pi-host's agent_message.send host request, its cross-box
  * send (rlm.ts `sendAcross`) and apps/chat's POST /api/threads/:id/agent-message (app.ts `agentMessageAsAgent`) on the fixture host.
+ * A root the test agent starts with rlm.create_session answers the same from its first call, before apps/chat files it at a poll.
  * Run: /home/sieun/work/p551-fence-order/run-test <overlay> packages/pi-host/test/durable/reach-refusal.test.ts
  */
 import { strict as assert } from "node:assert";
@@ -19,7 +20,7 @@ import { DurableThreads } from "../../src/durable/threads.ts";
 import { FIXTURE_IDS } from "../../../../apps/chat/server/fixture/seed.ts";
 import { start, until as chatUntil, type Running } from "../../../../apps/chat/test/server/helpers.ts";
 import { MODEL } from "./crash-scenario.ts";
-import { rlmOptions, say } from "./rlm-rig.ts";
+import { rlmOptions, say, until } from "./rlm-rig.ts";
 import { PLATFORM } from "./platform-fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-reach-refusal-"));
@@ -74,10 +75,10 @@ after(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** The error the kernel's agent_message.send gets for `name`, sent from the test agent's job. */
-async function refusal(name: string): Promise<string> {
+/** The error the kernel's agent_message.send gets for `name`, sent from the root of `from`, the test agent's job unless named. */
+async function refusal(name: string, from = walk): Promise<string> {
   const requests = rlm as unknown as Requests;
-  const slot = requests.slot(requests.threads.get(walk)!, ROOT_CONVERSATION_ID);
+  const slot = requests.slot(requests.threads.get(from)!, ROOT_CONVERSATION_ID);
   try {
     await requests.hostRequest(slot, { type: "agent_message.send", message: "hello", receiver_role: "sibling", receiver_name: name });
   } catch (error) {
@@ -93,4 +94,16 @@ test("a test agent's send to a real agent's DM thread reads as a send to a name 
   assert.equal(real.split(realDm).join("<name>"), none.split(invented).join("<name>"));
   const comm = chat.app.agents.record(FIXTURE_IDS.vent)!.comm![chat.app.agents.record(FIXTURE_IDS.vent)!.room]!;
   for (const word of [comm, "test-box"]) assert.ok(!real.includes(word), `${word} is in ${real}`);
+});
+
+test("a root that a test agent's rlm.create_session starts gets the same answer before apps/chat files it", async () => {
+  const requests = rlm as unknown as Requests;
+  const made = await requests.hostRequest(requests.slot(requests.threads.get(walk)!, ROOT_CONVERSATION_ID),
+    { type: "rlm.create_session", prompt: "Say ok.", kwargs: { name: "refusal walk fresh" } }) as { session_id: string };
+  const fresh = made.session_id;
+  await until("the new root's slot", async () => requests.threads.has(fresh));
+  assert.equal(chat.app.agents.record(fresh), undefined, "apps/chat has not filed the new root");
+  const invented = "harbor desk · DM";
+  assert.equal((await refusal(realDm, fresh)).split(realDm).join("<name>"), (await refusal(invented, fresh)).split(invented).join("<name>"));
+  assert.equal(await refusal(realDm, fresh), await refusal(realDm), "the new root reads what its agent's job reads");
 });
