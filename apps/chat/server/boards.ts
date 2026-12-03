@@ -34,11 +34,24 @@ import { StepOwners, type StuckShared } from "./step-owners.ts";
 import { armWake, parseArm, startThreadWakes, wakeSession, wakeTarget, type BoxCheckRun, type ThreadWakeOptions, type Wake } from "./wakes.ts";
 import type { WakeStore } from "./wakes-db.ts";
 import type { AgentRecord } from "./agent-store.ts";
-import { fenceBin, fenceCommand, fenceOf, secretsReady } from "../../../packages/pi-host/src/durable/fence.ts";
+import { fenceBin, fenceCommand, fenceKeep, fenceOf, secretsReady } from "../../../packages/pi-host/src/durable/fence.ts";
 import { fenceNet } from "../../../packages/pi-host/src/durable/fence-net.ts";
 
 // pi-host fence.ts runs net-init from this folder for a test agent's duty helper (`Boards.helperFence`).
 fenceBin(resolve(import.meta.dirname, "../../../packages/pi-host/src/durable/fence-bin"));
+
+/**
+ * The files the Area review helper (common-duties.ts `areaReviewDuty`) loads, under the chat app folder its command names, with the two
+ * package.json files that make them modules. A test agent away from sieun-pi finds the chat app's release folders absent in its fence (pi-host
+ * fence.ts `Absent`, d60c6f1e1), so its Area review helper failed with "Cannot find module". Its helper's fence keeps these files alone,
+ * read-only. area-review-fence.test.ts loads the helper in such a fence, so an import the helper gains fails there until it is listed here.
+ */
+export const AREA_REVIEW_FILES = [
+  "package.json", "server/common-duties.ts", "server/usage-store.ts", "web/src/lib/api/shared/usage-range.ts",
+  ...["area-review", "job-models", "kernel-starts", "light", "main-module", "memory-ideal", "role-holder", "web-checks"].map(name => `scripts/duties/${name}.ts`),
+  ...["package.json", "src/core/lock.ts", "src/core/memory-store.ts", "src/core/store.ts"].map(file => `../../packages/pi-harness/${file}`),
+];
+fenceKeep(AREA_REVIEW_FILES.map(file => join(liveAppDir(), file)));
 
 export const BOARD_DOC = "chat.board";
 
