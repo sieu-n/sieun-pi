@@ -14,7 +14,7 @@ import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.
  *   campaigns, watchlist, outreach, inbox and connections in two scenarios, plus the marketing pages, in a box Chrome on us-metal02 that loads the
  *   Mac's 5180 through an ssh tunnel, box-repl.ts). Each outside request counts 1, each test that
  *   failed for another reason counts 1, a missing walk counts 1, and so does a /configure probe without a 200. A walk over WALK_STALE_MS old
- *   counts 1 only when a walk started after it and ended with no newer report. When no walk started after it, as when the Mac was away at
+ *   counts 1 only when a walk started after it and ended with no newer report, unless that walk stopped because the Mac slept (WALK_SLEPT). When no walk started after it, as when the Mac was away at
  *   the 06:25 KST run (11-21, 11-23 and 11-26), it is a gap with no reading, and this run starts the next walk. The owner: "no external connection should work
  *   off of internal fake database". This script reads the walk's Playwright-shaped JSON report from WALK_FILE and its stderr from WALK_ERR_FILE,
  *   and starts the next walk itself, detached (WALK_COMMAND), when the last one started over WALK_REFRESH_MS ago and none is running, so the
@@ -129,6 +129,13 @@ export const WALK_ERR_FILE = ".cache/duties/virev-demo-offline.err";
  * starts its own fatal errors, such as a box browser that does not answer, with `demo-sandbox-walk: `.
  */
 const WALK_COMMAND_BROKE = /No such file or directory|command not found|Cannot find module|ERR_MODULE_NOT_FOUND|^demo-sandbox-walk: /;
+/**
+ * How demo-sandbox-walk.ts starts the line it writes when its 45 min stop fires and the Mac slept or woke after the walk started. The walk
+ * started at 02:36:33Z on 12-03 stopped at 03:26:08Z, and the one started at 04:19:32Z on 12-01 stopped at 05:24:06Z, 4.6 and 19.6 min past
+ * the stop, so the Mac was asleep when it fell due. Each read walk_problems 1 and started a duty job, and the next walk on an awake Mac was
+ * clean. The precheck reads such a walk as a gap and starts the next one.
+ */
+export const WALK_SLEPT = "demo-sandbox-walk slept: ";
 /**
  * The precheck starts a walk when the last one started longer ago than this. A daily run (06:25 KST) then always finds a walk that started at
  * most a day plus this long ago, since a run either starts one or found one under this age. 30 min keeps a burst of push runs (10-20: runs at
@@ -417,12 +424,17 @@ export async function startedAfterReport(deps: Pick<SandboxDeps, "mtime" | "repo
   return errAt > walkAt ? errAt : null;
 }
 
-/** The first WALK_COMMAND_BROKE line of WALK_ERR_FILE when that file is newer than WALK_FILE (or WALK_FILE is missing), else null. */
-export async function walkCommandBroke(deps: Pick<SandboxDeps, "read" | "mtime" | "repo">): Promise<{ at: number; line: string } | null> {
+/** The first line of WALK_ERR_FILE that `matches` when that file is newer than WALK_FILE (or WALK_FILE is missing), else null. */
+async function errLine(deps: Pick<SandboxDeps, "read" | "mtime" | "repo">, matches: (line: string) => boolean): Promise<{ at: number; line: string } | null> {
   const [text, errAt] = await Promise.all([deps.read(join(deps.repo, WALK_ERR_FILE)).catch(() => ""), startedAfterReport(deps)]);
-  const line = text.split("\n").find(entry => WALK_COMMAND_BROKE.test(entry))?.trim();
+  const line = text.split("\n").find(matches)?.trim();
   return line && errAt !== null ? { at: errAt, line } : null;
 }
+
+/** The first WALK_COMMAND_BROKE line of WALK_ERR_FILE when that file is newer than WALK_FILE (or WALK_FILE is missing), else null. */
+export const walkCommandBroke = (deps: Pick<SandboxDeps, "read" | "mtime" | "repo">) => errLine(deps, line => WALK_COMMAND_BROKE.test(line));
+/** The WALK_SLEPT line of a walk that started after the last report and stopped because the Mac slept, else null. */
+export const walkSlept = (deps: Pick<SandboxDeps, "read" | "mtime" | "repo">) => errLine(deps, line => line.startsWith(WALK_SLEPT));
 
 export async function measureSandbox(deps: SandboxDeps): Promise<PrecheckOutput> {
   const at = deps.now();
@@ -532,7 +544,9 @@ export async function measureSandbox(deps: SandboxDeps): Promise<PrecheckOutput>
       const started = `the last offline walk in ${WALK_FILE} started ${Number.isFinite(walk.at) ? iso(walk.at) : "at an unknown time"}, over ${WALK_STALE_MS / 3_600_000} h ago`;
       const retried = await startedAfterReport(deps);
       const running = psArgs instanceof Error ? [] : runningWalks(psArgs);
-      if (retried !== null && !running.length) {
+      const slept = retried !== null && !running.length ? await walkSlept(deps) : null;
+      if (slept) noReading(`${started}, and the walk started after it stopped because the Mac slept during it, so walk_problems does not count it: ${slept.line.slice(WALK_SLEPT.length)}`);
+      else if (retried !== null && !running.length) {
         metrics.walk_problems++;
         flagged.push({ at, kind: "walk_stale", excerpt: `${started}, and the walk started after it (${WALK_ERR_FILE} written ${iso(retried)}) ended with no newer report` });
         noReading(started);

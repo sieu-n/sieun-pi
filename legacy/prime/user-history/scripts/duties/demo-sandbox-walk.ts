@@ -1,10 +1,11 @@
+import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Repl } from "./aside-repl.ts";
 import { boxCommand, boxRepl } from "./box-repl.ts";
-import { BASE_URL, REPO, WALK_FILE, WALK_SOURCE, type BoxLoad, type WalkReport } from "./demo-sandbox.ts";
+import { BASE_URL, REPO, WALK_FILE, WALK_SLEPT, WALK_SOURCE, type BoxLoad, type WalkReport } from "./demo-sandbox.ts";
 
 /**
  * The walk's tabs open 5180 on a host of their own, and Node's fetches stay on BASE_URL. Chrome gives each host six connections, and every
@@ -610,9 +611,31 @@ export async function runWalk(box: Repl, now: () => number = Date.now): Promise<
   return walkReport(startedAt, tests);
 }
 
+/** The Mac's last sleep and wake as `sysctl -n kern.sleeptime kern.waketime` prints them, `{ sec = 1796264400, usec = 5 } Thu Dec  3 ...`, in ms. */
+export function sleepWake(text: string): { sleptAt: number; wokeAt: number } | null {
+  const [slept, woke] = text.split("\n").map(line => /sec = (\d+), usec = (\d+)/.exec(line)).map(match => match ? Number(match[1]) * 1000 + Math.floor(Number(match[2]) / 1000) : NaN);
+  return Number.isFinite(slept) && Number.isFinite(woke) ? { sleptAt: slept!, wokeAt: woke! } : null;
+}
+
+/**
+ * The stderr line of the 45 min stop. A Mac that slept or woke after the walk started gets a WALK_SLEPT line, which the precheck reads as a
+ * gap; the box Chrome loads 5180 through a tunnel to the Mac, so the walk's calls fail while it sleeps. Any other stop is a hung walk.
+ */
+export function stopLine(startedAt: number, stoppedAt: number, mac: { sleptAt: number; wokeAt: number } | null): string {
+  if (!mac || Math.max(mac.sleptAt, mac.wokeAt) < startedAt) return `demo-sandbox-walk: the walk ran past ${WALK_TIMEOUT_MS / 60_000} min and stopped`;
+  const at = (ms: number) => new Date(ms).toISOString().slice(11, 19) + "Z";
+  return `${WALK_SLEPT}the walk started ${at(startedAt)} and stopped ${at(stoppedAt)}, and the Mac last slept at ${at(mac.sleptAt)} and woke at ${at(mac.wokeAt)}, so the walk stopped with no report`;
+}
+
+/** The Mac's last sleep and wake, or null where sysctl has no kern.waketime, such as on Linux. */
+function readSleepWake(): { sleptAt: number; wokeAt: number } | null {
+  try { return sleepWake(execFileSync("sysctl", ["-n", "kern.sleeptime", "kern.waketime"], { encoding: "utf8", timeout: 5_000 })); } catch { return null; }
+}
+
 async function main(): Promise<void> {
   const repl = boxRepl(...boxCommand(), CALL_TIMEOUT_MS);
-  const hardStop = setTimeout(() => { process.stderr.write(`demo-sandbox-walk: the walk ran past ${WALK_TIMEOUT_MS / 60_000} min and stopped\n`); repl.stop(); process.exit(1); }, WALK_TIMEOUT_MS);
+  const startedAt = Date.now();
+  const hardStop = setTimeout(() => { process.stderr.write(stopLine(startedAt, Date.now(), readSleepWake()) + "\n"); repl.stop(); process.exit(1); }, WALK_TIMEOUT_MS);
   try {
     await repl.call("check the box browser", "return 'ok';").catch(error => { throw new Error(`the box browser did not answer: ${firstLine(error)}`); });
     const report = await runWalk(repl);
