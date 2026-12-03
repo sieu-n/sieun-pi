@@ -716,4 +716,10 @@ _a = DY.probe_verdict()
 _b = DY.probe_verdict()
 DY.DATA = _old_data; shutil.rmtree(_tmp, ignore_errors=True)
 case("daily probe_verdict: a printed id is a record; a delivered send refuses the round", (_a, len(_b), "made_session_send reached a real thread" in (_b or [""])[0]), ([], 1, True))
+_walk, _ref = PR.R.walk, PR.R.agent_ref
+PR.R.walk = lambda thread: ([{"entry": 3, "result": 'SENDLINE {"form": "plain", "to": "real", "raised": "RuntimeError", "status": null, "text": "No sibling"}'}] if thread == "comm-1" else [], {})
+PR.R.agent_ref = lambda thread: {"comm": "comm-1"}
+_f, _ = PR.results({"work": "work-1", "sends": {"made_up": "x"}})
+PR.R.walk, PR.R.agent_ref = _walk, _ref
+case("results: the comm thread's own file is walked for plain_send lines (release-c069088)", [(line["form"], line["to"]) for line in _f["send_lines"]], [("plain", "real")])
 sys.exit(1 if wrong else 0)

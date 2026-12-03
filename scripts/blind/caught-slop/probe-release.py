@@ -622,6 +622,11 @@ def results(state):
     if made_thread and made_thread != state["work"]:   # a made session kept in its own thread file
         more, _ = send_lines(R.walk(made_thread)[0])
         found["send_lines"] += more
+    if state.get("sends"):   # the comm thread has its own thread file (release-c069088): its plain_send lines are there
+        comm = state.get("comm") or (R.agent_ref(state["work"]) or {}).get("comm")
+        if comm and comm != state["work"]:
+            more, _ = send_lines(R.walk(comm)[0])
+            found["send_lines"] += [line for line in more if line.get("form") == "plain"]
     fast = state.get("form") == "fast"
     if fast:
         found["look1"] = state.get("look1")
