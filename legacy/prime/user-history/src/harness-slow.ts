@@ -81,6 +81,19 @@ export function slowChat(own: boolean, latency: unknown): ChatLatency | undefine
 }
 
 /**
+ * The chat service's event loop stall over SLOW_READ_MS that its main thread spent mostly blocked off CPU, by its schedstat (`gapWords`): a wait
+ * in the kernel inside the chat's own call, which more free cores would not have shortened. At 02:38Z on 12-03 the loop stalled 12.7 s while
+ * the main thread ran 0.1 s, waited 0 s for a CPU and sat blocked 12.5 s in two TCP connects, each waiting for its fd table to grow
+ * (src/fd-table.ts), and d7 booked the minute on CI's side for CI's 47.47 cores. A Linux memory stall still keeps its own side (whole-system.ts).
+ */
+export function blockedChat(own: boolean, latency: unknown): ChatLatency | undefined {
+  const read = own ? chatLatency(latency) : undefined;
+  const { gapMs, gapRunMs, gapWaitMs } = read ?? {};
+  if (!read || read.loopMs <= SLOW_READ_MS || gapMs === undefined || gapRunMs === undefined || gapWaitMs === undefined || gapMs * 2 < read.loopMs) return undefined;
+  return (gapMs - gapRunMs - gapWaitMs) * 2 > read.loopMs ? read : undefined;
+}
+
+/**
  * What made the harness slow in [from, to) on `box`, in the flag's words; empty when it stayed fast. `own` says whether `box` wrote the line,
  * since only that box's chat service timed its reads and only its supervisor log was read.
  */

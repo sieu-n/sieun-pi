@@ -20,7 +20,7 @@ import type { StoppedCall } from "../../src/hung-stop.ts";
 import { chatDataDir } from "../../src/owner-ok.ts";
 import { beatStale, type CacheBeat, pendingWakes, readBeat, treeSessions, treeWakes } from "../../src/wakes.ts";
 import { processEvidence } from "../../src/proc-evidence.ts";
-import { harnessSlow, slowChat, workerMisses } from "../../src/harness-slow.ts";
+import { blockedChat, harnessSlow, slowChat, workerMisses } from "../../src/harness-slow.ts";
 import { blameSupervisorStalls, chatNamer, type DaemonFault, type SessionOwner, sessionOwners, faultWords, type ListedSession, listedSessions, type QueueOverrun, readQueueOverruns, readReopenedSends, readServiceFaults, readSupervisorFaults, readSupervisorStalls, SLOW_MS } from "../../src/daemon-faults.ts";
 import { readRecords } from "../../src/orphan-services.ts";
 import { type HostFiles, hostUpdateSpans, readUpdateSpans, type UpdateSpan } from "../../src/prime-update.ts";
@@ -2170,7 +2170,9 @@ export function measure(input: Inputs): PrecheckOutput {
       // and d7 booked those minutes on CI's side for its 35 to 47 of 80 cores, a level that read clean for most of that afternoon.
       const daemonOnly = miss.every(kind => kind === "cpu") && slow.length > 0 && slow.every(words => !words.startsWith("the chat"));
       const led = side(line, view);
-      const read = found.includes("cpu") && (slowChat(own, line.chat) || started !== undefined || daemonOnly) ? "harness" : led;
+      // A chat stall spent blocked off CPU is a kernel wait in the chat's own call, unless the box was in a memory stall (`blockedChat`).
+      const blocked = blockedChat(own, line.chat) !== undefined && !memoryStalled(view.usable);
+      const read = found.includes("cpu") && (slowChat(own, line.chat) || blocked || started !== undefined || daemonOnly) ? "harness" : led;
       why.push(`${view.name} unusable (${miss.join(", ")}${slow.length ? `: ${slow.join(", ")}` : ""}${startWords}${memoryWords(view)}${stormAt(line, view)}${jumpAt(line, view)}${holdersAt(line, view)}${led === "ci" ? ciAt(line, view) : ""}${rigWords(view, faultName)}${jobRigWords(view, rigOwner)}${rigsLead(view) ? kernelRigWords(view) : ""})`);
       sides.add(read);
       if (read === "harness" && rigsLead(view)) {
