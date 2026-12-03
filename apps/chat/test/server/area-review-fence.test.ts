@@ -39,11 +39,12 @@ test("the kept list holds every module the Area review helper loads", () => {
 test("a test agent away from sieun-pi loads its Area review helper in its fence", { skip: !linux && "bwrap runs on Linux only" }, async () => {
   await secretsReady();
   const home = mkdtempSync(join(dir, "home-"));
+  // boards.ts keeps these files under the live release folder; the helper here runs from this app folder, so its files are kept here too,
+  // before the fence reads the kept list.
+  fenceKeep(AREA_REVIEW_FILES.map(file => join(app, file)));
   const fence = fenceOf({ agent: "ag_away", dir: mkdtempSync(join(dir, "agent-")) }, { cwd: home, sessionDir: mkdtempSync(join(dir, "duties-")) });
   // The fence is the away one: the checkout and the chat app's release folders read as absent.
   for (const path of [join(homedir(), "src", "sieun-pi"), join(homedir(), ".local", "share", "sieun-pi-apps-chat")].filter(existsSync)) assert.ok(absentAt(fence, path), path);
-  // boards.ts keeps these files under the live release folder; the helper here runs from this app folder, so its files are kept here too.
-  fenceKeep(AREA_REVIEW_FILES.map(file => join(app, file)));
   const helper = areaReviewDuty("ag_x", app).helper.split(" ")[1]!;
   assert.equal(absentAt(fence, helper), false);
   const argv = fenceCommand(fence);
