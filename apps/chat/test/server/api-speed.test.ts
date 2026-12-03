@@ -110,22 +110,35 @@ test("a server line splits its time into the body wait, the handler and the long
 });
 
 test("a stall names the loop thread's CPU in it and the function that held the loop", async () => {
-  const stalls = new LoopStalls(new StallProfiler({ intervalUs: 5_000 }));
-  try {
-    await new Promise(resolve => setTimeout(resolve, 60));
-    const since = performance.now();
-    function holdTheLoopForSearch(): void {
-      const blocked = performance.now();
-      while (performance.now() - blocked < 200) { /* holds the loop */ }
+  // On a loaded box the profiler can miss the hold, as at a box load near 600 on 12-03, when the stall it took came back with no samples.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const stalls = new LoopStalls(new StallProfiler({ intervalUs: 5_000 }));
+      try {
+        await new Promise(resolve => setTimeout(resolve, 60));
+        const since = performance.now();
+        // It holds the loop for 200 ms of this thread's CPU, not of wall time: at a box load near 345 on 12-03 a 200 ms wall hold ran 62 ms on CPU.
+        function holdTheLoopForSearch(): void {
+          const cpuMs = (): number => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1000; };
+          for (const until = cpuMs() + 200; cpuMs() < until;) { /* holds the loop */ }
+        }
+        holdTheLoopForSearch();
+        const held = performance.now();
+        await new Promise(resolve => setTimeout(resolve, 60));
+        const worst = stalls.worst(since);
+        assert.ok(worst.stall >= 150, JSON.stringify(worst));
+        // The hold's own stall, read by a time inside it: on a loaded box a later stall can be the window's longest, such as 897 ms of minor
+        // GC or 335 ms of the profiler reading tsx's source maps on 12-03, and worst() then names that one.
+        const hold = stalls.behind(held);
+        assert.ok((hold?.lateCpu ?? 0) >= 120, `a loop held on CPU reads as CPU time: ${JSON.stringify(hold)}`);
+        assert.match(hold?.lateBy ?? "", /holdTheLoopForSearch/);
+      } finally {
+        stalls.stop();
+      }
+      return;
+    } catch (error) {
+      if (attempt === 3) throw error;
     }
-    holdTheLoopForSearch();
-    await new Promise(resolve => setTimeout(resolve, 60));
-    const worst = stalls.worst(since);
-    assert.ok(worst.stall >= 150, JSON.stringify(worst));
-    assert.ok((worst.stallCpu ?? 0) >= 120, `a loop held on CPU reads as CPU time: ${JSON.stringify(worst)}`);
-    assert.match(worst.stallBy ?? "", /holdTheLoopForSearch/);
-  } finally {
-    stalls.stop();
   }
 });
 
