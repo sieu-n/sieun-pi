@@ -1,4 +1,5 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -55,6 +56,13 @@ export function withoutImageData(this: unknown, key: string, value: unknown): un
   if (typeof value !== "string") return value;
   const image = (key === "data" && (this as { type?: unknown } | null)?.type === "base64") || ((key === "url" || key === "image_url") && value.startsWith("data:"));
   return image ? `[${value.length} characters of image data left out of the capture]` : value;
+}
+
+/** The session's last saved request, read in one go before this request's capture replaces it; null when there is none. */
+export function savedCapture(dataDir: string, sessionId: string): PromptCapture | null {
+  let raw: string;
+  try { raw = readFileSync(captureFile(dataDir, sessionId), "utf8"); } catch { return null; }
+  return parseCapture(raw, sessionId);
 }
 
 export async function readCapture(dataDir: string, sessionId: string): Promise<PromptCapture | null> {

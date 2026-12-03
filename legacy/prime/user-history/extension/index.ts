@@ -28,7 +28,7 @@ import { PARENT_LABEL_ENTRY, storedParentLabel, withParentLabel } from "../src/p
 import { withMessageCheck } from "../src/message-limit-check.ts";
 import { movedReason, movedTo } from "../src/moved-copy.ts";
 import { endLoadWait, loadWaitNote } from "../src/load-wait.ts";
-import { recordPrompt } from "../src/prompt-capture.ts";
+import { recordPrompt, savedCapture } from "../src/prompt-capture.ts";
 import { PROMPT_BREAKS_LOG, promptBreak, promptShape, type PromptShape } from "../src/prompt-breaks.ts";
 import { shortCache, withShortCache } from "../src/cache-ttl.ts";
 import { withSessionLinesLast } from "../src/session-lines.ts";
@@ -221,7 +221,11 @@ export default function historyExtension(pi: ExtensionAPI): void {
     } catch { /* the system prompt in Prime's order */ }
     try {
       const shape = promptShape(payload, Date.now());
-      const broke = shape && lastShape ? promptBreak(ctx.sessionManager.getSessionId(), lastShape, shape) : null;
+      // The first request after a reload or a worker start, when Prime rebuilds the prompt, compares with the request the capture saved.
+      const reloaded = lastShape === null;
+      const saved = reloaded ? savedCapture(dataDir(), ctx.sessionManager.getSessionId()) : null;
+      const previous = lastShape ?? (saved ? promptShape(saved.payload, Date.parse(saved.capturedAt)) : null);
+      const broke = shape && previous ? promptBreak(ctx.sessionManager.getSessionId(), previous, shape, reloaded) : null;
       if (shape) lastShape = shape;
       if (broke) void appendFile(join(getAgentDir(), "logs", PROMPT_BREAKS_LOG), `${JSON.stringify(broke)}\n`).catch(() => {});
     } catch { /* no break check this call */ }

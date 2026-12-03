@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { promptBreak, promptShape } from "../src/prompt-breaks.ts";
+import { withoutImageData } from "../src/prompt-capture.ts";
 
 const HOUR = { type: "ephemeral", ttl: "1h" };
 const body = (messages: unknown[], model = "claude-opus-5-5") => ({ model, system: [{ type: "text", text: "base", cache_control: HOUR }], tools: [{ name: "ipython" }], messages });
@@ -38,4 +39,20 @@ test("a dropped message, such as a block left out for one call, is a break at it
 
 test("a new model has its own cache, so it is no break", () => {
   assert.equal(promptBreak("s1", shape(first, 0), shape([first[0]], 10, "claude-fable-5-2")), null);
+});
+
+test("a changed system paragraph or tool is a break even when every message stays, and names what changed", () => {
+  const next = { ...body(first), system: [{ type: "text", text: "base\n\nnew line", cache_control: HOUR }], tools: [{ name: "ipython", description: "v2" }, { name: "job_reply" }] };
+  const found = promptBreak("s1", shape(first, 0), promptShape(next, 10)!, true);
+  assert.ok(found);
+  assert.equal(found.index, 3, "no message changed");
+  assert.equal(found.reloaded, true);
+  assert.deepEqual(found.system, { index: 1, was: "", now: "new line" });
+  assert.deepEqual(found.tools, { added: ["job_reply"], removed: [], changed: ["ipython"] });
+});
+
+test("the saved capture, with its image data cut to a note, compares equal to the live request it saved", () => {
+  const withImage = [...first, { role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(5000) } }] }];
+  const saved = JSON.parse(JSON.stringify(body(withImage), withoutImageData));
+  assert.equal(promptBreak("s1", promptShape(saved, 0)!, shape([...withImage, { role: "user", content: "next" }], 10), true), null);
 });
