@@ -269,7 +269,7 @@ const CACHES = [".cache", ".npm", join("Library", "Caches")];
  * mount shows them at his paths, and his caches read as absent, as his ~/.local/state, which holds the sockets of pi-host and pi-history, does.
  * aside_browser keeps its tab owners in the last one.
  */
-export const MAC_OWN: Readonly<Record<string, string>> = {
+const MAC_OWN: Readonly<Record<string, string>> = {
   XDG_CACHE_HOME: ".cache", npm_config_cache: ".npm", PIP_CACHE_DIR: join("Library", "Caches", "pip"), XDG_STATE_HOME: join(".local", "state"),
   ASIDE_BROWSER_STATE: join(".local", "state", "aside-browser", "owners"),
 };
@@ -1379,9 +1379,9 @@ function passedOn(a: Absent): string[] {
 }
 
 /**
- * The variables a fenced command gets on top of its caller's, which also loses `fence.unset`. Each name is one a real agent's kernel has
- * too, besides the egress proxy's: a real kernel's env sets the Mac's `MAC_OWN` names, `LEDGER_ENV` and the global harness store at their
- * defaults (kernel-env.ts). Before, a Linux test kernel alone had RLM_GLOBAL_HARNESS_STATE_DIR, CORRECTIONS_LEDGER and SVC_UNITS (p551).
+ * The variables a fenced command gets on top of its caller's, which also loses `fence.unset`. On Linux each name is one a real agent's
+ * kernel has too, besides the egress proxy's; before, a Linux test kernel alone had RLM_GLOBAL_HARNESS_STATE_DIR, CORRECTIONS_LEDGER and
+ * SVC_UNITS (p551). On macOS it also sets `MAC_OWN`, TMPDIR and `LEDGER_ENV`, which a real kernel lacks, as the sandbox has no bind mounts.
  */
 export function fenceVars(fence: Fence, platform: NodeJS.Platform): { set: Record<string, string> } {
   const tcp = platform === "darwin" ? fence.net?.tcp : undefined;

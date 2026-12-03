@@ -38,7 +38,7 @@ export function repoCites(dir: string): Cite[] {
 }
 
 /** The owner's corrections ledger on this box: the chat's file, which prime-sync keeps equal to sieu-n/prime-shared-state each minute. */
-export const ledgerPath = (env: NodeJS.ProcessEnv = process.env): string => env.CORRECTIONS_LEDGER || join(homedir(), ".prime/agent/browser-chat/corrections.json");
+export const ledgerPath = (env: NodeJS.ProcessEnv = process.env): string => env.CORRECTIONS_LEDGER ?? join(homedir(), ".prime/agent/browser-chat/corrections.json");
 export const readLedger = (path: string = ledgerPath()): Ledger => parseLedger(JSON.parse(readFileSync(path, "utf8")));
 /** auto-sns-agent's checkout, which cites the same ledger. */
 export const autoSnsAgentDir = (env: NodeJS.ProcessEnv = process.env): string => env.AUTO_SNS_AGENT_DIR ?? join(homedir(), "Documents/Github/auto-sns-agent");

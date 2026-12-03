@@ -473,7 +473,7 @@ export class DurableRlm {
       ...ownerTag(slot.thread.id, [binDir, env.PATH].filter(Boolean).join(sep), sep, undefined, await jobChain(this.harnessOf(slot.thread), slot.conversation)),
       RLM_SESSION_DIR: slot.artifactDir,
       RLM_HARNESS_STATE_DIR: conversationHarnessDir(slot.thread, slot.conversation, agent),
-      // The names every kernel has, real or test, with a test agent's copy of the global store made again (kernel-env.ts).
+      // A test agent's copy of the global store, made again, and on macOS its name (kernel-env.ts).
       ...kernelEnvOf(agent, this.options.agentDir),
       RLM_DEPTH: String(depth),
       RLM_MAX_DEPTH: String(this.maxDepth),

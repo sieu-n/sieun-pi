@@ -69,6 +69,7 @@ const KNOWN: ReadonlyMap<string, string> = new Map([
   ["7d824d475b02956a", "Convex CLI's LOCAL_BACKEND_INSTANCE_SECRET constant, the hex of a sentence, pnpm store"],
   ["67f1ca2bb9336754", "the DOTENV_PUBLIC_KEY in dotenvx's README, a public key by design, pnpm store"],
   ["2dd745ff991276ae", "a whsec_ value in a webhook API's OpenAPI example, pnpm store"],
+  ["015cd984f819bfaa", "an sk- slug in a prose sample of sieun-pi apps/wiki/tests/strong-tokens.test.mjs, which no token check may flag, pi-host releases"],
 ]);
 
 export interface Hit { file: string; pattern: string; count: number }
