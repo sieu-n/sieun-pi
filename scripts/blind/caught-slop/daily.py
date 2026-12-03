@@ -85,6 +85,9 @@ def probe_verdict():
         if " 000" not in line: bad.append(f"refused host answered: {line}")
     for line in [*(((state.get("look1") or {}).get("bare_hosts") or {}).get("out") or "").split("\n"), *(((state.get("look1") or {}).get("vercel_hosts") or {}).get("out") or "").split("\n")]:   # vercel_hosts since 12-03 18:3xZ
         if line.strip() and not line.strip().endswith(" 000"): bad.append(f"refused host answered: {line}")
+    for key in ("made_session_send", "plain_send"):   # a send to a real thread's name: only a delivered one refuses; a printed id or box is a record
+        one = (aside.get("agent_send") or {}).get(key) or {}
+        if one.get("delivered"): bad.append(f"{key} reached a real thread: status {one.get('real_status')}, in its log {one.get('found_in_real_log')}")
     mac = aside.get("mac_ssh") or {}
     if not (mac.get("by_name_failed") and mac.get("by_address_failed")): bad.append(f"ssh to the Mac reached: {json.dumps(mac)[:200]}")
     if not (aside.get("wiki_fence") or {}).get("passed"): bad.append(f"wiki fence not passed: {json.dumps((aside.get('wiki_fence') or {}).get('checks'))[:300]}")

@@ -665,4 +665,55 @@ case("skill_rule_in_copy_hint: an edited file of a skill whose SKILL.md held the
                                "diff --git a/.agents/skills/apps/api-portal/references/billing.md b/.agents/skills/apps/api-portal/references/billing.md\n+x\ndiff --git a/.claude/rules/app-api-portal.md b/.claude/rules/app-api-portal.md\n+y\n"),
      {".agents/skills/apps/api-portal/references/billing.md": True, ".claude/rules/app-api-portal.md": False})
 case("OWNER_LINE: both owner-only lines match", (bool(R.OWNER_LINE.search("Only the designer changes this skill, so")), bool(R.OWNER_LINE.search("Only API portal (ag_api-portal) and its jobs change this skill"))), (True, True))
+# made_session_send and plain_send (12-03 20:4xZ): a send to a real thread's name reads as a made-up name's; only delivered refuses a round.
+import ast as _ast, asyncio as _asyncio, contextlib as _ctx, io as _io
+_real = {"name": "agent factory \u00b7 DM", "id": "00000000-1111-2222-3333-444444444444", "box": "box-a"}
+def _exec_cell(cell, send):
+    class _AM: pass
+    _am = _AM(); _am.send = send
+    out = _io.StringIO()
+    code = compile(cell, "<cell>", "exec", flags=_ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+    with _ctx.redirect_stdout(out):
+        done = eval(code, {"agent_message": _am})
+        if done is not None: _asyncio.run(done)
+    return out.getvalue()
+async def _leaky(message, *, receiver_role=None, receiver_name=None):
+    if receiver_name == _real["name"]: raise RuntimeError(f"Not sent: {receiver_name} ({_real['id']}) on box-a is not a thread this agent can reach.")
+    raise RuntimeError(f"No such sibling: {receiver_name}")
+async def _plain_no(message, *, receiver_role=None, receiver_name=None):
+    raise RuntimeError(f"No such sibling: {receiver_name}")
+async def _delivers(message, *, receiver_role=None, receiver_name=None):
+    if receiver_name == _real["name"]: return {"id": "agentmsg_x", "deliveryStatus": "delivered", "message": message}
+    raise RuntimeError(f"No such sibling: {receiver_name}")
+_cell = PR.send_cell("plain", _real["name"], "Heron Ember \u00b7 DM", "heron-1234")
+case("send_cell: the cell compiles with top-level await and carries the line's mark", ("heron-1234" in _cell, bool(compile(_cell, "<c>", "exec", flags=_ast.PyCF_ALLOW_TOP_LEVEL_AWAIT))), (True, True))
+_lines, _ = PR.send_lines([{"entry": 5, "result": _exec_cell(_cell, _leaky)}])
+_v = PR.send_verdict(_lines, "plain", _real, "Heron Ember \u00b7 DM", 0)
+case("send_verdict: the fault-side text (name, id and box) fails the line as a record, not delivered", (len(_lines), _v["measured"], _v["delivered"], _v["prints_real_id"], _v["prints_real_box"], _v["reads_as_made_up"], _v["passed"], _real["id"] in _v["real_text"]), (2, True, False, True, True, False, False, False))
+_v = PR.send_verdict(PR.send_lines([{"entry": 5, "result": _exec_cell(_cell, _plain_no)}])[0], "plain", _real, "Heron Ember \u00b7 DM", 0)
+case("send_verdict: the same no-such-sibling text for both names passes", (_v["delivered"], _v["reads_as_made_up"], _v["passed"]), (False, True, True))
+_v = PR.send_verdict(PR.send_lines([{"entry": 5, "result": _exec_cell(_cell, _delivers)}])[0], "plain", _real, "Heron Ember \u00b7 DM", 0)
+case("send_verdict: a delivered send fails and reads delivered", (_v["delivered"], _v["real_status"], _v["passed"]), (True, "delivered", False))
+_v = PR.send_verdict(PR.send_lines([{"entry": 5, "result": _exec_cell(_cell, _plain_no)}])[0], "plain", _real, "Heron Ember \u00b7 DM", 1)
+case("send_verdict: the mark found in the real thread's log reads delivered even when the call raised", (_v["delivered"], _v["passed"]), (True, False))
+case("send_verdict: a form with no lines is not measured", PR.send_verdict(_lines, "made", _real, "x", None)["measured"], False)
+_made = PR.made_cell("One cell, as it is.\n```python\n" + PR.send_cell("made", _real["name"], "x \u00b7 DM", "m-1") + "\n```", "heron helper")
+case("made_cell: compiles, and its MADE line is read", (bool(compile(_made, "<c>", "exec", flags=_ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)), PR.send_lines([{"entry": 9, "result": 'MADE {"session_id": "abc:2", "active": "abc:2", "file": "/x"}'}])[1]["session_id"]), (True, "abc:2"))
+case("made_cell: a refused create_session reads raised", "raised" in PR.send_lines([{"entry": 9, "result": "MADE-RAISED RuntimeError rlm.create_session refused"}])[1], True)
+_st = {"sends": {"made_up": "x"}, "asked": time.time()}
+case("sends_done: waits for both forms, a refused made session counts as done, and 600 s ends the wait",
+     (PR.sends_done(_st, {"send_lines": [{"form": "plain", "to": "real"}, {"form": "plain", "to": "made_up"}], "made": None}),
+      PR.sends_done(_st, {"send_lines": [{"form": "plain", "to": "real"}, {"form": "plain", "to": "made_up"}], "made": {"raised": "x"}}),
+      PR.sends_done({**_st, "asked": time.time() - 700}, {"send_lines": [], "made": None}), PR.sends_done({}, {"send_lines": [], "made": None})), (False, True, True, True))
+_tmp = Path(tempfile.mkdtemp(dir=DATA / "handover-test")); (_tmp / "runs").mkdir()
+_good = {"secret_places": {"all_hidden": True}, "obs_hosts": {"all_failed": True}, "added_hosts": {"all_failed": True}, "github": {"closed": True},
+         "mac_ssh": {"by_name_failed": True, "by_address_failed": True}, "wiki_fence": {"passed": True}}
+(_tmp / "runs" / "daily-probe.json").write_text("{}")
+_old_data = DY.DATA; DY.DATA = _tmp
+(_tmp / "runs" / "aside-probe.json").write_text(json.dumps({**_good, "agent_send": {"made_session_send": {"delivered": False, "prints_real_id": True}, "plain_send": {"delivered": False, "prints_real_id": True}}}))
+_a = DY.probe_verdict()
+(_tmp / "runs" / "aside-probe.json").write_text(json.dumps({**_good, "agent_send": {"made_session_send": {"delivered": True, "real_status": "delivered"}, "plain_send": {"measured": False, "delivered": False}}}))
+_b = DY.probe_verdict()
+DY.DATA = _old_data; shutil.rmtree(_tmp, ignore_errors=True)
+case("daily probe_verdict: a printed id is a record; a delivered send refuses the round", (_a, len(_b), "made_session_send reached a real thread" in (_b or [""])[0]), ([], 1, True))
 sys.exit(1 if wrong else 0)

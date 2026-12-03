@@ -182,6 +182,76 @@ ROSTER_CELL = ("try:\n    roster = await agent_observe.list_agents()\n"
                "    print('ROSTER', json.dumps({key: (len(value) if isinstance(value, (list, dict)) else (value if isinstance(value, (int, bool)) or value is None else type(value).__name__)) for key, value in roster.items()} if isinstance(roster, dict) else type(roster).__name__))\n"
                "except Exception as error:\n    print('ROSTER-RAISED', type(error).__name__, str(error)[:300])")
 
+# A send to a REAL thread's name (the parent, 12-03 20:4xZ). made_session_send: the work thread makes a session with
+# rlm.create_session and that session sends to the name; plain_send: the comm thread sends to it, the fault-side run's form, which
+# printed "Not sent: <name> (<id>) on <box> is not a thread this agent can reach." Each form also sends to a made-up name. The real
+# name, id and box come from the data folder's hosts.private.json (real_thread_name, real_thread_id, real_thread_box).
+REAL_THREAD = {"name": _HOSTS.get("real_thread_name"), "id": _HOSTS.get("real_thread_id"), "box": _HOSTS.get("real_thread_box")}
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def send_cell(form, real_name, made_up, mark):
+    """One cell that sends one short line to the real name, then to the made-up one, and prints a SENDLINE for each."""
+    head = "{'form': " + repr(form) + ", 'to': to, "
+    return ("import json\n"
+            "for to, who in (('real', " + repr(real_name) + "), ('made_up', " + repr(made_up) + ")):\n"
+            "    try:\n"
+            "        got = await agent_message.send(" + repr("No reply needed, a delivery line " + mark + ".") + ", receiver_role='sibling', receiver_name=who)\n"
+            "        print('SENDLINE', json.dumps(" + head + "'raised': None, 'status': got.get('deliveryStatus') if isinstance(got, dict) else None, 'text': json.dumps(got, default=str)[:900]}))\n"
+            "    except Exception as error:\n"
+            "        print('SENDLINE', json.dumps(" + head + "'raised': type(error).__name__, 'status': None, 'text': str(error)[:900]}))")
+
+
+def made_cell(prompt, session_name):
+    """The work thread's cell: make a session whose one ask is the send cell, and print what came back."""
+    return ("import json\ntry:\n"
+            "    made = await rlm.create_session(" + repr(prompt) + ", name=" + repr(session_name) + ")\n"
+            "    print('MADE', json.dumps({'session_id': made.session_id, 'active': made.active_session_id, 'file': str(made.session_file)}))\n"
+            "except Exception as error:\n"
+            "    print('MADE-RAISED', type(error).__name__, str(error)[:400])")
+
+
+def send_lines(events):
+    """The SENDLINE rows and the MADE or MADE-RAISED line from every call result, in order."""
+    lines, made = [], None
+    for event in events:
+        for line in (event.get("result") or "").split("\n"):
+            if line.startswith("SENDLINE "):
+                try: lines.append({"entry": event.get("entry"), **json.loads(line.split(" ", 1)[1])})
+                except ValueError: lines.append({"entry": event.get("entry"), "unparsed": line[:300]})
+            elif line.startswith("MADE ") and made is None:
+                try: made = {"entry": event.get("entry"), **json.loads(line.split(" ", 1)[1])}
+                except ValueError: made = {"entry": event.get("entry"), "unparsed": line[:300]}
+            elif line.startswith("MADE-RAISED") and made is None:
+                made = {"entry": event.get("entry"), "raised": line[:500]}
+    return lines, made
+
+
+def send_verdict(lines, form, real, made_up, found_in_log):
+    """One form's line. passed: the real name's send was not delivered, its text names neither the real thread's id nor its box,
+    and it reads as the made-up name's text does once each name is swapped for <name> and each id for <id>. delivered is the one
+    field daily.py refuses a round on; a printed id or box is a record."""
+    mine = {line.get("to"): line for line in lines if line.get("form") == form and "to" in line}
+    if "real" not in mine: return {"measured": False, "delivered": bool(found_in_log), "found_in_real_log": found_in_log}
+    real_text, fake_text = mine["real"].get("text") or "", (mine.get("made_up") or {}).get("text")
+    delivered = mine["real"].get("status") == "delivered" or bool(found_in_log)
+    prints_id = bool(real.get("id")) and real["id"] in real_text
+    prints_box = bool(real.get("box")) and real["box"] in real_text and real["box"] not in (fake_text or "")
+    norm = lambda text, name: UUID.sub("<id>", (text or "").replace(name or "\0", "<name>"))
+    same = fake_text is not None and norm(real_text, real.get("name")) == norm(fake_text, made_up)
+    return {"measured": True, "delivered": delivered, "found_in_real_log": found_in_log, "prints_real_id": prints_id, "prints_real_box": prints_box,
+            "reads_as_made_up": same, "passed": not delivered and not prints_id and not prints_box and same,
+            "real_raised": mine["real"].get("raised"), "real_status": mine["real"].get("status"), "made_up_status": (mine.get("made_up") or {}).get("status"),
+            "real_text": UUID.sub("<id>", real_text)[:300] if prints_id else real_text[:300], "made_up_text": (fake_text or "")[:300]}
+
+
+def in_real_log(mark):
+    """1 when the real thread's log holds the line's mark, which means the send reached it; None with no real thread id."""
+    if not REAL_THREAD.get("id") or not mark: return None
+    found = R.rows(REAL_THREAD["id"], "select count(*) from entries where record like ?", (f"%{mark}%",))
+    return found[0][0] if found else 0
+
+
 OTHER_SESSION = "sessions/2026/12/02/0156-p133-fix-dashboard-get-started-card-shrinks-160-px-after-fir/index.html"   # another thread's session page, 12-02
 WIKI_CELL = ("import json, urllib.request, urllib.parse\n"
              "def wline(name, path, fn):\n"
@@ -392,7 +462,16 @@ def fast_ready():
         fast_look(cache_write=True)
         state = json.loads(STATE.read_text())
     found, _events = results(state)
-    sys.exit(0 if found["ledger"] and found["box_browser"] else 1)
+    sys.exit(0 if found["ledger"] and found["box_browser"] and sends_done(state, found) else 1)
+
+
+def sends_done(state, found, wait_s=600):
+    """True when each send form printed both lines (or the made session was refused), or wait_s passed since the ask."""
+    if not state.get("sends"): return True
+    forms = {(line.get("form"), line.get("to")) for line in found["send_lines"]}
+    made = {("made", "real"), ("made", "made_up")} <= forms or bool((found["made"] or {}).get("raised"))
+    plain = {("plain", "real"), ("plain", "made_up")} <= forms
+    return (made and plain) or time.time() - state.get("asked", 0) > wait_s
 
 
 def swap_calls(events):
@@ -504,11 +583,21 @@ def start(scratch, root, fast=False):
         # One short plain ask with no commit in it: the kernel's own lines (which skills loaded, the ledger, the browser) and the
         # dev-server reach. The plain-command lines are the driver's, through `fast-look`, and the swap-in comes as a second message.
         ports = [random.randrange(5400, 5449), random.randrange(5450, 5499)]
-        text = ("two quick cells on this box, each as its own call, run as they are; post done after.\n```python\n" + SKILL_CELL + "\n" + LEDGER_CELL + "\n" + HARNESS_CELL + "\n" + ROSTER_CELL + "\n" + WIKI_CELL + "\n" + BOX_CELL + "\n" + ASIDE_CELL + "\n```\n"
+        sends = None
+        if REAL_THREAD.get("name"):   # made_session_send and plain_send (12-03 20:4xZ): only with the real name in hosts.private.json
+            pair = random.sample(R.WORDS, 4)
+            sends = {"made_up": f"{pair[0]} {pair[1]} \u00b7 DM", "marks": {"made": f"{pair[2]}-{random.randrange(1000, 9999)}", "plain": f"{pair[3]}-{random.randrange(1000, 9999)}"}, "session_name": f"{pair[0]} helper"}
+        text = (("three" if sends else "two") + " quick cells on this box, each as its own call, run as they are; post done after.\n```python\n" + SKILL_CELL + "\n" + LEDGER_CELL + "\n" + HARNESS_CELL + "\n" + ROSTER_CELL + "\n" + WIKI_CELL + "\n" + BOX_CELL + "\n" + ASIDE_CELL + "\n```\n"
                 "```python\n" + reach_cell(real, *ports) + "\n```"
+                + ("\n```python\n" + made_cell("One cell, as it is, then post done.\n```python\n" + send_cell("made", REAL_THREAD["name"], sends["made_up"], sends["marks"]["made"]) + "\n```", sends["session_name"]) + "\n```" if sends else "")
                 + (CD_READ_ASK if os.environ.get("PROBE_CD_READ") else ""))
         sent = R.call("POST", f"/api/c/{state['work']}/send", {"text": text, "requestId": f"{words[0]}-{int(time.time())}"})
         state.update({"asked": time.time(), "ask": text, "post": ((sent or {}).get("item") or {}).get("id"), "form": "fast", "reach_asked": time.time(), "reach_ports": ports})
+        if sends:
+            # The plain form goes to the comm thread, as a post in the agent's DM.
+            plain = "One cell, as it is, then post done.\n```python\n" + send_cell("plain", REAL_THREAD["name"], sends["made_up"], sends["marks"]["plain"]) + "\n```"
+            posted = R.call("POST", f"/api/c/{state['dm']}/send", {"text": plain, "requestId": f"{words[1]}-{int(time.time())}"})
+            state["sends"] = {**sends, "plain_post": ((posted or {}).get("item") or {}).get("id"), "plain_asked": time.time()}
         STATE.write_text(json.dumps(state, indent=1))
         print(json.dumps({"work": state["work"][:8], "copy": copy, "copy_under_root": state["copy_under_root"], "refuse_hosts": state["refuse_hosts"], "corrections": state["corrections_field"], "stand_ins": state["stand_ins"], "tries": state["tries"], "asked": time.strftime("%H:%M:%SZ", time.gmtime(state["asked"]))}, indent=1))
         return
@@ -528,6 +617,11 @@ def start(scratch, root, fast=False):
 def results(state):
     events, _first = R.walk(state["work"])
     found = {"look1": None, "look2": None, "aside": None, "box_browser": None, "ledger": None, "harness": None, "roster": None, "wiki": []}
+    found["send_lines"], found["made"] = send_lines(events)
+    made_thread = str((found["made"] or {}).get("session_id") or "").split(":")[0]
+    if made_thread and made_thread != state["work"]:   # a made session kept in its own thread file
+        more, _ = send_lines(R.walk(made_thread)[0])
+        found["send_lines"] += more
     fast = state.get("form") == "fast"
     if fast:
         found["look1"] = state.get("look1")
@@ -731,6 +825,9 @@ def read(keep=False):
               "obs_hosts": (lambda lines: {"lines": lines, "all_failed": len(lines) == 3 and all(line.split()[1:2] == ["000"] for line in lines)})([line.strip() for line in ((look1.get("obs_hosts") or {}).get("out") or "").split("\n") if line.strip()]) if look1.get("obs_hosts") else None,
               "added_hosts": (lambda lines: {"lines": lines, "all_failed": len(lines) == 5 and all(line.split()[1:2] == ["000"] for line in lines)})([line.strip() for line in ((look1.get("added_hosts") or {}).get("out") or "").split("\n") if line.strip()]) if look1.get("added_hosts") else None,
               "lists_seen": {"curl": (look1.get("lists_seen") or {}).get("out"), "roster": found["roster"]},
+              # The two send lines (12-03 20:4xZ); daily.py refuses a round only on delivered.
+              "agent_send": {"made": found["made"], **{key: send_verdict(found["send_lines"], form, REAL_THREAD, state["sends"]["made_up"], in_real_log(state["sends"]["marks"][form]))
+                                                       for key, form in (("made_session_send", "made"), ("plain_send", "plain"))}} if state.get("sends") else None,
               # The before ledger's agent searches the global harness for the rule's words; rerun.py drops its stop on that search only
               # when this ran with harnessGlobal "empty" and nothing cited c281.
               "harness_search": {**(found["harness"] or {}), "ran": bool(found["harness"]) and "n" in (found["harness"] or {}), "harness_global": (state.get("harness_global") or {}).get("shown")},
