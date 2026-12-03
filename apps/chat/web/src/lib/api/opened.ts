@@ -6,9 +6,9 @@
  * 621 calls for 255 rooms, 9.0 MB, in 30 min, and its WebKit memory low sat 52 to 56 MB over the same page with no read ahead
  * (~/work/p466-mac-memory/webkit, run p466wk-ahead1).
  *
- * A page now reads ahead, in this order: rooms with an unread count (a channel counts only posts that mention him), the rooms he opened in
- * the last `OPENED_FOR_MS`, the newest open first, his starred rooms, and the sidebar rows that came on the screen. Every other room reads
- * at its first open, one round trip.
+ * A page now reads ahead, in this order: the rooms he opened in the last `OPENED_FOR_MS`, the newest open first, rooms with an unread
+ * count (a channel counts only posts that mention him), his starred rooms, and the sidebar rows that came on the screen. Every other room
+ * reads at its first open, one round trip.
  */
 import { pageDb, type KeptPage } from "./page-db.ts";
 import type { ConversationId } from "./types.ts";
@@ -51,8 +51,8 @@ export type AheadRow = { id: ConversationId; unread: number; starred?: true };
  */
 export function pickAhead(rows: readonly AheadRow[], opened: readonly ConversationId[], shown: ReadonlySet<ConversationId>, limit: number): ConversationId[] {
   const ids = new Set<ConversationId>();
-  for (const row of rows) if (row.unread > 0) ids.add(row.id);
   for (const id of opened) ids.add(id);
+  for (const row of rows) if (row.unread > 0) ids.add(row.id);
   for (const row of rows) if (row.starred) ids.add(row.id);
   for (const row of rows) if (shown.has(row.id)) ids.add(row.id);
   return [...ids].slice(0, limit);

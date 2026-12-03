@@ -6,7 +6,7 @@ const { noteOpened, openedRooms, OPENED_FOR_MS, pickAhead, restoreOpened } = awa
 const DAY = 24 * 3_600_000;
 const rows = Array.from({ length: 44 }, (_, i) => ({ id: `ch_${String(i).padStart(2, "0")}`, unread: 0 }));
 
-test("a page whose week of opens names N rooms reads ahead those N, the unread and starred ones, and the rows it showed, not every sidebar room", () => {
+test("a page whose week of opens names N rooms reads ahead those N first, then the unread and starred ones, and the rows it showed, not every sidebar room", () => {
   const now = 100 * DAY;
   restoreOpened([
     { cache: "opened", key: "ch_05", at: now - 2 * DAY, value: true },
@@ -20,9 +20,9 @@ test("a page whose week of opens names N rooms reads ahead those N, the unread a
 
   const sidebar = rows.map(row => (row.id === "ch_20" ? { ...row, unread: 2 } : row.id === "ch_40" ? { ...row, starred: true as const } : row));
   const picked = pickAhead(sidebar, opened, new Set(["ch_00", "ch_01", "ch_09"]), 60);
-  assert.deepEqual(picked, ["ch_20", "ch_09", "6fad56ba-ba2b-466e-861c-5353feccb5c3", "ch_05", "ch_40", "ch_00", "ch_01"]);
+  assert.deepEqual(picked, ["ch_09", "6fad56ba-ba2b-466e-861c-5353feccb5c3", "ch_05", "ch_20", "ch_40", "ch_00", "ch_01"]);
   assert.ok(picked.length < sidebar.length / 4, `${picked.length} of ${sidebar.length} sidebar rooms`);
-  assert.deepEqual(pickAhead(sidebar, opened, new Set(), 2), ["ch_20", "ch_09"], "at most the limit, the unread first");
+  assert.deepEqual(pickAhead(sidebar, opened, new Set(), 2), ["ch_09", "6fad56ba-ba2b-466e-861c-5353feccb5c3"], "at most the limit, the opened first");
 });
 
 test("a first open adds its room to the week's opens, and a second open within the week only moves it to the front", () => {

@@ -1244,8 +1244,11 @@ function boardsAhead(agents: readonly AgentSummary[] = global.agents): void {
 const rooms = new ReadAhead(warmTimeline(), viewingTimeline, id => current.has(id));
 /** The sidebar rows that came on the screen since the page loaded (`sidebarRowShown`). */
 const rowsShown = new Set<ConversationId>();
+/** Whether the rooms read ahead name a job or work thread, whose activity the jobs and agents lists carry (`liveJobsAhead`). */
+let aheadJobs = false;
 function roomsAhead(sidebar: Sidebar | null = global.sidebar): void {
-  if (!sidebar) return;
+  // Before the socket's hello a read could not be kept current (`readWhileFollowed`), and the hello reads ahead itself.
+  if (!sidebar || !live.greeted) return;
   const rows = new Map([...sidebar.solo, ...sidebar.channels, ...sidebar.dms].map(room => [room.id, room]));
   const ahead = (id: ConversationId): Ahead | undefined => {
     const room = rows.get(id) ?? global.conversationsById.get(id);
@@ -1254,6 +1257,7 @@ function roomsAhead(sidebar: Sidebar | null = global.sidebar): void {
     return job && !job.archived ? { id, at: job.updatedAt, status: job.status } : undefined;
   };
   const wanted = reachable(pickAhead([...rows.values()], openedRooms(), rowsShown, ROOMS_AHEAD).flatMap(id => ahead(id) ?? []));
+  aheadJobs = wanted.some(room => !rows.has(room.id));
   rooms.want(wanted);
   follow("rooms", wanted.map(room => room.id));
 }
@@ -1398,9 +1402,12 @@ function jobsAhead(items: readonly Item[]): void {
   jobsWanted();
 }
 
-/** The jobs list changed: a job or work thread he opened this week reads ahead with its newest activity. */
+/**
+ * The jobs list changed: a job or work thread he opened this week reads ahead with its newest activity. With none such the pick is left
+ * alone, since a job's change moves no sidebar row: on 12-02 a page that ran the pick at every list change made 297 of its Maps a minute.
+ */
 function liveJobsAhead(_list: readonly AgentSummary[]): void {
-  roomsAhead();
+  if (aheadJobs) roomsAhead();
 }
 
 /** The seq of the newest thread reply that the root posts among `items` show in their pills, or -1 when they show none. */
