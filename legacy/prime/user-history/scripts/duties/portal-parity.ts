@@ -200,10 +200,12 @@ export const JOB = " job";
 export const baseOp = (op: string) => op.endsWith(JOB) ? op.slice(0, -JOB.length) : op;
 /**
  * The job-mode request of an operation: its docs example with max_pages 2. The docs say "The default request creates a durable job (202).
- * Use max_pages=1 for one synchronous Page response (200)" (GET /v1/instagram/user_feed), so 2 is the smallest job.
+ * Use max_pages=1 for one synchronous Page response (200)" (GET /v1/instagram/user_feed), so 2 is the smallest job. It reads at the docs
+ * default freshness, because "cached=cache_only reads one saved page per request".
  */
 export function jobRequest(request: ProbeRequest): ProbeRequest {
-  return { ...request, query: { ...request.query, max_pages: "2" } };
+  const { query } = unstored(request);
+  return { ...request, query: { ...query, max_pages: "2" } };
 }
 /** Operations whose path id comes from an earlier answer in the same run. */
 export const CHAINED = /\{(job_id|snapshot_id)\}/;
@@ -460,6 +462,7 @@ export function buildRequest(op: string, operation: Operation, ids: Record<strin
       if (first) query[first.name] = String(exampleOf(first));
     }
   }
+  Object.assign(query, storedQuery(params, query));
   if (!operation.requestBody) return { method, path, query };
   const content = operation.requestBody.content?.["application/json"];
   const body = content?.example ?? Object.values(content?.examples ?? {})[0]?.value ?? content?.schema?.example;
@@ -467,10 +470,51 @@ export function buildRequest(op: string, operation: Operation, ids: Record<strin
 }
 
 /**
+ * The stored-read value of each freshness input the docs list: `cached` on a /v1 or /v2/raw read and `max_age` on a /v2 select endpoint.
+ * d2 runs once a day at 00:00Z and `cached=auto` serves only a read saved in the last 24 h, so each run found the last run's reads just
+ * past that age and read them live through GeoNode: on 12-03 the staging run read 64 routes live for 16.2 MB and the prod run 68 for
+ * 14.6 MB (product.usage_events wire_bytes of org_duty_parity_1796256012912_* and org_virev_d2_monitoring). A stored answer still runs
+ * the portal's wrapper, billing and body shape, which is what d2 compares, and the run reads live only what nothing has stored (storedFirst).
+ */
+export const STORED_READ: Readonly<Record<string, string>> = { cached: "cache_only", max_age: "any" };
+
+/** The stored-read inputs a request lacks among those its operation documents, leaving out `cached` when it walks past one page. */
+export function storedQuery(params: readonly Param[], query: Readonly<Record<string, string>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const param of params) {
+    const value = STORED_READ[param.name];
+    if (param.in !== "query" || value === undefined || param.name in query) continue;
+    // The docs say "cached=cache_only reads one saved page per request: omit max_pages or pass 1".
+    if (param.name === "cached" && Number(query.max_pages ?? 1) > 1) continue;
+    out[param.name] = value;
+  }
+  return out;
+}
+
+/** The request with the stored-read inputs that storedQuery added taken out, so it reads at the docs default (auto, 24h). */
+export function unstored(request: ProbeRequest): ProbeRequest {
+  const query = Object.fromEntries(Object.entries(request.query).filter(([name, value]) => STORED_READ[name] !== value));
+  return { ...request, query };
+}
+
+/**
+ * Sends a request with its stored-read inputs, and sends it again at the docs default when the answer is 404 not_cached, as the docs tell
+ * a caller ("call again with cached=auto to fetch it"). Only that second call can read the platform.
+ */
+export async function storedFirst<A extends ProbeResult>(send: (request: ProbeRequest, note: string) => Promise<A>, request: ProbeRequest, note: string): Promise<A> {
+  const first = await send(request, note);
+  const fresh = unstored(request);
+  if (first.status !== 404 || first.code !== NOT_CACHED || Object.keys(fresh.query).length === Object.keys(request.query).length) return first;
+  return send(fresh, `${note}, read at the default freshness because nothing was stored`);
+}
+
+/**
  * The portal's code for the crawler's 503 fleet_exhausted: every logged-in reader the crawler may spend on the read is busy
  * (apps/api-portal/src/lib/server/gateway.ts), so the fix is in the crawler's reader fleet, not the portal.
  */
 const CRAWLER_CAPACITY = "capacity_exhausted";
+/** The 404 code of a stored read that found nothing saved (`cached=cache_only` or `max_age=any`). */
+const NOT_CACHED = "not_cached";
 /**
  * The portal's 503 on job results when a closed crawl route, such as the Instagram feed breaker, failed the job (auto-sns-agent
  * 2a71670a01, apps/api-portal/src/lib/server/crawl-jobs.ts): the fix is in the crawler.
@@ -1076,7 +1120,7 @@ async function probeEnv(target: ProbeTarget, routes: readonly Route[]): Promise<
     return result;
   };
   const call = async (org: Org, op: string, request: ProbeRequest, note: string): Promise<Answer> => {
-    const result = await againOnRetry(() => once(org, op, request, note));
+    const result = await storedFirst((sent, said) => againOnRetry(() => once(org, op, sent, said)), request, note);
     if (!target.spend) return result;
     const costUsd = money((result.body as { meta?: { cost?: unknown } } | null)?.meta?.cost);
     target.spend.usd += costUsd;
@@ -1152,10 +1196,14 @@ async function probeEnv(target: ProbeTarget, routes: readonly Route[]): Promise<
   // The chained calls wait for page 1 only, so a slow page 2 does not hold them.
   const pageTwo = new Map<string, ProbeResult & { body: unknown }>();
   const pageTwoRuns: Promise<void>[] = [];
+  // A chain source reads at the docs default, because the token its answer hands on expires: a Facebook expansion_token 7 days after
+  // post_comments issues it (QUERY_CHAINS), and a stored answer can be older than that.
+  const chainSources = new Set(fedLater.map(([op]) => chainOf(op, all)!.from));
   const phase1Run = Promise.all(first.map(async ([op, operation], index) => {
     const before = preset(op);
     if (before) return before;
-    const request = buildRequest(op, operation);
+    const built = buildRequest(op, operation);
+    const request = "missing" in built || !chainSources.has(op) ? built : unstored(built);
     if ("missing" in request) return { op, verdict: "unprobed" as const, status: 0, ms: 0, note: request.missing, body: null };
     const org = orgs[index % orgs.length]!;
     const answer = await call(org, op, request, "docs example");
