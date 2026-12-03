@@ -1,12 +1,13 @@
 // Writes no screen can make on a throwaway target. The New agent and New channel dialogs make real agents and rooms the owner would see,
 // the sidebar layout is his own, and the old-settings import runs once per browser. So this group makes each call from the page itself,
 // on the same HTTP/2 connection and link as his clicks, with the body the dialog sends plus test: true, or with a body that changes nothing:
-//   POST /api/agents {name, test: true}, a hidden test agent, as the New agent dialog's create.
+//   POST /api/agents {name, brief, test: true}, a hidden test agent, as the New agent dialog's create.
 //   POST /api/rooms {kind: "channel", name, test: true}, a hidden test channel, as the New channel dialog's create.
 //   PUT /api/sidebar/layout with the layout GET /api/sidebar just gave, so his sections stay as they are.
 //   POST /api/owner-settings/import {}, which merges nothing into his settings.
 // The page posts no timing line for a call it did not make through its client, so each wait goes into the walk as a "timing" mark,
 // measured from the call to its answer's body, and score.mjs reads those marks as lines.
+const BRIEF = "A builder agent for this repo. It takes asks from its DM and plans each change.\nIt builds the change in its home checkout and reports what changed and what it checked.";
 export default async function run({ page, mark, reps, settle }) {
   const call = (method, path, body) => page.evaluate(async ({ method, path, body }) => {
     const t0 = performance.now();
@@ -25,7 +26,7 @@ export default async function run({ page, mark, reps, settle }) {
   };
   const n = Math.min(reps, 5);
   const stamp = Date.now().toString(36);
-  for (let i = 0; i < n; i++) await timed("/api/agents", "POST", "/api/agents", { name: `sweep create ${stamp} ${i}`, test: true });
+  for (let i = 0; i < n; i++) await timed("/api/agents", "POST", "/api/agents", { name: `sweep create ${stamp} ${i}`, test: true, brief: BRIEF });
   for (let i = 0; i < n; i++) await timed("/api/rooms", "POST", "/api/rooms", { kind: "channel", name: `sweep-create-${stamp}-${i}`, test: true });
   for (let i = 0; i < reps; i++) {
     const sidebar = JSON.parse((await call("GET", "/api/sidebar")).text);

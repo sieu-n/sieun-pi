@@ -68,7 +68,8 @@ async function call(method, path, body) {
 }
 
 const stamp = `${new Date().toISOString().slice(5, 19).replace(/[-T:]/g, "")}${Math.random().toString(36).slice(2, 4)}`;
-const agent = values.agent ? { id: values.agent } : await call("POST", "/api/agents", { name: `blind lapsed ${stamp}`, test: true, cwd });
+const BRIEF = "A builder agent for this repo. It takes asks from its DM and plans each change.\nIt builds the change in its home checkout and reports what changed and what it checked.";
+const agent = values.agent ? { id: values.agent } : await call("POST", "/api/agents", { name: `blind lapsed ${stamp}`, test: true, cwd, brief: BRIEF });
 const room = values.room ?? (await call("POST", "/api/rooms", { kind: "channel", name: `blind-lapsed-${stamp}`, agenda: "", members: [agent.id], test: true })).id;
 console.log(`agent ${agent.id} room ${room} cwd ${cwd}`);
 

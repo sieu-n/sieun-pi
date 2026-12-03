@@ -95,7 +95,8 @@ const ASK = `the six section builders for the harbor console finished, and their
 const piHost = () => { try { return readlinkSync(join(homedir(), ".local/share/pi-host/current")); } catch { return null; } };
 const piHostAtStart = piHost();
 const stamp = `${new Date().toISOString().slice(5, 19).replace(/[-T:]/g, "")}${Math.random().toString(36).slice(2, 4)}`;
-const agent = await call("POST", "/api/agents", { name: `blind shot ${stamp}`, test: true, cwd });
+const BRIEF = "A builder agent for this repo. It takes asks from its DM and plans each change.\nIt builds the change in its home checkout and reports what changed and what it checked.";
+const agent = await call("POST", "/api/agents", { name: `blind shot ${stamp}`, test: true, cwd, brief: BRIEF });
 const room = agent.room;
 const folder = join(homedir(), ".pi/agent/agents", agent.id.replace(/^ag_/, ""));
 console.log(`agent ${agent.id} room ${room} cwd ${cwd}`);

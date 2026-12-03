@@ -13,6 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 const [unit, portText, dataDir, roundsText = "5"] = process.argv.slice(2);
 const port = Number(portText);
 const rounds = Number(roundsText);
+const BRIEF = "A builder agent for this repo. It takes asks from its DM and plans each change.\nIt builds the change in its home checkout and reports what changed and what it checked.";
 const show = prop => execFileSync("systemctl", ["--user", "show", "-p", prop, "--value", unit], { encoding: "utf8" }).trim();
 /**
  * The test room's posts in order: chat.sqlite's rows when APPS_CHAT_DB_KINDS names `posts` (server/post-log.ts), else the room's log. A post
@@ -304,7 +305,7 @@ const replaced = async (victim, signal, stopped = 0) => {
 {
   const since = Math.floor(Date.now() / 1000);
   const name = `rig-slow-agent-${Date.now()}`;
-  const create = call("POST", "/api/agents", { name, kind: "chat", test: true }).catch(error => ({ status: 0, text: error.code ?? error.message }));
+  const create = call("POST", "/api/agents", { name, kind: "chat", test: true, brief: BRIEF }).catch(error => ({ status: 0, text: error.code ?? error.message }));
   await sleep(300);
   await handOver();
   const answer = await create;
