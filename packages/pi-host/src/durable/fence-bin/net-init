@@ -1,9 +1,11 @@
 #!/usr/bin/python3
-# The first process of a test agent's fenced command on Linux (fence.ts): the command has a network namespace of its own with only a
-# loopback, and this process forwards two of its ports to pi-host's sockets outside (fence-net.ts): the chat server's port, whose calls the
-# proxy marks as this test agent's, and the egress proxy's port, which reaches public addresses only. It then runs the command, passes on
-# the signals it gets, and exits with the command's status.
+# The first process of an agent's command on Linux (pi-host fence.ts), which the agent can read at /run/init.d/net: the command has a
+# network namespace of its own with only a loopback, and this process forwards two of its ports to pi-host's sockets outside
+# (fence-net.ts): the chat server's port, whose calls the proxy marks as this agent's, and the egress proxy's port, which reaches public
+# addresses only. It then runs the command, passes on the signals it gets, and exits with the command's status.
+# As process 1 of a fence with its own process table it also reaps every orphan, and with only `-- COMMAND` it forwards no port.
 # usage: net-init CHAT_SOCKET CHAT_PORT PROXY_SOCKET PROXY_PORT -- COMMAND [ARGS...]
+#        net-init -- COMMAND [ARGS...]
 import os
 import signal
 import socket
@@ -74,12 +76,15 @@ def listen(port, path):
 
 def main():
     args = sys.argv[1:]
-    if len(args) < 6 or args[4] != "--":
+    if len(args) >= 2 and args[0] == "--":
+        command = args[1:]
+    elif len(args) >= 6 and args[4] == "--":
+        chat, chat_port, proxy, proxy_port, command = args[0], int(args[1]), args[2], int(args[3]), args[5:]
+        listen(chat_port, chat)
+        listen(proxy_port, proxy)
+    else:
         sys.stderr.write("usage: net-init CHAT_SOCKET CHAT_PORT PROXY_SOCKET PROXY_PORT -- COMMAND [ARGS...]\n")
         return 2
-    chat, chat_port, proxy, proxy_port, command = args[0], int(args[1]), args[2], int(args[3]), args[5:]
-    listen(chat_port, chat)
-    listen(proxy_port, proxy)
     try:
         child = subprocess.Popen(command)
     except OSError as error:
@@ -87,12 +92,16 @@ def main():
         return 127
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT, signal.SIGUSR1, signal.SIGUSR2):
         signal.signal(number, lambda got, _frame: child.send_signal(got))
+    # Every child that ends, the command or an orphan handed to process 1, until the command ends.
     while True:
         try:
-            code = child.wait()
-            break
+            pid, status = os.waitpid(-1, 0)
         except InterruptedError:
             continue
+        if pid == child.pid:
+            code = os.waitstatus_to_exitcode(status)
+            child.returncode = code
+            break
     return 128 - code if code < 0 else code
 
 
