@@ -5,6 +5,7 @@ import { CODE_PREFIX, getMirrorFiles, inspectWikiFile, readWikiFile, type Mirror
 import { metaDescription, type WikiMeta } from './wiki-frontmatter';
 import { ARTIFACT_HEAD_BYTES, artifactHead, artifactStub, isSessionArtifact, isSessionPath, listSessionLogs } from './session-artifact-index';
 import { diskPath, mounts, wikiPathOf } from './wiki-mounts';
+import { maskDiskTokens } from './disk-tokens';
 import { wikiConfig } from '../wiki-config.mjs';
 import { PAGE_READ_CAP } from '../../../scripts/read-cap.mjs';
 import { FolderIndex } from './wiki-folders';
@@ -722,6 +723,8 @@ async function readContentChange(filename: string, changes: PageChanges): Promis
 	} catch (error) {
 		if (!isMissing(error)) throw error;
 	}
+	// Every file a watched folder reports, data files too: a page's extension rules leave out .json and .log, which hold dumps.
+	if (info?.isFile()) void maskDiskTokens(fullPath, wikiPath, info);
 	if (info?.isFile() && !shouldSkip(wikiPath)) {
 		if (folders.has(wikiPath)) removeUnder(wikiPath, changes); // a folder replaced by a file
 		const page = (await readSummaries([{ fullPath, wikiPath }])).get(wikiPath);
@@ -731,7 +734,9 @@ async function readContentChange(filename: string, changes: PageChanges): Promis
 		if (shouldSkip(wikiPath, true)) return;
 		// A folder created or moved in: its files may arrive as one event for the folder. The walk is diffed
 		// against the pages stored under it, and an unchanged file keeps its memoized summary.
-		const pages = await readSummaries(asContentFiles(await walkContent(fullPath)));
+		const files = await walkContent(fullPath);
+		for (const file of files) void lstat(file).then((stat) => maskDiskTokens(file, toContentPath(file), stat), () => {});
+		const pages = await readSummaries(asContentFiles(files));
 		const prefix = `${wikiPath}/`;
 		for (const pagePath of [...folders.pagesUnder(wikiPath), ...changes.keys()]) {
 			if (pagePath.startsWith(prefix) && !pages.has(pagePath)) changes.set(pagePath, null);
