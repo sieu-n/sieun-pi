@@ -255,6 +255,34 @@ test("a recall waits past the pool slot's retry error for the answer", async () 
   }
 });
 
+test("a recall's wait counts only the time its thread is awake, so a long sleep on pi-pool's slot still gets the answer", async () => {
+  const agentsDir = mkdtempSync(join(root, "agents-"));
+  let polls = 0;
+  const server = await stub({
+    items: () => (++polls < 30 ? [{ kind: "turn", live: true }] : [{ kind: "turn", live: false, text: "1. No." }]),
+    status: () => (polls < 30 ? "sleeping" : "idle"),
+  });
+  try {
+    const result = await recall(server.url, agentsDir, record, questions, "s1", { waitMs: 100, pollMs: 10, wallMs: 60_000 });
+    assert.equal(result.error, undefined);
+    assert.equal(result.reply, "1. No.");
+  } finally {
+    server.close();
+  }
+});
+
+test("a recall that sleeps past its wall time ends unanswered and says how long it slept", async () => {
+  const agentsDir = mkdtempSync(join(root, "agents-"));
+  const server = await stub({ items: () => [{ kind: "turn", live: true }], status: () => "sleeping" });
+  try {
+    const result = await recall(server.url, agentsDir, record, questions, "s1", { waitMs: 60_000, pollMs: 10, wallMs: 100 });
+    assert.match(result.error ?? "", /^no answer within 0 s, 0 s of it asleep on pi-pool's slot/);
+    assert.equal(result.unanswered, true);
+  } finally {
+    server.close();
+  }
+});
+
 test("an idle thread's turn with no text, post, stop or error reads empty; one that works or answers does not", () => {
   assert.equal(emptyTurn([ask, { kind: "turn", live: false, text: "", sent: [] }], "idle"), true);
   assert.equal(emptyTurn([ask, { kind: "turn", live: false, text: "" }], "working"), false);

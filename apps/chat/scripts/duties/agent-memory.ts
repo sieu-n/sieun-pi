@@ -67,6 +67,12 @@ const DAY_MS = 86_400_000;
  * limit until 22:44Z and 22:46Z, so pi-pool parked the seo and vent sessions for 754 s and 874 s, and vent answered 898 s after its send.
  */
 const ANSWER_WAIT_MS = 20 * 60_000;
+/**
+ * The longest a recall waits from its send, sleeping time included. ANSWER_WAIT_MS counts only the polls where the thread is not sleeping,
+ * because pi-pool's slot wait is no part of the answer. On 12-03 the 16 recall sessions sent at 22:31Z slept on pi-pool's slots until the
+ * 20 min wait ran out at 22:51Z, and pi-pool had booked their slots up to 23:40Z, 69 min after the send; 11-28 and 11-30 ended the same way.
+ */
+const RECALL_WALL_MS = 90 * 60_000;
 const POLL_MS = 5_000;
 /**
  * How long a recall's newest turn may read over and empty (`emptyTurn`) before the recall ends with EMPTY_TURN. A fresh thread read that
@@ -358,7 +364,7 @@ export async function sweepRecallAgents(server: string, agentsDir: string, opts:
  * running out.
  */
 export async function recall(server: string, agentsDir: string, record: AgentRecord, questions: readonly Question[], stamp: string,
-  timing: { waitMs: number; pollMs: number; settleMs?: number } = { waitMs: ANSWER_WAIT_MS, pollMs: POLL_MS }): Promise<{ reply: string; seconds: number; cost?: number; thread?: string; error?: string; unanswered?: true }> {
+  timing: { waitMs: number; pollMs: number; settleMs?: number; wallMs?: number } = { waitMs: ANSWER_WAIT_MS, pollMs: POLL_MS }): Promise<{ reply: string; seconds: number; cost?: number; thread?: string; error?: string; unanswered?: true }> {
   const started = Date.now();
   let made: Made | undefined;
   const cwd = record.home && existsSync(record.home) ? realpathSync(record.home) : undefined;
@@ -376,6 +382,9 @@ export async function recall(server: string, agentsDir: string, record: AgentRec
     await call(server, "POST", `/api/c/${made.thread}/send`, { text, requestId: `memory-recall-${record.slug}-${stamp}` });
     const settleMs = timing.settleMs ?? EMPTY_SETTLE_MS;
     let emptySince: number | undefined;
+    // The time the thread was not sleeping on pi-pool's account slot, which is what waitMs limits; a failed poll counts as awake.
+    let awakeMs = 0;
+    let polledAt = Date.now();
     for (;;) {
       await sleep(timing.pollMs);
       // A failed poll is read again on the next one: on 11-22 a pi-host restart at 05:28 UTC answered 500 "pi-host is shutting down"
@@ -391,9 +400,14 @@ export async function recall(server: string, agentsDir: string, record: AgentRec
         const error = `${EMPTY_TURN}: the turn ended with no text, post, stop or error and stayed so for ${Math.round(settleMs / 1000)} s`;
         return { reply: "", seconds: Math.round((Date.now() - started) / 1000), thread: made.thread, error };
       }
-      if (Date.now() - started > timing.waitMs) {
+      const now = Date.now();
+      if (polled instanceof Error || polled[1].summary.status !== "sleeping") awakeMs += now - polledAt;
+      polledAt = now;
+      const wallMs = timing.wallMs ?? RECALL_WALL_MS;
+      if (awakeMs > timing.waitMs || now - started > wallMs) {
         const last = polled instanceof Error ? `, last poll ${polled.message.slice(0, 160)}` : "";
-        return { reply: "", seconds: Math.round((Date.now() - started) / 1000), thread: made.thread, error: `${NO_ANSWER} ${Math.round(timing.waitMs / 1000)} s${last}`, unanswered: true };
+        const why = awakeMs > timing.waitMs ? `${Math.round(timing.waitMs / 1000)} s awake` : `${Math.round(wallMs / 1000)} s, ${Math.round((now - started - awakeMs) / 1000)} s of it asleep on pi-pool's slot`;
+        return { reply: "", seconds: Math.round((now - started) / 1000), thread: made.thread, error: `${NO_ANSWER} ${why}${last}`, unanswered: true };
       }
     }
   } catch (error) {
