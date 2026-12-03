@@ -29,7 +29,12 @@ test("the Prompt tab shows each thread kind's whole prompt with its size, folded
   // 20.9 s at box load 184 to 439 on 11-29, where the other runs took 4 to 13 s in all. knowledge.spec.ts gives the same start 90 s.
   test.setTimeout(90_000);
   const path = `/api/agents/${encodeURIComponent(agent.id)}/prompt`;
-  const kinds = async () => ((await (await request.get(`${path}/outline`)).json()) as Outline).kinds.map((k) => k.kind);
+  // A failed build answers with its reason, such as no platform role holder in the fixture (p546), and the spec prints it.
+  const kinds = async () => {
+    const read = await request.get(`${path}/outline`);
+    expect(read.ok(), await read.text()).toBeTruthy();
+    return ((await read.json()) as Outline).kinds.map((k) => k.kind);
+  };
   await kinds();
   // POST /api/agents answers before the agent's DM comm thread is made: one thread list read and a pass later (app.ts `ensureComms`), 14 ms
   // alone and 343 to 1,314 ms in a folder run on 11-29, and a prompt built before it has no comm kind. Each outline read builds, so the
