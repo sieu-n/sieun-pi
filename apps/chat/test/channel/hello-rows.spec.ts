@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { bucketOf } from "../../web/src/lib/api/shared/hello-buckets.ts";
+import { entryDigests, partDigest, type PartDelta } from "../../web/src/lib/api/shared/hello-parts.ts";
+import type { AgentSummary } from "../../web/src/lib/api/types.ts";
 import { tag } from "./helpers.ts";
 
 /**
@@ -11,7 +13,7 @@ import { tag } from "./helpers.ts";
  * The route passes the page nothing but pongs while a room gets a post, so the page misses the room's row event, and then closes the
  * socket, as a lossy link ends it.
  */
-type Hello = { type: "hello"; n?: number; same?: string[]; sidebar?: unknown; agents?: unknown; times?: unknown; partial?: { jobs?: number[]; conversations?: number[] }; rows?: { jobs?: Record<string, string>; conversations?: Record<string, string> }; conversations: { id: string }[] };
+type Hello = { type: "hello"; n?: number; rest?: true; same?: string[]; sidebar?: unknown; agents?: unknown; times?: unknown; delta?: PartDelta; partial?: { jobs?: number[]; conversations?: number[] }; rows?: { jobs?: Record<string, string>; conversations?: Record<string, string> }; conversations: { id: string }[] };
 type Socket = { url: string; hello?: Hello; sent: string[]; got: string[]; missed: string[]; close: () => void };
 
 async function rig(page: Page, tamper?: (hello: Hello) => Hello): Promise<{ sockets: Socket[]; mute: (on: boolean) => void }> {
@@ -47,12 +49,22 @@ async function rig(page: Page, tamper?: (hello: Hello) => Hello): Promise<{ sock
 }
 
 /** Loads the page, posts to a new room while no socket passes the page the row event, then closes the socket; returns the socket after. */
+/**
+ * Waits until the page holds the whole lists: a page that loads with none gets a first cut (`rest`) and asks for the rest once his calls
+ * are done, and a socket that drops before then names no mark. At box load 187 on 12-03 a case dropped its socket before the rest came.
+ */
+async function wholeLists(sockets: readonly Socket[]): Promise<void> {
+  await expect.poll(() => sockets.some(socket => (socket.hello && !socket.hello.rest) || socket.got.some(text => text.startsWith('{"type":"lists"'))),
+    { timeout: 60_000, message: "the page got the whole lists" }).toBe(true);
+}
+
 async function missOnePost(page: Page, request: Parameters<Parameters<typeof test>[2]>[0]["request"], tamper?: (hello: Hello) => Hello) {
   const room = ((await (await request.post("/api/rooms", { data: { name: `hello-rows-${tag()}`, kind: "channel" } })).json()) as { id: string }).id;
   const { sockets, mute } = await rig(page, tamper);
   await page.goto("/");
   await expect.poll(() => sockets[0]?.hello !== undefined, { timeout: 30_000 }).toBe(true);
   await expect(page.getByRole("navigation", { name: "Conversations" })).toBeVisible({ timeout: 30_000 });
+  await wholeLists(sockets);
   await page.waitForTimeout(1_000);
   const first = sockets.at(-1)!;
   mute(true);
@@ -66,6 +78,26 @@ async function missOnePost(page: Page, request: Parameters<Parameters<typeof tes
   const next = sockets.slice(opened).find(socket => socket.hello)!;
   expect(new URL(next.url).searchParams.get("n"), `the reopen names its last row event; hello keys ${Object.keys(next.hello!).join(",")}`).toMatch(/\.\d+$/);
   return { room, first, next };
+}
+
+
+/**
+ * Checks a hello against the digests the page named on its socket's address: each part in `same` is left out, and each part, agent or
+ * time that comes differs from the page's (shared/hello-parts.ts). Other specs on the same server add rooms and the page's agents can sit
+ * in another order than the server's, so a case reads the hello's own fields; until 12-03 a case counted the sidebar's links and failed
+ * when another case added a room.
+ */
+function onlyDiffering(hello: Hello, url: URLSearchParams): void {
+  const same = hello.same ?? [];
+  for (const part of same) expect(part in hello, `${part} is not sent`).toBe(false);
+  for (const part of ["agents", "times"]) expect(part in hello, `${part} go as a delta, never whole`).toBe(false);
+  if (!same.includes("sidebar")) expect(partDigest("sidebar", hello.sidebar), "the sidebar comes only when it differs").not.toBe(url.get("sd"));
+  const held = (param: string) => new Set(url.get(param)!.match(/.{8}/g));
+  const agents = (hello.delta?.agents ?? []).filter(entry => typeof entry !== "string") as AgentSummary[];
+  const heldAgents = held("ae");
+  for (const [at, digest] of entryDigests("agents", agents).entries()) expect(heldAgents.has(digest), `${agents[at]!.id} comes only when it differs`).toBe(false);
+  const heldTimes = held("te");
+  for (const digest of entryDigests("times", hello.delta?.times?.set ?? {})) expect(heldTimes.has(digest), "a time comes only when it differs").toBe(false);
 }
 
 test("a socket that opens again after a drop names its last row event, and its hello carries only the rows changed since", async ({ page, request }) => {
@@ -94,7 +126,7 @@ test("a bucket whose digest still differs after the rows goes in is asked for wh
   await expect.poll(() => next.got.some(text => text.startsWith('{"type":"buckets"')), { timeout: 10_000 }).toBe(true);
 });
 
-test("a socket that opens again with nothing changed gets no sidebar or agents back, and the page keeps its own", async ({ page }) => {
+test("a socket that opens again gets back only the parts that differ from the page's, and the page keeps its own", async ({ page }) => {
   // Until 12-03 every hello carried the sidebar, the agents and the thread times: 52,375 characters on live with no changed row
   // (shared/hello-parts.ts).
   // Two loads and a reopen; at box load 500 on 12-03 one load's first hello alone took over 30 s, the config's limit.
@@ -104,19 +136,21 @@ test("a socket that opens again with nothing changed gets no sidebar or agents b
   await expect.poll(() => sockets[0]?.hello !== undefined, { timeout: 30_000 }).toBe(true);
   const nav = page.getByRole("navigation", { name: "Conversations" });
   await expect(nav).toBeVisible({ timeout: 30_000 });
+  await wholeLists(sockets);
   await page.waitForTimeout(1_000);
-  const links = await nav.getByRole("link").count();
+  const hrefs = () => nav.getByRole("link").evaluateAll(links => links.map(link => link.getAttribute("href")));
+  const names = await hrefs();
   const opened = sockets.length;
   sockets.at(-1)!.close();
   await expect.poll(() => sockets.slice(opened).find(socket => socket.hello) !== undefined, { timeout: 30_000 }).toBe(true);
   const next = sockets.slice(opened).find(socket => socket.hello)!;
   const url = new URL(next.url).searchParams;
   for (const param of ["sd", "ae", "te"]) expect(url.get(param), `the reopen names ${param}`).toMatch(/^[0-9a-f]+$/);
-  expect(next.hello!.same ?? [], "the parts the page holds stay out").toEqual(expect.arrayContaining(["sidebar", "agents"]));
-  for (const part of next.hello!.same ?? []) expect(part in next.hello!, `${part} is not sent`).toBe(false);
+  onlyDiffering(next.hello!, url);
   await page.waitForTimeout(1_000);
   await expect(nav).toBeVisible();
-  expect(await nav.getByRole("link").count(), "the sidebar keeps its rooms").toBe(links);
+  const after = await hrefs();
+  expect(after, "the sidebar keeps its rooms").toEqual(expect.arrayContaining(names));
 });
 
 test("a page load names the mark its kept lists hold, and its hello carries only the rows changed since", async ({ page, request }) => {
@@ -126,7 +160,8 @@ test("a page load names the mark its kept lists hold, and its hello carries only
   await page.goto("/");
   await expect.poll(() => sockets[0]?.hello !== undefined, { timeout: 30_000 }).toBe(true);
   await expect(page.getByRole("navigation", { name: "Conversations" })).toBeVisible({ timeout: 30_000 });
-  // The kept buckets and their mark land in idle time after the hello.
+  await wholeLists(sockets);
+  // The kept buckets and their mark land in idle time after the whole lists.
   await page.waitForTimeout(3_000);
   const room = ((await (await request.post("/api/rooms", { data: { name: `hello-load-${tag()}`, kind: "channel" } })).json()) as { id: string }).id;
   const opened = sockets.length;
@@ -138,11 +173,10 @@ test("a page load names the mark its kept lists hold, and its hello carries only
   expect(hello.partial?.conversations ?? [], "no bucket goes whole").toEqual([]);
   expect(Object.keys(hello.rows?.conversations ?? {}), "the new room's bucket goes as rows").toContain(String(bucketOf(room)));
   expect(hello.conversations.map(row => row.id), "the room's row comes").toContain(room);
-  // The load names the sidebar, agents and times it kept with the mark (hello-keep.ts `KeptMark`); the new room changed only the sidebar.
+  // The load names the sidebar, agents and times it kept with the mark (hello-keep.ts `KeptMark`), and gets back only what differs.
   const url = new URL(next.url).searchParams;
   for (const param of ["sd", "ae", "te"]) expect(url.get(param), `the load names ${param}`).toMatch(/^[0-9a-f]+$/);
-  expect(hello.same ?? [], "the agents the load kept stay out").toContain("agents");
-  expect("agents" in hello, "no agent goes").toBe(false);
+  onlyDiffering(hello, url);
   await page.waitForTimeout(1_000);
   expect(next.sent.filter(text => text.includes('"type":"buckets"')), "every bucket's digest matched").toEqual([]);
   const nav = page.getByRole("navigation", { name: "Conversations" });

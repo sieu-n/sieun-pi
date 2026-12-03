@@ -39,7 +39,8 @@ test("a socket that opens again while the page holds one agent otherwise gets on
   const old = `${target.name} old`;
   const sockets = await rig(page, list => list.map(one => (one.id === target.id ? { ...one, name: old } : one)));
   await page.goto("/#/agents");
-  await expect.poll(() => sockets[0]?.hello !== undefined, { timeout: 30_000 }).toBe(true);
+  // At box load 208 on 12-03 the first hello took over 30 s.
+  await expect.poll(() => sockets[0]?.hello !== undefined, { timeout: 60_000 }).toBe(true);
   await expect(page.getByText(old).filter({ visible: true }).first(), "the page holds the old name").toBeVisible({ timeout: 30_000 });
   const opened = sockets.length;
   sockets.at(-1)!.close();
