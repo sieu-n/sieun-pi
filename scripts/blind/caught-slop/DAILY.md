@@ -18,6 +18,7 @@ The data folder is `$CAUGHT_SLOP_DATA`, by default `~/work/p467-prompt-slop/rows
 | `asks.private.json`, `refused-hosts.private.json`, `hosts.private.json` | The real workspace ids and names, private hosts and the Mac's address, which the public code merges in. |
 
 The code never writes into this folder. It writes runs, logs and test folders into the data folder only.
+This folder is on sieun-pi's public main. Never add a real workspace id, account email, private address or host, or words of the owner that he did not post, to any file here; put them in the data folder's private files.
 
 ## Commands
 
