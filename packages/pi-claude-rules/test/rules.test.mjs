@@ -192,3 +192,45 @@ test("with follow an edited, added or removed rule file is read again, and witho
 	rmSync(join(root, ".claude", "rules", "always.md"));
 	assert.equal(following.startup(root).text, null);
 });
+
+test("a session reloaded after a rule edit sends the start-up text its context began with, gets the edited rule once on its next touch, and a compaction starts from the files", async () => {
+	const root = mkdtempSync(join(tmpdir(), "claude-rules-pin-"));
+	test.after(() => rmSync(root, { recursive: true, force: true }));
+	mkdirSync(join(root, ".claude", "rules"), { recursive: true });
+	mkdirSync(join(root, "src"));
+	writeFileSync(join(root, "src", "a.ts"), "");
+	writeFileSync(join(root, ".claude", "rules", "always.md"), "FIRST-BODY\n");
+	writeFileSync(join(root, ".claude", "rules", "other.md"), "OTHER-BODY\n");
+	const start = (branch) => {
+		const handlers = new Map();
+		const entries = branch;
+		register({ on: (name, handler) => handlers.set(name, handler), appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }) }, { cellStart, cellSteps }, nohome);
+		const ctx = { cwd: root, sessionManager: { getBranch: () => entries } };
+		const context = () => handlers.get("context")({ type: "context", messages: [user] }, ctx).messages;
+		const read = () => (handlers.get("tool_result")({ toolName: "read", input: { path: "src/a.ts" }, content: [] }, ctx)?.content ?? []).map((part) => part.text).join("\n");
+		return { context, read, compact: () => handlers.get("session_compact")({ type: "session_compact" }, ctx) };
+	};
+	const entries = [];
+	const first = start(entries).context()[0];
+	assert.match(first.content, /FIRST-BODY/);
+	assert.doesNotMatch(first.content, /replaces/);
+
+	writeFileSync(join(root, ".claude", "rules", "always.md"), "SECOND-BODY, which is longer\n");
+	writeFileSync(join(root, ".claude", "rules", "added.md"), "ADDED-BODY\n");
+	const reloaded = start(entries);
+	assert.deepEqual(reloaded.context()[0], first, "a worker start after the edit sends message 0 as the context began, so the cached prefix holds");
+	const update = reloaded.read();
+	assert.match(update, /SECOND-BODY/);
+	assert.match(update, /ADDED-BODY/);
+	assert.match(update, /replaces/, "the edited rule says it replaces the copy at the start");
+	assert.doesNotMatch(update, /OTHER-BODY/, "an unchanged rule in message 0 is not sent again");
+	assert.equal(reloaded.read(), "", "the edited rule arrives once");
+	assert.deepEqual(start(entries).context()[0], first, "a second reload still sends the stored text");
+
+	reloaded.compact();
+	entries.push({ type: "compaction" });
+	const after = reloaded.context()[0];
+	assert.match(after.content, /SECOND-BODY[\s\S]*ADDED-BODY|ADDED-BODY[\s\S]*SECOND-BODY/);
+	assert.doesNotMatch(after.content, /FIRST-BODY/);
+	assert.deepEqual(start(entries).context()[0], after, "the new context's text is stored as well");
+});

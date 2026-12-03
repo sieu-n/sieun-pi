@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -12,6 +13,12 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
  * Cache: the session cwd's unscoped rules go in one message that the `context` hook puts first on every model call, the same
  * text each time, so the cached prefix holds on every turn kind and after a compaction. A scoped rule, or an unscoped rule of
  * another repo the session touches, is appended to the tool result that touched it, so earlier context never changes.
+ *
+ * The first call of a context stores that message's text in the session, and every later call sends the stored text until a
+ * compaction. A worker start reads the rule files again, so before 12-03 a session reloaded after a .claude/rules edit got a new
+ * message 0 and wrote its whole history to the cache again. On 12-03 seven reloads after one auto-sns-agent rule edit did so
+ * (~/.prime/agent/logs/prompt-breaks.jsonl, index 0, 17,758 to 18,087 characters). A rule that was edited or added since the
+ * stored text reaches the session on the result of its next call that touches the repo, like a scoped rule.
  */
 
 export const CUSTOM_TYPE = "claude-rules";
@@ -112,6 +119,19 @@ export function render(rule: Rule): string {
 	return `Contents of ${rule.file} (rule from .claude/rules${scope}). Follow it:\n\n${rule.body}`;
 }
 
+/** A rule whose file changed after the start-up message took its copy. */
+function renderChanged(rule: Rule): string {
+	return render(rule).replace(/\)\. Follow it:/, "; the file changed after the copy at the start of this context, and this text replaces that copy). Follow it:");
+}
+
+const hashes = new WeakMap<Rule, string>();
+/** A hash of a rule's rendered text, so a stored start-up message can tell which rules it holds as they read now. */
+function ruleHash(rule: Rule): string {
+	let hash = hashes.get(rule);
+	if (!hash) hashes.set(rule, (hash = createHash("sha256").update(render(rule)).digest("hex").slice(0, 16)));
+	return hash;
+}
+
 /** Paths a command or cell names: words with a slash, read against the folder they run in. */
 export function namedPaths(text: string, cwd: string): string[] {
 	const out = new Set<string>();
@@ -152,6 +172,21 @@ export function touchedPaths(toolName: string, input: Input, sessionCwd: string,
 type Entry = { type?: string; customType?: string; data?: unknown };
 type Ctx = { cwd?: string; sessionManager?: { getBranch?(): Entry[] } };
 
+/** A start-up message: its text, null when no rule applied, and the hash of each rule file in it. */
+export interface Startup {
+	text: string | null;
+	held: Record<string, string>;
+}
+
+/** The start-up message an entry stored, or null for an entry of another kind, such as the files a tool result appended. */
+function storedStartup(entry: Entry): Startup | null {
+	if (entry.type !== "custom" || entry.customType !== CUSTOM_TYPE || typeof entry.data !== "object" || entry.data === null) return null;
+	const { startup, held } = entry.data as { startup?: unknown; held?: unknown };
+	if (!(startup === null || typeof startup === "string") || typeof held !== "object" || held === null) return null;
+	if (!Object.values(held).every((hash) => typeof hash === "string")) return null;
+	return { text: startup, held: held as Record<string, string> };
+}
+
 /** No rules, as one value, so two reads of a folder without rule files compare equal. */
 const NONE: Rule[] = [];
 
@@ -162,7 +197,7 @@ const NONE: Rule[] = [];
 export class SessionRules {
 	private roots = new Map<string, string | null>();
 	private rules = new Map<string, { stamp: string; rules: Rule[] }>();
-	private prefix: { cwd: string; text: string | null; files: Set<string>; from: readonly Rule[][] } | null = null;
+	private prefix: (Startup & { cwd: string; from: readonly Rule[][] }) | null = null;
 	private appended: Set<string> | null = null;
 	private kernel: KernelCwd;
 	private home: string;
@@ -218,7 +253,7 @@ export class SessionRules {
 	}
 
 	/** The unscoped rules of the session cwd's repo, read once so the text stays the same for the whole session, or until a file changes with `follow`. */
-	startup(cwd: string): { text: string | null; files: Set<string> } {
+	startup(cwd: string): Startup {
 		if (!this.follow && this.prefix?.cwd === cwd) return this.prefix;
 		const root = this.rootOf(cwd);
 		const from = [root ? this.rulesOf(root) : NONE, this.userRules()];
@@ -230,9 +265,27 @@ export class SessionRules {
 			always.length ? `Project rules from ${join(realpathSync(root!), ".claude", "rules")} that apply to all work in this repo:\n\n${always.map(render).join("\n\n")}` : "",
 			user.length ? `User rules from ${join(realpathSync(this.home), ".claude", "rules")} that apply in every repo:\n\n${user.map(render).join("\n\n")}` : "",
 		].filter(Boolean);
-		for (const rule of user) files.add(rule.file);
-		this.prefix = { cwd, text: parts.length ? parts.join("\n\n") : null, files, from };
+		const held = Object.fromEntries([...always, ...user].map((rule) => [rule.file, ruleHash(rule)]));
+		this.prefix = { cwd, text: parts.length ? parts.join("\n\n") : null, held, from };
 		return this.prefix;
+	}
+
+	/** The start-up message the current context's first call stored, the first one after the last compaction, or null before that call. */
+	stored(ctx: Ctx): Startup | null {
+		let found: Startup | null = null;
+		for (const entry of ctx.sessionManager?.getBranch?.() ?? []) {
+			if (entry.type === "compaction") found = null;
+			else found ??= storedStartup(entry);
+		}
+		return found;
+	}
+
+	/** The start-up message of the context `ctx` is in: the stored one, or the files' text now with `store` set for the caller to keep. */
+	contextStartup(ctx: Ctx): { startup: Startup; store: boolean } {
+		const stored = this.stored(ctx);
+		if (stored) return { startup: stored, store: false };
+		const { text, held } = this.startup(ctx.cwd ?? process.cwd());
+		return { startup: { text, held }, store: true };
 	}
 
 	/** The rules appended since the last compaction, rebuilt from the session's entries after a reload, resume or fork. */
@@ -246,8 +299,11 @@ export class SessionRules {
 		return (this.appended = set);
 	}
 
+	/** A compaction starts a new context, whose start-up message comes from the rule files as they are now. */
 	compacted(): void {
 		this.appended = new Set();
+		this.prefix = null;
+		this.rules.clear();
 	}
 
 	/** The files a tool call names (`touchedPaths`), with an ipython cell read in this session's kernel cwd. */
@@ -265,13 +321,12 @@ export class SessionRules {
 
 	/** `newRules` for paths the caller picked, such as only the files a call wrote. */
 	rulesFor(paths: readonly string[], ctx: Ctx, appended: Set<string>): Rule[] {
-		const cwd = ctx.cwd ?? process.cwd();
-		const start = this.startup(cwd).files;
+		const start = (this.stored(ctx) ?? this.startup(ctx.cwd ?? process.cwd())).held;
 		const out = new Map<string, Rule>();
 		const user = this.userRules();
 		const add = (rules: Rule[], rel: string) => {
 			for (const rule of rules) {
-				if (start.has(rule.file) || appended.has(rule.file) || out.has(rule.file)) continue;
+				if (start[rule.file] === ruleHash(rule) || appended.has(rule.file) || out.has(rule.file)) continue;
 				if (!rule.paths || rule.paths.some((re) => re.test(rel))) out.set(rule.file, rule);
 			}
 		};
@@ -292,7 +347,9 @@ export function register(pi: Pick<ExtensionAPI, "on" | "appendEntry">, kernel: K
 	pi.on("context", (event, ctx) => {
 		let text: string | null;
 		try {
-			text = session.startup((ctx as Ctx).cwd ?? process.cwd()).text;
+			const { startup, store } = session.contextStartup(ctx as Ctx);
+			text = startup.text;
+			if (store) pi.appendEntry(CUSTOM_TYPE, { startup: startup.text, held: startup.held });
 		} catch {
 			return undefined;
 		}
@@ -308,7 +365,8 @@ export function register(pi: Pick<ExtensionAPI, "on" | "appendEntry">, kernel: K
 		}
 		if (!rules.length) return undefined;
 		pi.appendEntry(CUSTOM_TYPE, { files: rules.map((rule) => rule.file) });
-		return { content: [...event.content, { type: "text", text: rules.map(render).join("\n\n") }] };
+		const held = session.stored(ctx as Ctx)?.held ?? {};
+		return { content: [...event.content, { type: "text", text: rules.map((rule) => (rule.file in held ? renderChanged(rule) : render(rule))).join("\n\n") }] };
 	});
 	pi.on("session_compact", () => session.compacted());
 }
