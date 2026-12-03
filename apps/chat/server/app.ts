@@ -49,7 +49,7 @@ import { boxCwd, projectCwd, projectList, usualProject } from "./projects.ts";
 import { agentPost, react, ReactionError, reactionInput, reactionList, reactionsOf, reactionText } from "./reactions.ts";
 import { memberRefusal, searchReach, sendRefusal } from "./test-reach.ts";
 import { ledgerRefusal } from "../../../packages/pi-host/src/durable/fence.ts";
-import { keptPath, type Overlay, parseOverlays } from "../../../packages/pi-host/src/durable/fence.ts";
+import { CHECKOUT_ROOTS, copyRefusal, keptPath, type Overlay, parseOverlays } from "../../../packages/pi-host/src/durable/fence.ts";
 import { doneInput, markDone, threadRootOf } from "./thread-done.ts";
 import { markPin, pinInput, pinnedPosts } from "./pins.ts";
 import { forwardInput, forwardOf } from "./forward.ts";
@@ -2070,9 +2070,14 @@ export class App {
     if (input.overlays === undefined) return undefined;
     if (input.test !== true || input.kind === "job" || input.parent) throw new Error("A new agent's overlays are for a test agent only, made with test: true.");
     const pairs = parseOverlays(input.overlays);
-    if (!pairs?.length) throw new Error("A new agent's overlays are a list of { real, copy }, each an absolute path, a real checkout and its copy under ~/work or ~/scratch.");
+    if (!pairs?.length) throw new Error(`A new agent's overlays are a list of { real, copy }, each an absolute path, a real checkout and its copy under ~/work, ~/scratch or ${CHECKOUT_ROOTS.join(" or ")}.`);
     const platform = box === this.config.box ? process.platform : this.routing?.info(box)?.platform;
     if (platform !== "linux") throw new Error(`A checkout copy at a real checkout's path is not available on ${platform === "darwin" ? "macOS" : platform ?? box}; it needs bwrap on Linux.`);
+    // Each copy's folder by its path when the checkout is on this server's box (`copyRefusal`); pi-host checks it again at each fence.
+    for (const pair of box === this.config.box ? pairs : []) {
+      const why = copyRefusal(pair.copy);
+      if (why) throw new Error(`A new agent's checkout copy is refused. ${why}`);
+    }
     // Each kept path (`Overlay.keep`), checked on disk when the checkout is on this server's box; pi-host checks it again at each fence.
     // A message that starts with "A " answers 400 (http.ts).
     const kept = (real: string, path: string): string => {

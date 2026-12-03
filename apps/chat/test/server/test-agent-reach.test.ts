@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import type { AgentSummary, Room } from "../../web/src/lib/api/types.ts";
@@ -155,7 +155,7 @@ describe("a walk's test agent reaches only test agents and test rooms", () => {
 
   test("a driver's checkout copies go on a new test agent's refs alone, and a real agent or a Mac agent gets none", async () => {
     // On 12-02 a builder run read the real app checkout's uncommitted fix of the fault its ask replays; pi-host binds each copy at the real path.
-    const overlays = [{ real: "/home/t/src/app", copy: "/home/t/work/run-1/app" }];
+    const overlays = [{ real: "/home/t/src/app", copy: join(homedir(), "work", "run-1", "app") }];
     const made = await s.send<Made>("POST", "/api/agents", { name: "reach overlay walk", test: true, overlays });
     assert.equal(made.status, 200, JSON.stringify(made.body));
     const record = s.app.agents.record(made.body.id)!;
@@ -179,6 +179,20 @@ describe("a walk's test agent reaches only test agents and test rooms", () => {
     assert.match(mac.body.error, /not available on/);
   });
 
+  test("a driver's copy may sit under /drive2/sieun/checkouts, and a copy anywhere else on this box is a 400", async () => {
+    // A copy's path shows in the fence's mount table, and under ~/scratch it named "scratch" and the run's session id (p551).
+    const real = "/home/t/src/app";
+    const made = await s.send<Made>("POST", "/api/agents", { name: "reach overlay root", test: true, overlays: [{ real, copy: "/drive2/sieun/checkouts/maple-01/app" }] });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    for (const copy of ["/drive2/sieun/other/app", "/drive2/sieun/checkouts", "/home/t/work/run-1/app", "/tmp/app"]) {
+      const name = `reach overlay at ${copy}`;
+      const bad = await s.send<{ error: string }>("POST", "/api/agents", { name, test: true, overlays: [{ real, copy }] });
+      assert.equal(bad.status, 400, JSON.stringify(bad.body));
+      assert.match(bad.body.error, /checkout copy \S+ is not under ~\/work or ~\/scratch or \/drive2\/sieun\/checkouts\./);
+      assert.equal(s.app.agents.list().some(agent => agent.name === name), false);
+    }
+  });
+
   test("a driver's kept paths go on the test agent's refs, and a path git tracks, outside the checkout or missing is a 400", async () => {
     // A blind run's copy had no node_modules (thread c28336a6, entry 285); the driver keeps the real checkout's, read-only in the fence.
     const real = realpathSync(mkdtempSync(join(tmpdir(), "reach-keep-")));
@@ -187,7 +201,7 @@ describe("a walk's test agent reaches only test agents and test rooms", () => {
       mkdirSync(join(real, "lib"));
       writeFileSync(join(real, "lib", "a.js"), "tracked\n");
       for (const args of [["init", "-q"], ["add", "lib/a.js"]]) execFileSync("git", ["-C", real, ...args]);
-      const pair = (keep: string[]) => [{ real, copy: "/home/t/work/run-2/app", keep }];
+      const pair = (keep: string[]) => [{ real, copy: join(homedir(), "work", "run-2", "app"), keep }];
       const made = await s.send<Made>("POST", "/api/agents", { name: "reach keep walk", test: true, overlays: pair(["node_modules/"]) });
       assert.equal(made.status, 200, JSON.stringify(made.body));
       const kept = pair(["node_modules"]);

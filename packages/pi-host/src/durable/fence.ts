@@ -38,12 +38,14 @@ export interface Fence {
   ledger?: NamedLedger;
   /** On Linux, scratch copies a driver binds at real checkout paths, writable, with the real checkout seen nowhere (`Overlay`). */
   overlays?: readonly Overlay[];
+  /** On Linux, the checkout copy roots on this box (`CHECKOUT_ROOTS`), each an empty folder it cannot write, so no other run's copy shows. */
+  covered?: readonly string[];
 }
 
 /**
  * A copy a blind run's driver made of a real checkout, which a test agent's fence shows at the real checkout's path. On 12-02 a builder run
  * on us-metal02 read another session's uncommitted settings files in the real app checkout and found the fix its ask replays with `git log
- * -S`. Both are real paths: `real` an existing checkout folder, `copy` a folder under ~/work or ~/scratch outside it. `keep` names paths of
+ * -S`. Both are real paths: `real` an existing checkout folder, `copy` a folder under ~/work, ~/scratch or a `CHECKOUT_ROOTS` folder outside it. `keep` names paths of
  * the real checkout, relative to it, that the fence shows read-only from the real checkout inside the copy, such as node_modules, so a copy
  * needs no install. Git tracks no file in any of them (`keptPath`).
  */
@@ -129,6 +131,20 @@ const SYSTEMCTL = "/usr/bin/systemctl";
 
 /** Data roots outside his home, read-only like it. */
 const DATA_ROOTS = ["/drive2/sieun"];
+/**
+ * Folders where a blind run's driver makes checkout copies (`Overlay.copy`), as `<word>-<nn>/<repo>`. A copy's path shows in the fence's
+ * mount table, and under ~/scratch that path held "scratch" and the run's session id, which one builder read as "a scratch copy" (p551).
+ * They hold copies alone: no named ledger, kept path or other folder of a test agent sits here.
+ */
+export const CHECKOUT_ROOTS = ["/drive2/sieun/checkouts"];
+
+/** Why `copy` cannot be a checkout copy's folder, in a line that names it, or undefined: it sits under ~/work, ~/scratch or one of `roots`. */
+export function copyRefusal(copy: string, home = homedir(), roots: readonly string[] = CHECKOUT_ROOTS): string | undefined {
+  const at = realOf(copy);
+  const allowed = [...["work", "scratch"].map(name => join(home, name)), ...roots].map(realOf);
+  if (allowed.some(root => inside(at, root) && at !== root)) return undefined;
+  return `The checkout copy ${copy} is not under ~/work or ~/scratch or ${roots.join(" or ")}.`;
+}
 /** Caches under his home a kernel, uv, npm and node write to. */
 const CACHES = [".cache", ".npm", join("Library", "Caches")];
 /**
@@ -367,8 +383,9 @@ function fenceFile(name: string, text: string): string {
  * folder (`testGlobalHarnessDir`) after building its fence, so that kernel (thread 66f08f46, 12-01) and a write tool call that came before
  * any kernel (thread 49fccf61, 12-02, working-memory.md) got EROFS in the agent's own folder.
  */
-export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonly Overlay[]; corrections?: string }, scope: FenceScope = {}, home = homedir(), platform = process.platform): Fence {
-  const overlays = overlaysOf(agent.overlays ?? [], home, platform);
+export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonly Overlay[]; corrections?: string }, scope: FenceScope = {}, home = homedir(), platform = process.platform, roots: readonly string[] = CHECKOUT_ROOTS): Fence {
+  const overlays = overlaysOf(agent.overlays ?? [], home, platform, roots);
+  const covered = platform === "linux" ? roots.filter(isDir).map(real) : [];
   const named = agent.corrections ? ledgerOf(agent.corrections, home, platform) : undefined;
   const readOnly = [home, ...DATA_ROOTS].filter(existsSync).map(real);
   const scratch = scope.thread ? `${scope.thread}-${scope.conversation ?? 1}` : undefined;
@@ -404,22 +421,23 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   return {
     agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...inTmp.dirs], sockets: [...new Set(sockets)], binds, unset,
     ...overlays.length ? { overlays } : {},
+    ...covered.length ? { covered } : {},
     ...named ? { ledger: named.ledger } : {},
   };
 }
 
 /**
- * The overlays as real paths, each checked: the real checkout and the copy are folders, the copy sits under ~/work or ~/scratch, and
+ * The overlays as real paths, each checked: the real checkout and the copy are folders, the copy passes `copyRefusal`, and
  * neither holds the other. A pair that fails throws, so the agent's kernel fails to start rather than run against the real checkout.
  */
-function overlaysOf(pairs: readonly Overlay[], home: string, platform: NodeJS.Platform): Overlay[] {
+function overlaysOf(pairs: readonly Overlay[], home: string, platform: NodeJS.Platform, roots: readonly string[]): Overlay[] {
   if (!pairs.length) return [];
   if (platform !== "linux") throw new Error("A checkout copy at a real checkout's path is not available on macOS; it needs bwrap on Linux.");
-  const roots = ["work", "scratch"].map(name => realOf(join(home, name)));
   return pairs.map(pair => {
     if (!isDir(pair.real) || !isDir(pair.copy)) throw new Error(`The checkout copy ${pair.copy} for ${pair.real} needs both folders to exist.`);
     const o = { real: real(pair.real), copy: real(pair.copy), ...pair.keep?.length ? { keep: pair.keep.map(path => keptPath(real(pair.real), path)) } : {} };
-    if (!roots.some(root => inside(o.copy, root) && o.copy !== root)) throw new Error(`The checkout copy ${pair.copy} is not under ~/work or ~/scratch.`);
+    const why = copyRefusal(pair.copy, home, roots);
+    if (why) throw new Error(why);
     if (inside(o.copy, o.real) || inside(o.real, o.copy)) throw new Error(`The checkout copy ${pair.copy} and ${pair.real} hold one another.`);
     return o;
   });
@@ -461,7 +479,10 @@ export function fenceArgv(fence: Fence, platform = process.platform): string[] {
       ])),
       // Each copy's own path empty and read-only, so no listing or inode search there finds the copy; its writes go through the real path.
       // The mount table still names the copy as the source of the real path's mount (p551).
-      ...(fence.overlays ?? []).flatMap(o => ["--tmpfs", o.copy, "--remount-ro", o.copy]),
+      ...(fence.overlays ?? []).filter(o => !fence.covered?.some(root => inside(o.copy, root))).flatMap(o => ["--tmpfs", o.copy, "--remount-ro", o.copy]),
+      // Each checkout copy root empty and closed to writes, the copy under it with it; bwrap binds a copy from the tree outside, so the
+      // order leaves its bind at the real path in place.
+      ...(fence.covered ?? []).flatMap(root => ["--perms", "0555", "--tmpfs", root]),
       ...fence.agent ? ["--ro-bind", fenceFile(join("id", fence.agent.replace(/[^\w.-]/g, "_")), fence.agent), whoami()] : [],
       ...fence.units ? ["--ro-bind", fence.units, fence.units, "--ro-bind", UNIT_CLIENT(), SYSTEMD_RUN, "--ro-bind", UNIT_CLIENT(), SYSTEMCTL, "--setenv", UNITS_ENV, fence.units] : [],
       ...net ? ["--unshare-net", "--ro-bind", net.chat, net.chat, "--ro-bind", net.proxy, net.proxy] : [],
