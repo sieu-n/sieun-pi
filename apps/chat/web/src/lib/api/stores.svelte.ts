@@ -564,7 +564,7 @@ class Global {
     this.heard = event.n === undefined ? undefined : { boot: event.events.boot, n: event.n };
     this.restored = undefined;
     // The kept lists hold every row event up to the hello's (hello-keep.ts `keepMark`); a first cut is not kept.
-    if (this.heard && !event.rest) keepMark({ ...this.heard, times: event.times });
+    if (this.heard && !event.rest) keepMark({ ...this.heard, times: event.times, ...this.keptParts() });
     this.ready = true;
     liveJobsAhead(this.jobs);
     this.restDue = !!event.rest;
@@ -580,7 +580,7 @@ class Global {
     this.offered = undefined;
     this.takeLists(event, true);
     // The whole lists are newer than every row event the page took, so they hold the mark it heard (hello-keep.ts `keepMark`).
-    if (this.heard) keepMark({ ...this.heard, times: event.times });
+    if (this.heard) keepMark({ ...this.heard, times: event.times, ...this.keptParts() });
     liveJobsAhead(this.jobs);
     for (const listener of this.settled) listener();
   }
@@ -696,9 +696,14 @@ class Global {
     const held = this.heldCurrent();
     keepBuckets("jobs", held.jobs, bucketsDiffering(stored.jobs, held.jobs, []));
     keepBuckets("conversations", held.conversations, bucketsDiffering(stored.conversations, held.conversations, []));
-    if (this.heard) keepMark({ ...this.heard, times: held.times });
+    if (this.heard) keepMark({ ...this.heard, times: held.times, ...this.keptParts() });
     this.lastHello = held;
     this.sinceHello = { held, touched: new Set() };
+  }
+
+  /** The sidebar and the agents the page holds now, which a keep puts beside its mark so the next load names them (hello-keep.ts `KeptMark`). */
+  private keptParts(): Pick<KeptMark, "sidebar" | "agents"> {
+    return this.sidebar ? { sidebar: this.sidebar, agents: this.agents } : {};
   }
 
   start(): void {
@@ -713,7 +718,10 @@ class Global {
       const mark: Record<string, string> = lists && heard ? { n: markParam(heard.boot, heard.n) } : {};
       // The sidebar, the agents and the thread times as the page holds them, which the hello leaves out when the server's are the same.
       const times = this.offered?.times;
-      const parts = (this.offeredParts = this.ready && times && this.sidebar ? { sidebar: this.sidebar, agents: this.agents, times } : undefined);
+      // Before this load's first hello they are the ones the last load kept with its mark.
+      const held = this.ready ? (this.sidebar ? { sidebar: this.sidebar, agents: this.agents } : undefined)
+        : this.restored?.sidebar && this.restored.agents ? { sidebar: this.restored.sidebar, agents: this.restored.agents } : undefined;
+      const parts = (this.offeredParts = times && held ? { ...held, times } : undefined);
       // The agents and the times go entry by entry, so the hello carries only the entries that changed (shared/hello-parts.ts `partDelta`).
       const digests = parts
         ? {

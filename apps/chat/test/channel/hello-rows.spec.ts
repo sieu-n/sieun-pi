@@ -138,7 +138,14 @@ test("a page load names the mark its kept lists hold, and its hello carries only
   expect(hello.partial?.conversations ?? [], "no bucket goes whole").toEqual([]);
   expect(Object.keys(hello.rows?.conversations ?? {}), "the new room's bucket goes as rows").toContain(String(bucketOf(room)));
   expect(hello.conversations.map(row => row.id), "the room's row comes").toContain(room);
+  // The load names the sidebar, agents and times it kept with the mark (hello-keep.ts `KeptMark`); the new room changed only the sidebar.
+  const url = new URL(next.url).searchParams;
+  for (const param of ["sd", "ae", "te"]) expect(url.get(param), `the load names ${param}`).toMatch(/^[0-9a-f]+$/);
+  expect(hello.same ?? [], "the agents the load kept stay out").toContain("agents");
+  expect("agents" in hello, "no agent goes").toBe(false);
   await page.waitForTimeout(1_000);
   expect(next.sent.filter(text => text.includes('"type":"buckets"')), "every bucket's digest matched").toEqual([]);
-  await expect(page.getByRole("navigation", { name: "Conversations" })).toBeVisible();
+  const nav = page.getByRole("navigation", { name: "Conversations" });
+  await expect(nav).toBeVisible();
+  await expect(nav.getByRole("link", { name: new RegExp(`hello-load-`) }).first(), "the sidebar shows the new room").toBeVisible();
 });

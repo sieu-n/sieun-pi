@@ -11,6 +11,7 @@
 import { pageDb, type KeptPage } from "./page-db.ts";
 import { holdReload, releaseReload } from "./reload.ts";
 import { withoutLinks } from "./shared/host-links.ts";
+import type { AgentSummary, Sidebar } from "./types.ts";
 import {
   bucketDigest, bucketOf, byBucket, HELLO_BUCKETS, PARTIAL_LISTS, threadOf, threadTimes, timed, type PartialList, type ThreadTimes, type Timed,
 } from "./shared/hello-buckets.ts";
@@ -175,7 +176,15 @@ function slice(): void {
  * timed under, so a page load names `?n=` and its hello carries only the rows changed since in each bucket that differs, as a reconnect's
  * does. Until 12-03 a load named no mark and got each such bucket whole: 183 to 602 KB on 3 reloads of a box page (journal 03:41 to 03:46Z).
  */
-export interface KeptMark { boot: string; n: number; times: ThreadTimes }
+export interface KeptMark {
+  boot: string; n: number; times: ThreadTimes;
+  /**
+   * The sidebar and the agents as the page held them at the keep, which a load names as `sd` and `ae` beside its times (`te`), so its
+   * hello leaves out what is the same (shared/hello-parts.ts). Until 12-03 a load named none and got all three, about 52 KB of each box
+   * reload's 52 to 61 KB.
+   */
+  sidebar?: Sidebar; agents?: AgentSummary[];
+}
 const MARK_KEY = "mark";
 let pendingMark: KeptMark | undefined;
 
@@ -198,5 +207,6 @@ function putMark(): void {
 export function keptMark(pages: readonly KeptPage[]): KeptMark | undefined {
   const value = pages.find(page => page.cache === HELLO_BUCKET_CACHE && page.key === MARK_KEY)?.value as Partial<KeptMark> | undefined;
   if (typeof value?.boot !== "string" || !Number.isInteger(value.n) || typeof value.times !== "object" || value.times === null) return undefined;
-  return { boot: value.boot, n: value.n!, times: value.times };
+  const parts = value.sidebar && typeof value.sidebar === "object" && Array.isArray(value.agents) ? { sidebar: value.sidebar, agents: value.agents } : {};
+  return { boot: value.boot, n: value.n!, times: value.times, ...parts };
 }
