@@ -364,6 +364,12 @@ export class AgentStore {
 
   private privateToolsText?: string;
   private privateToolsQueued = false;
+  /** Hears each write of `private-tool-threads.json`, which goes to the other boxes' pi-history too (box-private-tools.ts). */
+  onPrivateToolThreads: () => void = () => {};
+  /** The text of `private-tool-threads.json` as `writeJson` writes it, for the copies on other boxes to hold the same bytes. */
+  privateToolThreadsText(): string {
+    return `${JSON.stringify({ v: 1, agents: this.privateToolThreads().agents }, null, 1)}\n`;
+  }
   /**
    * `private-tool-threads.json`, `{v: 1, agents: {<agent id>: [<thread id>, ...]}}`, which pi-history's search_history reads to leave out
    * the tool calls and tool output of each agent with `privateTools`. Written once after a burst of saves, and only when it changed.
@@ -373,11 +379,11 @@ export class AgentStore {
     this.privateToolsQueued = true;
     setImmediate(() => {
       this.privateToolsQueued = false;
-      const file = { v: 1, agents: this.privateToolThreads().agents };
-      const text = JSON.stringify(file);
+      const text = this.privateToolThreadsText();
       if (text === this.privateToolsText) return;
       this.privateToolsText = text;
-      writeJson(join(this.dir, "private-tool-threads.json"), file);
+      writeJson(join(this.dir, "private-tool-threads.json"), JSON.parse(text));
+      this.onPrivateToolThreads();
     }).unref();
   }
 

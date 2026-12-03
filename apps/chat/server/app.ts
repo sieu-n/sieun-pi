@@ -19,6 +19,7 @@ import type { AllowedModel } from "../../../config/allowed-models.ts";
 import type { FeedRow } from "../../../components/prime-relay/agents/protocol.ts";
 import { AgentFolders, diskFiles, type BoxFiles } from "./agent-folder.ts";
 import { COPY_STATE_FILE, FolderCopies } from "./folder-copy.ts";
+import { BoxPrivateTools } from "./box-private-tools.ts";
 import { AgentStore, type AgentRecord, type MemberChange, type RoomDelivery, type RoomId, type RoomPost, type WakeOn } from "./agent-store.ts";
 import { Agents, isGroupRoomId, isRoomId } from "./agents.ts";
 import { Boards } from "./boards.ts";
@@ -521,11 +522,19 @@ export class App {
       };
       for (const relay of routing.relays()) relay.onFeed = row => this.feedRow(row);
       this.boards.whenBoxUp = (box, after) => routing.relay(box)?.upAfter(after) ?? Promise.resolve();
+      // pi-history on every other box reads the chat's private-tool-threads.json from its own disk (box-private-tools.ts).
+      const privateTools = new BoxPrivateTools({
+        boxes: () => routing.list().map(b => b.box).filter(box => box !== config.box),
+        relay: box => routing.relay(box), up: box => routing.link(box).state === "up",
+        text: () => this.agentStore.privateToolThreadsText(), log,
+      });
+      this.agentStore.onPrivateToolThreads = () => privateTools.changed();
       routing.onLink((box, link) => {
         // A box that is back takes the folder writes that waited for it in the copies, without waiting for the minute's round.
         if (link.state === "up") {
           this.agents.forgetWanted();
           void this.copies.all(box);
+          void privateTools.send(box);
         }
         // The agents' hostState follows on the thread list read; deliveries that waited for the box go once it is back.
         // The box's thread list is read first, so an agent archived there meanwhile reads as archived before its waiting posts go.

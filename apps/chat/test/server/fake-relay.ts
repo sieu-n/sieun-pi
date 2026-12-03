@@ -3,6 +3,7 @@
  * call from a `FixtureHost`, which plays the box's pi-host. `down` refuses every link as an offline box does, and `onCall` lets a spec drop
  * the link in the middle of a call.
  */
+import { execFile } from "node:child_process";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import { AGENT_RELAY_PATH, AGENT_RELAY_PROTOCOL, parseFrame, type BoxInfo, type FeedRow, type RelayFrame, type ServerFrame } from "../../../../components/prime-relay/agents/protocol.ts";
@@ -24,9 +25,13 @@ export class FakeRelay {
   noMemoryOp = false;
   /** While true the relay answers `folder_remove` as one from before p521 does. */
   noFolderRemove = false;
+  /** While set, `check` runs its command with sh in this folder as the box's home, as prime-relay ops.ts `runCheck` runs it from the box's home. */
+  checkHome?: string;
   /** The box's ~/scratch folders by name, which `folder_remove {scratch}` removes, and each name it was asked for. */
   readonly scratch = new Set<string>();
   readonly scratchRemoved: string[] = [];
+  /** The agent ids whose egress log the box holds, which `folder_remove {egress}` removes. */
+  readonly egress = new Set<string>();
   readonly info: BoxInfo;
   /** While true every link is closed as soon as it opens, as when the box is offline. */
   down = false;
@@ -153,7 +158,12 @@ export class FakeRelay {
         return {};
       }
       case "unwatch": await this.watches.get(rest.watch as string)?.(); return {};
-      case "check": return { ok: true, output: `ran ${String(rest.command)}`, code: 0 };
+      case "check": {
+        if (!this.checkHome) return { ok: true, output: `ran ${String(rest.command)}`, code: 0 };
+        const home = this.checkHome;
+        return new Promise(resolve => execFile("sh", ["-c", String(rest.command)], { cwd: home, env: { ...process.env, HOME: home } }, (error, stdout, stderr) =>
+          resolve({ ok: !error, code: error ? (typeof error.code === "number" ? error.code : null) : 0, output: `${stdout}${stderr}` })));
+      }
       case "box_info": return this.info;
       case "file_get": {
         const text = this.files.get(rest.path as string);
@@ -171,6 +181,8 @@ export class FakeRelay {
           this.scratchRemoved.push(rest.scratch as string);
           return { removed: this.scratch.delete(rest.scratch as string) };
         }
+        // prime-relay ops.ts folderRemove {egress}: the agent's egress log file.
+        if (rest.egress !== undefined) return { removed: this.egress.delete(rest.egress as string) };
         // prime-relay ops.ts folderRemove: one agent folder with every file and memory store in it.
         const dir = `${rest.path as string}/`;
         const inside = (path: string) => path.startsWith(dir);
