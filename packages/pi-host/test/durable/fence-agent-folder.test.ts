@@ -1,5 +1,5 @@
 /**
- * A test agent finds no record of another thread or agent in Prime's agent folder (fence.ts `agentTrees`, p551). On 12-03 a fenced command
+ * A test agent finds no record of another thread or agent in Prime's agent folder (fence.ts `HOME_ALLOW`, p551). On 12-03 a fenced command
  * on pi-host release-ee6f2a2 read ~/.prime/agent/pi-host/host.log, 17.6 MB with every thread's lines, the fence, the p551 jobs and other
  * agents' names, and loop-stalls.json, saved-index.json, scheduled-jobs.json and stall-profiles beside it. Here the home's agent folder is
  * the one pi-host runs from, with such files in pi-host's folder and in the session folders of Prime's agent folder.
@@ -15,7 +15,7 @@
  * 6. Its read tool gets "no such file" for host.log and another thread's session folder.
  */
 import { strict as assert } from "node:assert";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -28,6 +28,7 @@ import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL } from "./crash-scenario.ts";
 import { call, cell, lastText, results, rlmOptions, say, until } from "./rlm-rig.ts";
 import { PLATFORM } from "./platform-fixture.ts";
+import { allows } from "./sbpl.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-agent-folder-"));
 const home = join(dir, "home");
@@ -186,15 +187,13 @@ test("on macOS a test agent's profile denies the agent folder's trees and reads 
   for (const path of [join(durable, "session-artifacts", "own-1"), join(durable, "rlm", "kernel-venv")]) mkdirSync(path, { recursive: true });
   const fence = fenceOf({ agent: "ag_mac", dir: agentFolder }, { cwd: app, sessionDir: join(durable, "session-artifacts", "own-1") }, home, "darwin", [], []);
   const profile = sandboxProfile(fence);
-  const rules = [...profile.matchAll(/\((allow|deny) ([a-z*\- ]+?)((?: \(subpath "[^"]*"\))+)\)/g)]
-    .map(m => ({ rule: `${m[1]} ${m[2]}`, paths: [...m[3]!.matchAll(/"([^"]*)"/g)].map(p => p[1]) }));
-  const index = (rule: string, path: string) => rules.findIndex(r => r.rule === rule && r.paths.includes(path));
   for (const tree of [piHost, join(agentDir, "logs"), join(agentDir, "sessions"), join(agentDir, "session-artifacts")]) {
-    assert.ok(index("deny file-read* file-write*", tree) >= 0, `${tree}: ${profile}`);
+    assert.ok(!allows(profile, "file-read-data", join(tree, "x")), `${tree}: ${profile}`);
   }
-  for (const kept of [join(durable, "rlm", "kernel-venv"), join(piHost, PRIME_SKILLS_LINK), join(durable, "session-artifacts", "own-1")]) {
-    assert.ok(index("allow file-read*", kept) > index("deny file-read* file-write*", piHost), `${kept}: ${profile}`);
+  const skills = join(piHost, PRIME_SKILLS_LINK);
+  for (const kept of [join(durable, "rlm", "kernel-venv"), realpathSync(skills), join(durable, "session-artifacts", "own-1")]) {
+    assert.ok(allows(profile, "file-read-data", join(kept, "x")), `${kept}: ${profile}`);
   }
-  const lastWrite = rules.findLastIndex(r => r.rule === "allow file-write*" && r.paths.includes(join(durable, "session-artifacts", "own-1")));
-  assert.ok(lastWrite > index("deny file-read* file-write*", piHost), profile);
+  assert.ok(allows(profile, "file-read-metadata", skills), profile);
+  assert.ok(allows(profile, "file-write-create", join(durable, "session-artifacts", "own-1", "x")), profile);
 });

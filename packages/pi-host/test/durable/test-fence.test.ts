@@ -154,7 +154,7 @@ test("a test agent's job cannot write or commit in a real checkout from its kern
   const tool = await run(ids.walk, { write: join(app, "tool.txt") });
   assert.equal(tool.isError, true);
   assert.match(tool.text, gone);
-  // Another agent's folder reads as absent (fence.ts `AGENT_TREES`).
+  // Another agent's folder reads as absent (fence.ts `HOME_ALLOW`).
   const other = await run(ids.walk, { write: join(folder("agent-factory"), "memory.md") });
   assert.match(other.text, /ENOENT|no such file/);
 

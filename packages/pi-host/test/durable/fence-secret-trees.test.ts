@@ -1,5 +1,5 @@
 /**
- * A test agent reads none of the owner's secret folders that sit outside the credential list (fence.ts `SECRET_TREES`, p551). On 12-03 a
+ * A test agent reads none of the owner's secret folders that sit outside the credential list (fence.ts `HOME_ALLOW`, p551). On 12-03 a
  * survey of what a fenced command could read on pi-host release-834221a found prime-sync's copy of his GitHub token in ~/.config/prime-sync,
  * the Vercel CLI's and Hyprnote's stores, code-server's config, and keys in tool output under ~/backups, ~/scratch-proj-f, ~/tmp-lim and
  * ~/wiki-box-work. Here each holds a planted stand-in value.

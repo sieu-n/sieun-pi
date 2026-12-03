@@ -1,5 +1,5 @@
 /**
- * A test agent sees no other agent's folder and none of the Prime chat's files (fence.ts `AGENT_TREES`, p551). ~/.pi/agent/agents holds
+ * A test agent sees no other agent's folder and none of the Prime chat's files (fence.ts `HOME_ALLOW`, p551). ~/.pi/agent/agents holds
  * every agent's folder, with job pages, harness_state.json and pages that name blind runs; ~/.prime/agent/browser-chat holds the Prime
  * chat's data and the owner's ledger, and ~/.prime/agent/browser-chat-pi/prompts the prompts it captured. Here the home is a temporary
  * folder with each of those holding another agent's slug and the word "blind".

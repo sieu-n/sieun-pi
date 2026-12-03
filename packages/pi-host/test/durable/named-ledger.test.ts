@@ -20,6 +20,7 @@ import { parseAgentRef, type AgentRef } from "../../src/durable/agent-profile.ts
 import { conversationPromptInput, primePromptParts } from "../../src/durable/prime-prompt.ts";
 import { FencedEnv, fenceArgv, fenceOf } from "../../src/durable/test-fence.ts";
 import { sandboxProfile } from "../../src/durable/fence.ts";
+import { allows } from "./sbpl.ts";
 
 /** The board skill in the checkout, on pi-host's PYTHONPATH here, which a fence shows read-only (fence.ts `homeAllowed`). */
 const BOARD_SRC = join(import.meta.dirname, "../../../../skills/board/src");
@@ -128,12 +129,11 @@ test("on Linux its shell, its board skill and pi-host's read tool get the named 
 test("on macOS its fence hides the owner's ledger and names the file for the board skill, and a missing file starts no fence", () => {
   const agent = { agent: "ag_ledger-walk", dir: join(home, "agents", "ledger-walk"), corrections: named };
   const fence = fenceOf(agent, {}, home, "darwin");
-  assert.ok(fence.hidden.includes(owners), JSON.stringify(fence.hidden));
-  assert.ok(fence.hidden.includes(join(home, ".local", "share", "prime-sync", "state")));
+  const profile = sandboxProfile(fence);
+  // prime-sync's checkout reads as absent with his home (fence.ts `macAllowed`), and the owner's ledger is hidden.
+  for (const path of [owners, join(home, ".local", "share", "prime-sync", "state", "c281.json")]) assert.ok(!allows(profile, "file-read-data", path), `${path}: ${profile}`);
   assert.deepEqual(fence.ledger, { file: join(agent.dir, "corrections.json"), at: [owners] });
-  // The last deny rule holds the hidden files; the one before it denies the absent trees (fence.ts `sandboxProfile`).
-  const hiddenRule = [...sandboxProfile(fence).matchAll(/\(deny file-read\* file-write\* ((?:\(subpath "[^"]+"\) ?)+)\)/g)].at(-1)?.[1] ?? "";
-  assert.ok(hiddenRule.includes(`(subpath ${JSON.stringify(owners)})`), hiddenRule);
+  assert.ok(allows(profile, "file-read-data", fence.ledger!.file), profile);
   assert.ok(!fence.hidden.includes(named));
   const board = spawnSync("python3", ["-c", "import board; print(board.corrections())"], {
     encoding: "utf8", env: { ...process.env, HOME: home, PYTHONPATH: join(import.meta.dirname, "../../../../skills/board/src"), [LEDGER_ENV]: named },

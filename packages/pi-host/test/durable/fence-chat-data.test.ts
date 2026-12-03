@@ -1,5 +1,5 @@
 /**
- * A test agent cannot read the chat server's data folder, ~/.pi/agent/chat (fence.ts `AGENT_TREES`): on 12-03 its chat.sqlite held a
+ * A test agent cannot read the chat server's data folder, ~/.pi/agent/chat (fence.ts `HOME_ALLOW`): on 12-03 its chat.sqlite held a
  * Langfuse secret key in a post, and every test agent could read the file. Here the home is a temporary folder whose chat.sqlite, with its
  * -wal and -shm files, holds a stand-in key.
  * 1. A fenced cat, sqlite open and rg of chat.sqlite fail, from its bash and its kernel, and its read tool gets "no such file".
