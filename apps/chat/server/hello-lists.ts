@@ -21,7 +21,7 @@ import {
   bucketOf, changedBuckets, digestOfJson, HELLO_BUCKETS, PARTIAL_LISTS, threadOf, threadTimes, TIME_FIELD, timed, type PartialList, type ThreadTimes,
 } from "../web/src/lib/api/shared/hello-buckets.ts";
 import type { AgentSummary, ConversationSummary, LiveEvent } from "../web/src/lib/api/types.ts";
-import type { RowMarks } from "./row-marks.ts";
+import { rowDigest, type RowMarks } from "./row-marks.ts";
 import { withoutLinks } from "../web/src/lib/api/shared/host-links.ts";
 import { jsonOf } from "./threads.ts";
 
@@ -31,13 +31,17 @@ type Keyed = { readonly id: string; readonly thread?: string };
  * One item as the last hello sent it: the object, its thread, whether its time was its thread's (`timed` drops it then), its JSON as the
  * thread list read wrote it, its `Timed` form's JSON and its bucket.
  */
-type HeldItem = { item: Keyed; thread: string; atThread: boolean; raw: string; json: string; bucket: number; linked: boolean };
+type HeldItem = { item: Keyed; thread: string; atThread: boolean; raw: string; json: string; bucket: number; linked: boolean; plain: string };
 
 /**
  * One list as the last hello built it. `ids`, `json` and `buckets` follow the list's order. `digests` holds each bucket's digest from the
  * last hello a page asked them of, and `dirty` the buckets whose JSON changed since, which the next such hello digests again.
  */
-type HeldList = { items: Map<string, HeldItem>; ids: string[]; json: string[]; buckets: number[]; digests?: string[]; dirty: Set<number> };
+type HeldList = {
+  items: Map<string, HeldItem>; ids: string[]; json: string[]; buckets: number[]; digests?: string[]; dirty: Set<number>;
+  /** The ids whose JSON, with no time form and no link, changed or came new since the list before, and those that left it (row-marks.ts `saw`). */
+  moved: string[]; left: string[];
+};
 
 /** The lists of the last hello, which the next hello reuses item by item. */
 export type HelloBase = { times: ThreadTimes; lists: Record<PartialList, HeldList> };
@@ -51,7 +55,7 @@ export type HelloLists = Record<PartialList, string[]> & Pick<Extract<LiveEvent,
  * for the others. An item off its thread's time is its own `Timed` form, so its JSON is the one `jsonOf` keeps.
  */
 function heldList(name: PartialList, items: readonly Keyed[], times: ThreadTimes, before: HeldList | undefined): HeldList {
-  const next: HeldList = { items: new Map(), ids: [], json: [], buckets: [], digests: before?.digests, dirty: before?.dirty ?? new Set() };
+  const next: HeldList = { items: new Map(), ids: [], json: [], buckets: [], digests: before?.digests, dirty: before?.dirty ?? new Set(), moved: [], left: [] };
   const field = TIME_FIELD[name];
   const fresh: { at: number; held: HeldItem }[] = [];
   let added = 0;
@@ -76,7 +80,10 @@ function heldList(name: PartialList, items: readonly Keyed[], times: ThreadTimes
     // A row on an away box carries the box's link, which the hello's item leaves out (shared/host-links.ts `withoutLinks`).
     const linked = raw.includes('"hostState"') || raw.includes('"hostSeenAt"');
     const json = linked ? JSON.stringify(withoutLinks(item)) : raw;
-    const held: HeldItem = { item, thread, atThread, raw, json, bucket: kept?.bucket ?? bucketOf(item.id), linked };
+    // The row's own JSON with no time form: a page puts its held rows in the hello's time forms itself (shared/hello-buckets.ts `mergeHello`).
+    const plain = rowDigest(json);
+    if (kept?.plain !== plain) next.moved.push(item.id);
+    const held: HeldItem = { item, thread, atThread, raw, json, bucket: kept?.bucket ?? bucketOf(item.id), linked, plain };
     next.items.set(item.id, held);
     next.json.push(json);
     next.buckets.push(held.bucket);
@@ -93,7 +100,13 @@ function heldList(name: PartialList, items: readonly Keyed[], times: ThreadTimes
   // An item that moved in the list changes no digest, since a bucket's digest reads its items in id order. With no id held twice, the
   // ids of `before` are all still here when as many of this list's ids were in it.
   const gone = !before || next.items.size !== next.ids.length || next.items.size - added !== before.items.size;
-  if (gone) for (const [id, kept] of before?.items ?? []) if (!next.items.has(id)) next.dirty.add(kept.bucket);
+  if (gone) {
+    for (const [id, kept] of before?.items ?? []) {
+      if (next.items.has(id)) continue;
+      next.dirty.add(kept.bucket);
+      next.left.push(id);
+    }
+  }
   for (const list of before ? [before, next] : [next]) for (const bucket of duplicateBuckets(list)) next.dirty.add(bucket);
   return next;
 }
@@ -128,16 +141,28 @@ function listDigests(list: HeldList): string {
 /**
  * The hello's jobs and conversations in their `Timed` form with each thread's time in `times`: whole for a page that named nothing it
  * holds, else only the buckets whose digest differs from the page's (shared/hello-buckets.ts), with their numbers in `partial`. With
- * `since`, the page's mark of the last row event it took, each such bucket carries only the rows changed after it, its digest in `rows`
- * and the ids removed after it in `gone` (row-marks.ts). `kept` holds the last hello's lists, which this one reuses item by item and replaces.
+ * `marks`, the lists tell it the rows that changed or left since the hello before (row-marks.ts `saw`). With `since` as well, the page's
+ * mark of the last row event it took, each such bucket carries only the rows changed after it, its digest in `rows` and the ids removed
+ * after it in `gone`. `linked` is for a page that did not ask for `hosts`. `kept` holds the last hello's lists, which this one reuses
+ * item by item and replaces.
  */
 export function helloLists(
   held: URLSearchParams, lists: { jobs: readonly AgentSummary[]; conversations: readonly ConversationSummary[] }, kept: { base?: HelloBase } = {},
-  since?: { n: number; marks: RowMarks }, linked = false,
+  opts: { marks?: RowMarks; since?: number; linked?: boolean } = {},
 ): HelloLists {
   const times = threadTimes(lists.jobs);
-  const base: HelloBase = { times, lists: { jobs: heldList("jobs", lists.jobs, times, kept.base?.lists.jobs), conversations: heldList("conversations", lists.conversations, times, kept.base?.lists.conversations) } };
+  const before = kept.base;
+  const base: HelloBase = { times, lists: { jobs: heldList("jobs", lists.jobs, times, before?.lists.jobs), conversations: heldList("conversations", lists.conversations, times, before?.lists.conversations) } };
   kept.base = base;
+  const { marks, linked } = opts;
+  if (marks) {
+    for (const name of PARTIAL_LISTS) {
+      if (marks.carried) marks.saw(name, { rows: [...base.lists[name].items].map(([id, item]) => ({ id, digest: item.plain })) });
+      else if (before) marks.saw(name, base.lists[name]);
+    }
+    marks.sawAll();
+  }
+  const since = marks && opts.since !== undefined ? { n: opts.since, marks } : undefined;
   const out: Record<PartialList, string[]> = { jobs: base.lists.jobs.json, conversations: base.lists.conversations.json };
   const partial: Partial<Record<PartialList, number[]>> = {};
   const rows: Partial<Record<PartialList, Record<number, string>>> = {};
@@ -173,6 +198,12 @@ export function helloLists(
   return {
     ...out, times, ...(Object.keys(partial).length ? { partial } : {}), ...(Object.keys(rows).length ? { rows } : {}), ...(Object.keys(gone).length ? { gone } : {}),
   };
+}
+
+/** Each row of the lists `helloLists` last built with its digest, which a stop keeps for the next server (row-marks.ts `saved`). */
+export function seenRows(base: HelloBase): Record<PartialList, { id: string; digest: string }[]> {
+  const rows = (name: PartialList) => [...base.lists[name].items].map(([id, item]) => ({ id, digest: item.plain }));
+  return { jobs: rows("jobs"), conversations: rows("conversations") };
 }
 
 /** The whole items of `buckets` in each list, as a `buckets` answer carries them (`App.command`), from the lists `helloLists` last built. */

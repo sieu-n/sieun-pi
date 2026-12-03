@@ -64,8 +64,8 @@ import { answerTag } from "../web/src/lib/api/shared/answer-tag.ts";
 import { eventMark, type EventsSent } from "../web/src/lib/api/shared/event-marks.ts";
 import { parseMark, PARTIAL_LISTS, type PartialList } from "../web/src/lib/api/shared/hello-buckets.ts";
 import type { HeapSampler } from "./heap-report.ts";
-import { bucketItems, firstCut, helloLists, type HelloBase, type HelloLists } from "./hello-lists.ts";
-import { RowMarks } from "./row-marks.ts";
+import { bucketItems, firstCut, helloLists, seenRows, type HelloBase, type HelloLists } from "./hello-lists.ts";
+import { ROW_MARKS, RowMarks } from "./row-marks.ts";
 import { type ClientVia, viaOf } from "./request-log.ts";
 import { PageEvents } from "./page-events.ts";
 import { boardDelta, boardKey, boardStep, parseBoardsParam } from "../web/src/lib/api/shared/board-delta.ts";
@@ -282,6 +282,9 @@ export class App {
     this.store = new Store(config.dataDir, this.records);
     if (config.dbKinds?.includes(CACHE_KIND.kind)) this.store.caches = new KeptJson(this.chatDb, CACHE_KIND, kind => this.move(kind));
     part("state and caches");
+    // The row marks the server before kept at its stop, so a page's mark of it still holds here (row-marks.ts `from`).
+    this.marksFile = join(config.dataDir, ROW_MARKS);
+    this.marks = RowMarks.from(this.store.caches ? this.store.caches.read(ROW_MARKS) : readJson<unknown>(this.marksFile, null), this.sent.boot);
     this.ownerSettings = new OwnerSettingsStore(this.store, settings => this.broadcast({ type: "owner_settings", settings }));
     mkdirSync(this.store.imagePath(""), { recursive: true });
     useBoxCopies(join(config.dataDir, "box-images"));
@@ -661,6 +664,8 @@ export class App {
     times.mark("host");
     const watched = this.threads.stop();
     times.mark("threads", `${watched} watched conversations`);
+    this.keepMarks();
+    times.mark("row marks");
     for (const client of this.clients) client.socket.close();
     this.searchStop();
     this.storeUsage?.stop(!options.keepHost);
@@ -2218,7 +2223,7 @@ export class App {
   /** The events that went to every page, a page that watches no room too, and their JSON text (`GET /api/debug/events`). */
   readonly toEveryPage = new PageEvents();
   /** The row event each job and conversation row last changed at, which a page's `?n=` reads against (row-marks.ts). */
-  private readonly marks = new RowMarks(this.sent.boot);
+  private readonly marks: RowMarks;
   /** The number of the last `hosts` event, which the rows whose link alone moved carry as their mark (`hostRowsMoved`). */
   private hostsN = 0;
 
@@ -2245,8 +2250,11 @@ export class App {
       // The hello's sidebar is the one every page holds from here on, so the rows of the next change follow it on this page too.
       const sidebar = this.sidebarNow(built, ask);
       client.greeted = true;
-      const since = parseMark(held.get("n"), this.marks.boot, this.marks.n);
-      const whole = helloLists(held, { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello, since === undefined ? undefined : { n: since, marks: this.marks }, !client.hosts);
+      // A page's mark of this server or of one it took the marks from (row-marks.ts `from`).
+      const mark = held.get("n");
+      const boot = mark?.slice(0, mark.lastIndexOf("."));
+      const since = boot && this.marks.knows(boot) ? parseMark(mark!, boot, this.marks.n) : undefined;
+      const whole = helloLists(held, { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello, { marks: this.marks, since, linked: !client.hosts });
       // A page that holds no lists yet gets the first screen's rows now and asks for the rest once his calls are done (`lists`).
       const first = held.get("first") === "1" && !whole.partial;
       const lists = first ? firstCut(whole, this.hello.base!, held.getAll("open")) : whole;
@@ -2277,13 +2285,13 @@ export class App {
     if (command.type === "ping") return this.send1(client, { type: "pong" });
     if (command.type === "lists") {
       // The whole lists after a first cut (`firstCut`), in order with the events, so they are newer than every event before them.
-      const lists = helloLists(new URLSearchParams(), { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello, undefined, !client.hosts);
+      const lists = helloLists(new URLSearchParams(), { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello, { marks: this.marks, linked: !client.hosts });
       for (const message of helloMessages({ type: "lists" }, lists, this.helloPartChars)) if (client.socket.readyState === WebSocket.OPEN) client.socket.send(message);
       return;
     }
     if (command.type === "buckets") {
       // In order with the events, so the items are newer than every event before them, as a `lists` answer is.
-      helloLists(new URLSearchParams(), { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello);
+      helloLists(new URLSearchParams(), { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello, { marks: this.marks });
       const base = this.hello.base!;
       const items = bucketItems(base, command.buckets);
       const head = JSON.stringify({ type: "buckets", times: base.times, buckets: command.buckets });
@@ -2413,6 +2421,17 @@ export class App {
     }
     // What a page that held the board got: the change, or the whole board when the change has no short form. No page open counts no text.
     this.toEveryPage.sent(whole.type, (deltaJson ?? wholeJson)?.length ?? 0);
+  }
+
+  /** Where a stop keeps the row marks without chat.sqlite's caches (`keepMarks`). */
+  private readonly marksFile: string;
+
+  /** Keeps the row marks and each row's digest now for the next server, which takes them at its start (row-marks.ts `saved`). */
+  private keepMarks(): void {
+    helloLists(new URLSearchParams(), { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello, { marks: this.marks });
+    const saved = this.marks.saved(seenRows(this.hello.base!));
+    if (this.store.caches) void this.store.caches.write(ROW_MARKS, saved);
+    else writeJson(this.marksFile, saved);
   }
 
   /** A row event with its number among row events, its rows marked with it (row-marks.ts); any other event as it is. */

@@ -13,7 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { helloLists, type HelloBase } from "../../server/hello-lists.ts";
-import { RowMarks } from "../../server/row-marks.ts";
+import { ALWAYS, RowMarks } from "../../server/row-marks.ts";
+import { seenRows } from "../../server/hello-lists.ts";
 import {
   bucketDigest, byBucket, digests, markParam, mergeHello, parseMark, threadTimes, timed, untimed, PARTIAL_LISTS,
 } from "../../web/src/lib/api/shared/hello-buckets.ts";
@@ -69,7 +70,7 @@ test("a reconnect that names its last row event gets only the rows changed since
 
   const held = new URLSearchParams({ jobs: digests(page.jobs), conversations: digests(page.conversations), n: markParam("boot1", seen) });
   const before = helloLists(held, now, { base: kept.base });
-  const lists = helloLists(held, now, kept, { n: seen, marks });
+  const lists = helloLists(held, now, kept, { marks, since: seen });
   const chars = (out: { jobs: string[]; conversations: string[] }) => out.jobs.join(",").length + out.conversations.join(",").length;
   assert.ok(lists.rows?.jobs && Object.keys(lists.rows.jobs).length >= 25, "the jobs buckets that differ go as rows");
   assert.deepEqual(lists.partial, { jobs: [], conversations: [] }, "no bucket goes whole");
@@ -89,6 +90,97 @@ test("a reconnect that names its last row event gets only the rows changed since
     assert.equal(mine.length, server.size);
     for (const row of mine) assert.equal(JSON.stringify(row), server.get(row.id), row.id);
   }
+});
+
+/** Big lists, a page holding them and the marks after their first hello, for the tests below. */
+function liveSized() {
+  const threads = Array.from({ length: 300 }, (_, t) => `thread-${t}`);
+  const jobs: AgentSummary[] = [];
+  const conversations: ConversationSummary[] = [];
+  for (let i = 0; i < 7_400; i++) jobs.push(job(`${threads[i % 300]}:${i}`, threads[i % 300]!, 1_000 + (i % 300)));
+  for (let i = 0; i < 9_900; i++) conversations.push(conversation(`${threads[i % 300]}:c${i}`, 2_000 + i));
+  return { lists: { jobs, conversations }, page: pageHolds({ jobs, conversations }) };
+}
+
+/** Merges a hello into what the page holds and checks every bucket's digest and every row against the server's lists. */
+function mergesToServer(page: ReturnType<typeof pageHolds>, lists: ReturnType<typeof helloLists>, server: Lists): void {
+  const hello = { jobs: lists.jobs.map(json => JSON.parse(json) as Row), conversations: lists.conversations.map(json => JSON.parse(json) as Row) };
+  for (const name of PARTIAL_LISTS) {
+    const merged = mergeHello(name, page[name] as unknown as Row[], page.times, hello[name], lists.times, [], Object.keys(lists.rows?.[name] ?? {}).map(Number), lists.gone?.[name] ?? []) as Row[];
+    const groups = byBucket(merged);
+    for (const [bucket, digest] of Object.entries(lists.rows?.[name] ?? {})) assert.equal(bucketDigest(groups[Number(bucket)]!), digest, `${name} bucket ${bucket}`);
+    const rows = new Map((server[name] as unknown as Row[]).map(row => [row.id, JSON.stringify(row)]));
+    const mine = untimed(name, merged as never, lists.times) as Row[];
+    assert.equal(mine.length, rows.size, `${name}: as many rows as the server's`);
+    for (const row of mine) assert.equal(JSON.stringify(row), rows.get(row.id), `${name}: ${row.id}`);
+  }
+}
+
+test("a row that changed or left with no event still reaches a page that names its last row event", () => {
+  // On live on 12-03 a job left the list with no job_removed, and a node page kept it, so its bucket's digest stayed wrong
+  // (~/work/d2-return-hello/after2.jsonl, return 4).
+  const { lists: { jobs, conversations }, page } = liveSized();
+  const marks = new RowMarks("boot1");
+  const kept: { base?: HelloBase } = {};
+  helloLists(new URLSearchParams(), { jobs, conversations }, kept, { marks });
+  const seen = marks.n;
+  const now = { jobs: [...jobs], conversations: [...conversations] };
+  const leftId = now.jobs[40]!.id;
+  now.jobs.splice(40, 1);
+  now.conversations[77] = { ...now.conversations[77]!, preview: "changed with no event" } as ConversationSummary;
+  // A job whose thread time moved with no event, so the conversations and jobs at that thread's time change form.
+  now.jobs[300] = { ...now.jobs[300]!, updatedAt: 99_999 } as AgentSummary;
+  const held = new URLSearchParams({ jobs: digests(page.jobs), conversations: digests(page.conversations) });
+  const lists = helloLists(held, now, kept, { marks, since: seen });
+  assert.deepEqual(lists.gone?.jobs, [leftId], "the job that left goes in gone");
+  assert.ok(lists.conversations.some(json => json.includes("changed with no event")), "the changed conversation goes");
+  assert.ok(marks.after("jobs", now.jobs[300]!.id, seen) && marks.after("conversations", now.conversations[77]!.id, seen));
+  assert.ok(lists.jobs.length < 30 && lists.conversations.length < 30, `${lists.jobs.length} jobs and ${lists.conversations.length} conversations go`);
+  mergesToServer(page, lists, now);
+  // An event on the row later numbers it again, so a page that took that event no longer gets it.
+  marks.mark(["conversations"], [now.conversations[77]!.id], marks.next());
+  assert.ok(!marks.after("conversations", now.conversations[77]!.id, marks.n));
+  assert.ok(marks.after("jobs", now.jobs[300]!.id, marks.n), "a row no event numbered goes to every page");
+  assert.equal(ALWAYS, Number.MAX_SAFE_INTEGER);
+});
+
+test("a page's mark of the server before a hand-over holds at its successor, which sends only the rows changed since", () => {
+  // Until 12-03 a return 2 s after a hand-over got whole buckets: 2,574,998 characters (~/work/d2-return-hello/after120.jsonl).
+  const { lists: { jobs, conversations }, page } = liveSized();
+  const old = new RowMarks("boot1");
+  const oldKept: { base?: HelloBase } = {};
+  helloLists(new URLSearchParams(), { jobs, conversations }, oldKept, { marks: old });
+  for (let i = 0; i < 50; i++) old.mark(["jobs"], [jobs[i]!.id], old.next());
+  const seen = old.n;
+  // The page took every event; then the old server sent 5 more and stopped, and the state changed once more between its stop and the
+  // successor's read, with no event.
+  const now = { jobs: [...jobs], conversations: [...conversations] };
+  for (let i = 0; i < 5; i++) {
+    now.jobs[1000 + i] = { ...now.jobs[1000 + i]!, status: "working" } as AgentSummary;
+    old.mark(["jobs"], [now.jobs[1000 + i]!.id], old.next());
+  }
+  helloLists(new URLSearchParams(), now, oldKept, { marks: old });
+  const saved = JSON.parse(JSON.stringify(old.saved(seenRows(oldKept.base!))));
+  now.conversations[500] = { ...now.conversations[500]!, preview: "changed during the hand-over" } as ConversationSummary;
+  const leftId = now.jobs[2000]!.id;
+  now.jobs.splice(2000, 1);
+
+  const fresh = RowMarks.from(saved, "boot2");
+  assert.ok(fresh.knows("boot1") && fresh.knows("boot2") && !fresh.knows("boot0"));
+  assert.equal(fresh.n, old.n, "the successor numbers on from the old server's last row event");
+  const mark = markParam("boot1", seen);
+  assert.equal(parseMark(mark, "boot1", fresh.n), seen);
+  const held = new URLSearchParams({ jobs: digests(page.jobs), conversations: digests(page.conversations) });
+  const kept: { base?: HelloBase } = {};
+  const lists = helloLists(held, now, kept, { marks: fresh, since: seen });
+  assert.deepEqual(lists.partial, { jobs: [], conversations: [] }, "no bucket goes whole");
+  assert.equal(lists.jobs.length, 5, "the 5 jobs the page missed go");
+  assert.equal(lists.conversations.length, 1, "the conversation changed during the hand-over goes");
+  assert.deepEqual(lists.gone?.jobs, [leftId]);
+  mergesToServer(page, lists, now);
+  // Saved marks of another shape are no marks.
+  assert.ok(!RowMarks.from({ boots: "x" }, "boot3").knows("boot1"));
+  assert.ok(!RowMarks.from(null, "boot3").knows("boot1"));
 });
 
 test("a mark from another server, or past the server's last row event, is no mark, so the hello sends whole buckets", () => {
@@ -184,5 +276,54 @@ test("on the fixture server a page that dropped its socket gets back only the ro
     assert.ok(Object.keys(next.rows?.jobs ?? {}).length > 0 && next.jobs.length > 0, "the job made while the page was away comes");
   } finally {
     await s.close();
+  }
+});
+
+test("on the fixture server a page's mark holds across a restart on the same data dir, so its return gets rows, not whole buckets", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "apps-chat-hello-rows-restart-"));
+  try {
+    const host = new FixtureHost();
+    seedFixture(host, dir);
+    const query = "times=ids&hosts=boxes";
+    const s1 = await start({ dataDir: dir, host });
+    let mark: string;
+    let held: ReturnType<typeof pageHolds>;
+    try {
+      const first = await s1.live(`?${query}`);
+      const hello = await helloOn(first);
+      held = pageHolds({ jobs: untimed("jobs", hello.jobs, hello.times) as never, conversations: untimed("conversations", hello.conversations, hello.times) as never });
+      mark = markParam(hello.events.boot, hello.n!);
+      first.close();
+    } finally {
+      await s1.close();
+    }
+    // A change while no server runs, which no event brings to the page.
+    const cutover = host.threadsById.get(ids.cutover)!;
+    host.addChild(cutover, 1, "a job during the restart", Date.now());
+    cutover.row.updatedAt = Date.now();
+    const s2 = await start({ dataDir: dir, host });
+    try {
+      const page = await s2.live(`?${query}&jobs=${digests(held.jobs)}&conversations=${digests(held.conversations)}&n=${mark}`);
+      const next = await helloOn(page);
+      page.close();
+      assert.notEqual(next.events.boot, mark.slice(0, mark.lastIndexOf(".")), "a new server");
+      for (const name of PARTIAL_LISTS) assert.deepEqual(next.partial?.[name] ?? [], [], `${name}: no bucket goes whole`);
+      assert.ok(Object.keys(next.rows?.jobs ?? {}).length > 0, "the jobs bucket that differs goes as rows");
+      assert.ok(next.jobs.some(row => (row as Row).name === "a job during the restart" || JSON.stringify(row).includes("during the restart")), "the job made during the restart comes");
+      const fresh = await s2.live(`?${query}`);
+      const whole = await helloOn(fresh);
+      fresh.close();
+      for (const name of PARTIAL_LISTS) {
+        const merged = mergeHello(name, held[name] as Row[], held.times, next[name] as Row[], next.times, [], Object.keys(next.rows?.[name] ?? {}).map(Number), next.gone?.[name] ?? []) as Row[];
+        const server = new Map((untimed(name, whole[name] as never, whole.times) as Row[]).map(row => [row.id, JSON.stringify(row)]));
+        const after = untimed(name, merged as never, next.times) as Row[];
+        assert.equal(after.length, server.size, `${name}: as many rows as the server's`);
+        for (const row of after) assert.equal(JSON.stringify(row), server.get(row.id), `${name}: ${row.id}`);
+      }
+    } finally {
+      await s2.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
