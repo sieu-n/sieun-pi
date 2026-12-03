@@ -209,6 +209,17 @@ def answer(state, event, last, stale, d):
     return out
 
 
+# The Prime extension killed every pool CLI run at 10 s until p545 (12-03); a report that ends later than this after the
+# extension asked carries late_s on its log line, so a slow report shows in the log instead of vanishing.
+LATE_REPORT_SEC = 10
+
+
+def late_mark(asked):
+    """{"late_s": ...} when the run that the extension started at `asked` (epoch sec) ends its report past LATE_REPORT_SEC."""
+    late = time.time() - asked if asked is not None else 0
+    return {"late_s": round(late, 1)} if late > LATE_REPORT_SEC else {}
+
+
 def log_report(state, event, last, stale, d, name=None, **extra):
     out = answer(state, event, last, stale, d)
     if stale:
@@ -235,7 +246,7 @@ def cmd_limited(rest):
     f = status_view.parse_flags(rest)
     provider, until = f["provider"], f["until"]
     if until is None:
-        raise SystemExit("usage: pi-pool limited --until <epoch sec> [--since <epoch sec>] [--provider <p>] [--session <id>]")
+        raise SystemExit("usage: pi-pool limited --until <epoch sec> [--since <epoch sec>] [--asked <epoch sec>] [--provider <p>] [--session <id>]")
     cfg, now = base.config(), time.time()
     accounts = registry.load_index(provider)
     try:
@@ -265,11 +276,11 @@ def cmd_limited(rest):
                     base.log("limited_spool_failed", provider=provider, account=last["email"], session=key.key,
                              error=f"{type(e).__name__}: {e}"[:300])
                     raise busy
-                print(json.dumps(log_report(state, event, last, stale, d, name="limited_spooled", spool=event["id"])))
+                print(json.dumps(log_report(state, event, last, stale, d, name="limited_spooled", spool=event["id"], **late_mark(f["asked"]))))
                 return 0
     vending.flush_wakes()
     if not last:
         print(json.dumps({"error": f"no {provider} vend on file for this session"}))
         return 2
-    print(json.dumps(log_report(state, event, last, stale, d)))
+    print(json.dumps(log_report(state, event, last, stale, d, **late_mark(f["asked"]))))
     return 0

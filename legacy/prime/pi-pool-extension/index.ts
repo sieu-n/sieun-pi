@@ -66,10 +66,18 @@ function isListing(reply: CliReply): reply is CliListing {
 	return "rows" in reply && Array.isArray(reply.rows) && isSelection(reply.selection);
 }
 
+/**
+ * A report run (`limited`, `refused`) may take this long. A report the kill drops leaves the pool vending an account it
+ * should hold: at box load 460 to 490 on 12-03 a `limited` run took 4 to 9 s with its flock wait, close to the 10 s
+ * every other run gets. The run ends on its own after STATE_LOCK_TIMEOUT and a spool write (pool/limited.py), so this
+ * limit only bounds a run that hangs, and a report that ends past 10 s logs late_s (p545).
+ */
+const REPORT_TIMEOUT_MS = 120_000;
+
 /** Runs the pool CLI. Never throws; a failed run becomes a notify. */
-function pool(args: string[]): Promise<{ ok: boolean; out: string }> {
+function pool(args: string[], timeoutMs = 10_000): Promise<{ ok: boolean; out: string }> {
 	return new Promise((resolve) => {
-		execFile(POOL_BIN, ["--cli", ...args], { timeout: 10_000 }, (error, stdout, stderr) => {
+		execFile(POOL_BIN, ["--cli", ...args], { timeout: timeoutMs }, (error, stdout, stderr) => {
 			// The CLI reports its own refusals on stdout and exits non-zero, so stdout
 			// carries the message even when execFile calls the run a failure.
 			const out = (stdout || "").trim() || (stderr || "").trim();
@@ -246,8 +254,8 @@ interface LimitedReply { selection: Selection; account: string | null; until: nu
 interface RefusedReply { selection: Selection; account?: string; reason: string | null; next?: string | null; retry_at?: number | null }
 
 /** The CLI's JSON answer, undefined when the answer is unreadable, or "failed" when the run itself failed. */
-async function poolJson<T extends { selection: Selection }>(args: string[]): Promise<T | undefined | "failed"> {
-	const res = await pool(args);
+async function poolJson<T extends { selection: Selection }>(args: string[], timeoutMs?: number): Promise<T | undefined | "failed"> {
+	const res = await pool(args, timeoutMs);
 	if (!res.ok) return "failed";
 	try {
 		const reply = JSON.parse(res.out) as T;
@@ -352,7 +360,8 @@ async function swapAccount(message: AgentMessage, slotWait: SlotWait = plainSlot
 		const resetMs = typeof details.retryAfterMs === "number" ? details.retryAfterMs : 5 * 60_000;
 		const until = (Date.now() + resetMs) / 1000;
 		// The request was sent at the message's timestamp: a 429 from before this tree moved accounts marks nothing.
-		const reply = await poolJson<LimitedReply>(["limited", "--provider", message.provider, "--until", String(until), "--since", String(message.timestamp / 1000)]);
+		const asked = String(Date.now() / 1000);
+		const reply = await poolJson<LimitedReply>(["limited", "--provider", message.provider, "--until", String(until), "--since", String(message.timestamp / 1000), "--asked", asked], REPORT_TIMEOUT_MS);
 		const { retryAfterMs: _reset, ...rest } = details;
 		if (reply === "failed") {
 			// The run fails only when the pool flock stays busy past STATE_LOCK_TIMEOUT and the limited spool cannot take the
@@ -379,7 +388,7 @@ async function swapAccount(message: AgentMessage, slotWait: SlotWait = plainSlot
 		};
 	}
 	if (details.status === 400 || details.status === 403) {
-		const reply = await poolJson<RefusedReply>(["refused", "--provider", message.provider, message.errorMessage ?? ""]);
+		const reply = await poolJson<RefusedReply>(["refused", "--provider", message.provider, message.errorMessage ?? ""], REPORT_TIMEOUT_MS);
 		if (!reply || reply === "failed") return undefined;
 		if (reply.selection.mode === "manual") return manualFailure(message, reply.selection);
 		if (!reply.reason) return undefined;

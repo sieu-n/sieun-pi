@@ -4,10 +4,19 @@ import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
-// The extension gives each pool CLI run 10 s. At box load 400 to 500 a `limited` run that waits out the busy flock
-// takes up to 9 s, and past 10 s the kill drops the spool write the tests check, so the driver lets a run take 120 s.
+// The extension gives a report run (`limited`, `refused`) its own long limit and every other pool CLI run 10 s. At box
+// load 400 to 500 a `who` run can pass 10 s, so the driver lets those runs take 120 s and leaves the report runs on the
+// extension's own limit, which the SlowReport tests check.
+// PI_POOL_TEST_REPORT_DELAY_S starts a report run that many seconds late inside the extension's own execFile call, as
+// load does, so its limit still applies.
+const REPORTS = new Set(['limited', 'refused']);
+const delay = process.env.PI_POOL_TEST_REPORT_DELAY_S;
 const execFile = childProcess.execFile;
-childProcess.execFile = (bin, args, options, callback) => execFile(bin, args, { ...options, timeout: 120_000 }, callback);
+childProcess.execFile = (bin, args, options, callback) => {
+  if (!REPORTS.has(args[1])) return execFile(bin, args, { ...options, timeout: 120_000 }, callback);
+  if (!delay) return execFile(bin, args, options, callback);
+  return execFile('/bin/sh', ['-c', `sleep ${Number(delay)}; exec "$0" "$@"`, bin, ...args], options, callback);
+};
 syncBuiltinESMExports();
 
 const [file, retryAfterMs] = process.argv.slice(2);

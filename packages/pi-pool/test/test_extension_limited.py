@@ -40,7 +40,7 @@ class PoolFixture(unittest.TestCase):
 
     def message_end(self):
         done = subprocess.run(["node", str(TESTS / "limited_driver.mjs"), str(EXTENSION), str(RESET_MS)],
-                              env=self.env, capture_output=True, text=True, timeout=60)
+                              env=self.env, capture_output=True, text=True, timeout=600)
         if done.returncode:
             raise AssertionError(done.stdout + done.stderr)
         return json.loads(done.stdout.strip().splitlines()[-1])
@@ -98,6 +98,35 @@ class LimitedLockBusy(PoolFixture):
         self.assertIn("pi-pool:", message["errorMessage"])
         self.assertNotIn("retryAfterMs", message["diagnostics"][0]["details"])
         self.assertEqual(message["diagnostics"][0]["details"]["status"], 429)
+
+
+class SlowReport(PoolFixture):
+    """A `limited` run that ends past 10 s still lands. Until p545 (12-03) the extension killed every pool CLI run at
+    10 s, and at box load 460 to 490 a `limited` run took 4 to 9 s with its flock wait. The driver starts the run 11 s
+    late inside the extension's own execFile call, as load does."""
+
+    def slow_start(self):
+        self.env["PI_POOL_TEST_REPORT_DELAY_S"] = "11"
+
+    def test_a_report_past_10_s_under_a_free_lock_lands_and_logs_late(self):
+        self.slow_start()
+        message = self.message_end()
+        self.assertIn("the retry uses b@x", message["errorMessage"])
+        [line] = self.events("limited")
+        self.assertEqual(line["account"], "a@x")
+        self.assertGreater(line["late_s"], 10)
+        self.assertIn(A, self.state()["providers"]["anthropic"].get("limits", {}))
+
+    def test_a_report_past_10_s_under_a_held_lock_lands_in_the_spool_and_logs_late(self):
+        self.slow_start()
+        release = self.hold_lock()
+        message = self.message_end()
+        release()
+        self.assertIn("the retry uses b@x", message["errorMessage"])
+        [event] = self.spooled()
+        self.assertEqual(event["account_id"], A)
+        [line] = self.events("limited_spooled")
+        self.assertGreater(line["late_s"], 10)
 
 
 class LimitedSpool(PoolFixture):

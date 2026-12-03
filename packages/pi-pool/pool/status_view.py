@@ -7,7 +7,7 @@ from . import base, limited, registry, sched
 # ------------------------------------------------------------------------ CLI
 def parse_flags(rest, provider_default="anthropic"):
     provider, session, as_json, follow, new_session, positional = provider_default, None, False, False, False, []
-    model, source, clear, until, since = None, None, False, None, None
+    model, source, clear, until, since, asked = None, None, False, None, None, None
     i = 0
     while i < len(rest):
         tok = rest[i]
@@ -37,12 +37,15 @@ def parse_flags(rest, provider_default="anthropic"):
         elif tok == "--since":
             i += 1
             since = float(rest[i])
+        elif tok == "--asked":
+            i += 1
+            asked = float(rest[i])
         else:
             positional.append(tok)
         i += 1
     return {"provider": provider, "session": session, "json": as_json,
             "follow": follow, "new_session": new_session, "positional": positional,
-            "model": model, "source": source, "clear": clear, "until": until, "since": since}
+            "model": model, "source": source, "clear": clear, "until": until, "since": since, "asked": asked}
 
 
 def session_key_for(session_arg, state):
