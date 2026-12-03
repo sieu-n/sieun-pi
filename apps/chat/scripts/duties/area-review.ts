@@ -44,8 +44,9 @@
  *     limited more than 60 s earlier, from pi-pool's log on this box (pool-429s.ts). The target is 0; before p545 (12-03) such 429s were
  *     2,268 of 2,751 Prime 429s in 7 days.
  *
- * Usage: OUTPUT_FILE=<file> node <apps/chat>/scripts/duties/area-review.ts --agent <agent id> [--db <chat.sqlite>] [--agents-dir <dir>]
+ * Usage: OUTPUT_FILE=<file> node <apps/chat>/scripts/duties/area-review.ts --agent <agent id> [--db <chat.sqlite> | --api] [--agents-dir <dir>]
  *   [--ledger <corrections.json>] [--ideal <ideal.json>] [--server http://127.0.0.1:5184] [--box <this box>]
+ * With --api, or APPS_CHAT_READS=api as the chat server sets on a test agent's helper, it reads the chat through the server (area-input.ts).
  * An agent on another box (its `host`) has its folder read through the chat server's folder route (`remoteFolder`).
  * It runs with plain node (type stripping) and imports only node: modules and repo files by relative path, so its cwd can be the agent's own
  * project, where the duty job then works. Without OUTPUT_FILE the result prints to stdout.
@@ -56,6 +57,7 @@ import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
+import { apiAreaInput, AREA_READS_ENV, areaInput, type AgentRow, type AreaInput, type Post } from "./area-input.ts";
 import { listMemory } from "../../../../packages/pi-harness/src/core/memory-store.ts";
 import { liveAppDir, MEMORY_KEEP } from "../../server/common-duties.ts";
 import type { TakenOver } from "../../server/agent-store.ts";
@@ -75,9 +77,7 @@ const DAY_MS = 86_400_000;
 interface Flag { kind: string; at?: number; sig?: string; excerpt: string; host?: string; answeredBy?: string | null }
 interface LedgerChat { id?: string; name?: string }
 interface Correction { id: string; status?: string; rule: string; at?: string; chat?: LedgerChat; repeats?: readonly { chat?: LedgerChat }[]; mergedFrom?: readonly { id: string }[] }
-interface AgentRow { id: string; slug: string; name: string; room?: string; workThread?: string; comm?: Record<string, string>; host?: string; takenOver?: readonly TakenOver[]; roles?: AgentRole[] }
 interface MemoryEntry { title?: string; content?: string; updated_at?: string }
-interface Post { author?: string; text?: string; at?: number; mentions?: string[]; id?: string; threadRoot?: string; answers?: string; testSend?: unknown }
 export interface AreaReview { metrics: Record<string, number>; flagged: Flag[] }
 
 /**
@@ -298,37 +298,19 @@ export const OWN_CHECKS: OwnChecks = {
  * and the corrections ledger, then runs the agent's own checks (`OWN_CHECKS`). Importing the file runs nothing (`isMain`), so another
  * helper or a test can call this.
  */
-export async function runAreaReview(options: { agent: string; db?: string; agentsDir?: string; ledger?: string; ideal?: string; server?: string; box?: string; now?: number; ownChecks?: OwnChecks;
+export async function runAreaReview(options: { agent: string; db?: string; api?: boolean; agentsDir?: string; ledger?: string; ideal?: string; server?: string; box?: string; now?: number; ownChecks?: OwnChecks;
   /** The agent's jobs of the last 24 h by its name in the model call store; a test passes its own. */
   jobStarts?: (agentName: string, now: number) => Promise<JobStarts>;
   /** The model the agent's work thread runs, or undefined when unknown; a test passes its own. */
   agentModel?: (agentId: string) => Promise<string | undefined> }): Promise<AreaReview & { n: number; lights: Light[] }> {
   const now = options.now ?? Date.now();
-  const dbPath = options.db ?? join(process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat"), "chat.sqlite");
-  const db = new DatabaseSync(dbPath, { readOnly: true });
-  const row = db.prepare("SELECT body FROM agents_agents WHERE id = ?").get(options.agent) as { body: string } | undefined;
-  if (!row) {
-    db.close();
-    throw new Error(`no agent ${options.agent} in ${dbPath}`);
-  }
-  const agent = JSON.parse(row.body) as AgentRow;
-  const records = (db.prepare("SELECT body FROM agents_agents").all() as { body: string }[]).map(one => JSON.parse(one.body) as RoleAgent);
-  const rooms = [...new Set([agent.room, ...Object.keys(agent.comm ?? {})].filter((r): r is string => !!r))];
-  const since = now - DAY_MS;
-  const aliasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agents_aliases'").get();
-  const aliases = aliasTable ? (db.prepare("SELECT thread FROM agents_aliases WHERE agent = ?").all(agent.id) as { thread: string }[]).map(row => row.thread) : [];
-  const posts: (Post & { room: string })[] = [];
-  const read = db.prepare("SELECT body FROM posts WHERE room = ? ORDER BY ord DESC LIMIT 400");
-  for (const room of rooms) {
-    for (const { body } of read.all(room) as { body: string }[]) {
-      const post = JSON.parse(body) as Post;
-      if ((post.at ?? 0) >= since) posts.push({ ...post, room });
-    }
-  }
-  db.close();
+  // A test agent's review, in its fence, reads the chat through its API and opens no chat.sqlite (area-input.ts).
+  const api = options.api ?? process.env[AREA_READS_ENV] === "api";
+  const server = (api ? process.env.PI_HOST_CHAT_URL : undefined) ?? options.server ?? process.env.APPS_CHAT_URL ?? "http://127.0.0.1:5184";
+  const { input, records } = api ? { input: await apiAreaInput(server, options.agent), records: undefined } : sqliteInput(options.db, options.agent, now);
+  const { agent, aliases, posts } = input;
   // An agent on another box keeps its folder there; the chat server's box is APPS_CHAT_BOX or the hostname, as server/config.ts reads it.
   const box = options.box ?? process.env.APPS_CHAT_BOX ?? hostname();
-  const server = options.server ?? process.env.APPS_CHAT_URL ?? "http://127.0.0.1:5184";
   const agentsDir = options.agentsDir ?? join(homedir(), ".pi/agent/agents");
   const remote = !!agent.host && agent.host !== box;
   const folder = remote ? await remoteFolder(server, agent) : localFolder(join(agentsDir, agent.slug));
@@ -342,12 +324,33 @@ export async function runAreaReview(options: { agent: string; db?: string; agent
   const jobs = threadModel === jobDefaultModel() ? { lights: [], metrics: {}, flagged: [] } : fableJobsReview(agent.id, await (options.jobStarts ?? readJobStarts)(agent.name, now));
   const review = { ...folderReview, lights: [...folderReview.lights, ...jobs.lights], metrics: { ...folderReview.metrics, ...jobs.metrics }, flagged: [...folderReview.flagged, ...jobs.flagged] };
   const checks = options.ownChecks ?? OWN_CHECKS;
-  let out = { ...review, flagged: [...review.flagged, ...unheldRoles(agent.id, records, checks)] };
+  // Which roles no live agent holds reads every agent's record, which a review through the API does not see.
+  let out = { ...review, flagged: [...review.flagged, ...records ? unheldRoles(agent.id, records, checks) : []] };
   for (const role of agent.roles ?? []) {
     const own = await checks[role]?.(agent.id);
     if (own) out = { ...out, lights: [...out.lights, ...own.lights ?? []], metrics: { ...out.metrics, ...own.metrics }, flagged: [...out.flagged, ...own.flagged] };
   }
   return { ...out, lights: cardLights(out.lights) };
+}
+
+/** The agent's input and every agent's record from chat.sqlite, opened read-only and closed in the same call. */
+function sqliteInput(db: string | undefined, agentId: string, now: number): { input: AreaInput; records: RoleAgent[] } {
+  const dbPath = db ?? join(process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat"), "chat.sqlite");
+  const open = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const body = <T>(row: unknown): T => JSON.parse((row as { body: string }).body) as T;
+    const aliasTable = open.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agents_aliases'").get();
+    const read = open.prepare("SELECT body FROM posts WHERE room = ? ORDER BY ord DESC LIMIT ?");
+    const input = areaInput({
+      agent: id => { const row = open.prepare("SELECT body FROM agents_agents WHERE id = ?").get(id); return row ? body<AgentRow>(row) : undefined; },
+      aliases: id => aliasTable ? (open.prepare("SELECT thread FROM agents_aliases WHERE agent = ?").all(id) as { thread: string }[]).map(row => row.thread) : [],
+      posts: (room, limit) => read.all(room, limit).map(row => body<Post>(row)),
+    }, agentId, now);
+    if (!input) throw new Error(`no agent ${agentId} in ${dbPath}`);
+    return { input, records: open.prepare("SELECT body FROM agents_agents").all().map(row => body<RoleAgent>(row)) };
+  } finally {
+    open.close();
+  }
 }
 
 /** How many lights a duty card shows after its headline (owner rules c133, c75: one headline and at most 3 supporting lights). */
@@ -382,10 +385,10 @@ export function unheldRoles(agentId: string, records: readonly RoleAgent[], chec
 // paths: on 11-26 every agent's first Area review run wrote nothing and failed with "no valid JSON in OUTPUT_FILE".
 if (isMain(import.meta.url)) {
   const { values } = parseArgs({ options: {
-    agent: { type: "string" }, db: { type: "string" }, "agents-dir": { type: "string" }, ledger: { type: "string" }, ideal: { type: "string" }, server: { type: "string" }, box: { type: "string" },
+    agent: { type: "string" }, db: { type: "string" }, api: { type: "boolean" }, "agents-dir": { type: "string" }, ledger: { type: "string" }, ideal: { type: "string" }, server: { type: "string" }, box: { type: "string" },
   } });
   if (!values.agent) throw new Error("--agent <agent id> names the agent whose area this reviews");
-  const result = await runAreaReview({ agent: values.agent, db: values.db, agentsDir: values["agents-dir"], ledger: values.ledger, ideal: values.ideal, server: values.server, box: values.box });
+  const result = await runAreaReview({ agent: values.agent, db: values.db, ...values.api ? { api: true } : {}, agentsDir: values["agents-dir"], ledger: values.ledger, ideal: values.ideal, server: values.server, box: values.box });
   const json = JSON.stringify(result, null, 1);
   if (process.env.OUTPUT_FILE) writeFileSync(process.env.OUTPUT_FILE, json);
   else process.stdout.write(`${json}\n`);

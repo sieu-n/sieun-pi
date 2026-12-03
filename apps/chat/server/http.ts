@@ -30,6 +30,7 @@ import { listValues, SearchFilterError } from "./search.ts";
 import type { SearchSplit } from "./search-engine.ts";
 import { isHostAway } from "./host/types.ts";
 import { readJson } from "./store.ts";
+import { areaInput } from "../scripts/duties/area-input.ts";
 import { usageLive, hostsQuery, hostsReport } from "./usage.ts";
 import { aboutReport } from "./about.ts";
 import { Skills } from "./skills.ts";
@@ -442,6 +443,17 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       }
       if (typeof completed !== "boolean") throw new BadRequest("A mark's completed is true to mark the item completed or false to make it pending again.");
       return app.markForMe(p.id!, messageId, completed);
+    }),
+    // What a test agent's Area review reads of the chat, which its fence shows no chat.sqlite of (scripts/duties/area-input.ts).
+    route("GET", "/api/agents/:id/area-input", async (_r, p) => {
+      const record = app.agents.record(p.id!);
+      const input = record && areaInput({
+        agent: id => (id === record.id ? record : undefined),
+        aliases: id => app.agentStore.aliasedTo(id),
+        posts: (room, limit) => app.agentStore.postsOf(room).slice(-limit).reverse(),
+      }, record.id, Date.now());
+      if (!input) throw new NotFound(`No agent ${p.id}.`);
+      return input;
     }),
     route("GET", "/api/agents/:id/folder", async (_r, p, q) => {
       const folder = await app.folders.read(folderAgent(p.id!));

@@ -21,6 +21,7 @@ import { fromOldFile, type OldDuty, type OldRun } from "./duty-convert.ts";
 import type { ChatAgent } from "../web/src/lib/api/shared/types.ts";
 import type { Agents } from "./agents.ts";
 import { BOARD_PUSH_EVERY_MS, hostFolder, liveAppDir } from "./common-duties.ts";
+import { AREA_READS_ENV } from "../scripts/duties/area-input.ts";
 import { checkInDetail, checkInIdle, checkInJobBrief, checkInLights, checkInJobName, checkInPrecheck, checkInPrompt, datedName, planEveryMs, planHasOpenStep } from "./check-in-job.ts";
 import { isHostAway, type DurableThread, type EntryRecord, type Host, type HostAway } from "./host/types.ts";
 import { sentMessages, speaks } from "./timeline.ts";
@@ -48,10 +49,16 @@ fenceBin(resolve(import.meta.dirname, "../../../packages/pi-host/src/durable/fen
  */
 export const AREA_REVIEW_FILES = [
   "package.json", "server/common-duties.ts", "server/usage-store.ts", "web/src/lib/api/shared/usage-range.ts",
-  ...["area-review", "job-models", "kernel-starts", "light", "main-module", "memory-ideal", "pool-429s", "public-emails", "role-holder", "web-checks"].map(name => `scripts/duties/${name}.ts`),
+  ...["area-input", "area-review", "job-models", "kernel-starts", "light", "main-module", "memory-ideal", "pool-429s", "public-emails", "role-holder", "web-checks"].map(name => `scripts/duties/${name}.ts`),
   ...["package.json", "src/core/lock.ts", "src/core/memory-store.ts", "src/core/store.ts"].map(file => `../../packages/pi-harness/${file}`),
 ];
 fenceKeep(AREA_REVIEW_FILES.map(file => join(liveAppDir(), file)));
+
+/**
+ * The words after a test agent's helper fence that make its helper read the chat through this server at `chat`, as its fence shows no
+ * chat.sqlite (scripts/duties/area-input.ts): on 12-03 chat.sqlite held a Langfuse secret key in a post.
+ */
+export const helperReads = (chat: string): string[] => ["/usr/bin/env", `${AREA_READS_ENV}=api`, `PI_HOST_CHAT_URL=${chat}`];
 
 export const BOARD_DOC = "chat.board";
 
@@ -1661,8 +1668,9 @@ export class Boards {
     // Its checkouts' secret files, walked off this server's loop (pi-host fence.ts `secretsReady`).
     await secretsReady();
     const fence = setupFence({ agent: agent.id, dir: this.agents.folderDirOn(agent), ...agent.overlays ? { overlays: agent.overlays } : {}, ...agent.corrections ? { corrections: agent.corrections } : {}, ...agent.harnessGlobal ? { harnessGlobal: agent.harnessGlobal } : {} }, { cwd, sessionDir: dir });
-    if (process.platform !== "linux") return fenceCommand(fence);
-    return fenceCommand({ ...fence, net: await fenceNet(agent.id, this.helperChatPort, "apps-chat", process.platform, agent.refuseHosts) });
+    const reads = helperReads(`http://127.0.0.1:${this.helperChatPort}`);
+    if (process.platform !== "linux") return [...fenceCommand(fence), ...reads];
+    return [...fenceCommand({ ...fence, net: await fenceNet(agent.id, this.helperChatPort, "apps-chat", process.platform, agent.refuseHosts) }), ...reads];
   }
 
   async addWake(id: string, body: Record<string, unknown>): Promise<ReturnType<typeof armWake>> {
