@@ -141,7 +141,8 @@ export function ticketIn(text: string | undefined, key: TreeKey): TurnTicket {
 /**
  * One process's view of pi-pool's turn queue: which sessions hold a working slot, asking with `admit`, renewing with
  * `admit --renew` and letting go with `release`, as the pi-pool Pi extension does for a Pi session. A failed or
- * unreadable ask lets the run go, as the extension does.
+ * unreadable ask reads the session's place in turns.json, as the extension's `admitWait` does: a run still queued
+ * keeps waiting, a run that turns.json shows working goes with its slot, and only a run with no entry goes (fail open).
  */
 export class TurnQueue {
   private readonly held = new Map<string, number>();
@@ -191,7 +192,24 @@ export class TurnQueue {
     const reply: AdmitReply | null = res.ok ? admitReply(res.out) : null;
     if (reply?.state === "queued") return { kind: "wait", position: reply.position, total: reply.total, askedAt: this.now() };
     if (reply?.state === "admitted" && this.releases.get(key.session) === released) this.held.set(key.session, this.now());
+    if (reply === null) {
+      // A failed ask, such as turns.lock held past the CLI's LOCK_TIMEOUT or the hook killed at its 10 s timeout, says nothing
+      // about the queue. At 17:28:15Z on 12-02, after a 12 s stall of the box, 31 queued pi-host runs in 7 trees read such an
+      // ask as an open slot, ended their polls with TURN_OPEN_TEXT and spent a retry, though turns.json still held each in line.
+      const place = this.place(key.session);
+      if (place?.part === "queued") return { kind: "wait", position: null, total: null, askedAt: this.now() };
+      if (place?.part === "working" && this.releases.get(key.session) === released) this.held.set(key.session, this.now());
+    }
     return { kind: "go" };
+  }
+
+  /** The session's part of turns.json from an unlocked read, or null when the file cannot be read. */
+  private place(session: string): ReturnType<typeof placeIn> {
+    try {
+      return placeIn(readFileSync(this.turnsFile, "utf8"), session);
+    } catch {
+      return null;
+    }
   }
 
   /** Before a request: go when the session holds its slot (renewing its lease when due), else ask for one. */
@@ -207,12 +225,7 @@ export class TurnQueue {
 
   /** At a queued run's poll: an unlocked read of turns.json, and a real ask every WAIT_ASK_MS or when the entry is gone. */
   async poll(key: TreeKey, askedAt: number): Promise<TurnPlace> {
-    let place: ReturnType<typeof placeIn> = null;
-    try {
-      place = placeIn(readFileSync(this.turnsFile, "utf8"), key.session);
-    } catch {
-      place = null;
-    }
+    const place = this.place(key.session);
     if (place?.part === "working") {
       this.held.set(key.session, this.now());
       return { kind: "go" };
