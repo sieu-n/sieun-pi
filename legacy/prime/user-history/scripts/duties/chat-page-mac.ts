@@ -139,8 +139,11 @@ export interface SwitchFrame { startMs: number; sentMs: number; firstByteMs: num
 export interface BrowserSwitch { id: string; ms: number | null; lines?: number; primed?: boolean | null; frame?: SwitchFrame | null }
 /** `settle`: the prefetches back when the probe's settle ended and its clicks began, and their median time. */
 export interface BrowserTabs { switches: BrowserSwitch[]; banner?: string | null; settle?: { frames: number; medianMs: number | null } }
-/** `late`: the probe ran past `BROWSE_BUDGET_MS`, as it does when the Mac drops off mid-run, so `runAway` counts it as a failed Mac read. */
-export interface BrowserOutput { loads: BrowserLoad[]; tabs: BrowserTabs | { error: string }; load?: number; ms?: number; error?: string; late?: boolean }
+/**
+ * `late`: the probe ran past `BROWSE_BUDGET_MS`, as it does when the Mac drops off mid-run, so `runAway` counts it as a failed Mac read.
+ * `retried`: the first browse lost the Mac's ssh, and these are the second browse's readings.
+ */
+export interface BrowserOutput { loads: BrowserLoad[]; tabs: BrowserTabs | { error: string }; load?: number; ms?: number; error?: string; late?: boolean; retried?: boolean }
 /** `create` is the send that rides on the create call, which also waits on the Mac's worker start. */
 export interface SendTiming { marker: string; sentAt: number; firstTokenAt: number; create?: boolean }
 export interface Reading { value?: number; flagged: FlaggedSlice[]; lastEventAt?: number }
@@ -177,10 +180,30 @@ export function daemonRoundTrip(lines: readonly string[], host: string, from: nu
   return ms === undefined ? undefined : { ms, calls: times.length };
 }
 
-/** Cold load and cold tab switch from the Mac probe's JSON line. A switch with no paint measure counts as `timeoutMs`. */
-export function browserReadings(output: BrowserOutput, at: number, timeoutMs: number): { load: Reading; tabs: Reading } {
+/** The error aside-repl.ts gives when the Mac's ssh ends with 255, as it does when the Mac sleeps or wakes mid-browse. */
+const SSH_DROPPED = "aside mcp exited with code 255";
+
+/** Whether a load or the tab run of this browse lost the Mac's ssh. */
+export function sshDropped(output: Partial<BrowserOutput> | null): boolean {
+  const tabs = output?.tabs && "error" in output.tabs ? output.tabs.error : undefined;
+  return [...(output?.loads ?? []).map(sample => sample.error), tabs].some(error => error?.includes(SSH_DROPPED));
+}
+
+/**
+ * Cold load and cold tab switch from the Mac probe's JSON line. A switch with no paint measure counts as `timeoutMs`. A browse whose ssh dropped,
+ * or that a chat release (`releasedAt`) cut into, gives neither number, since its loads are no sample of the page: on 12-03 at 05:53Z the one
+ * load before the drop read 1.86 s, and at 06:00Z a run with a release from 06:00:38Z read 2.46 s, while runs that day read 0.49 to 0.55 s.
+ */
+export function browserReadings(output: BrowserOutput, at: number, timeoutMs: number, releasedAt?: number): { load: Reading; tabs: Reading } {
   const load: Reading = { flagged: [] };
   const tabs: Reading = { flagged: [] };
+  const cut = sshDropped(output) ? `the link to the Mac dropped mid-browse (${SSH_DROPPED})`
+    : releasedAt !== undefined ? `the chat restarted for a release at ${new Date(releasedAt).toISOString()} mid-browse` : null;
+  if (cut) {
+    load.flagged.push({ at, kind: "source_error", excerpt: `${cut}, so tab switch and cold load are not measured` });
+    return { load, tabs };
+  }
+  if (output.retried) load.flagged.push({ at, kind: "browse_retried", excerpt: `the first browse lost the Mac's ssh (${SSH_DROPPED}), so these numbers come from a second browse on a new connection` });
   const shown = output.loads.map(sample => sample.shown).filter((ms): ms is number => typeof ms === "number" && ms > 0);
   const failed = output.loads.filter(sample => !(typeof sample.shown === "number" && sample.shown > 0));
   const loadMedian = median(shown);
@@ -277,6 +300,12 @@ export function replyExtra(sends: readonly SendTiming[], macSession: string, rtt
 
 const timeOf = (line: string): number => Date.parse(line.slice(0, line.indexOf(" ")));
 
+/** The first stop, reload or start of the chat from `from` to `to` in `journal`, the lines a release writes, or none. */
+export function releaseDuring(journal: string, from: number, to: number): number | undefined {
+  return journal.split("\n").filter(line => /^\d{4}-\d\d-\d\dT/.test(line) && /(Stopping|Reloading|Starting|Started) sieun-pi-chat\.service/.test(line))
+    .map(timeOf).find(time => time >= from && time <= to);
+}
+
 /**
  * The exit status systemd gives a start that failed in its own setup before the command ran (systemd.exec(5), "Process Exit Codes": 200
  * EXIT_CHDIR to 245 EXIT_BPF). On 11-08 at 09:29:13Z the release's start failed to attach to its cgroup (219/CGROUP), and the rollback start
@@ -369,14 +398,25 @@ export function parseLoadavg(text: string): number | undefined {
 export const probeUrl = (origin: string, capability: string, chatId: string): string =>
   `${origin}/${capability}/?t=${encodeURIComponent(chatId)}&background=1#${chatId}`;
 
-/** Cold loads and tab switches in the owner's Aside on the Mac (chat-page-mac-probe.ts), over one `aside mcp` that runs there through ssh. */
+/**
+ * Cold loads and tab switches in the owner's Aside on the Mac (chat-page-mac-probe.ts), over one `aside mcp` that runs there through ssh on
+ * its own connection, so it never rides a shared mux master that died unnoticed. A browse whose ssh dropped runs once more on a new
+ * connection: on 12-03 from 05:35Z to 05:56Z the Mac's Tailscale link to the box's DERP region timed out or reset 5 times while the Mac was
+ * awake and in use, and each drop ended every ssh to it with 255.
+ */
 async function browse(config: ChatConfig, chatId: string): Promise<BrowserOutput> {
   if (!config.publicOrigin) throw new Error("configuration.json has no publicOrigin, so the Mac has no URL for the page");
-  const repl = asideRepl("ssh", ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", MAC, "exec $HOME/.local/bin/aside mcp"]);
+  const first = await browseOnce(probeUrl(config.publicOrigin, config.capability, chatId));
+  if (!sshDropped(first)) return first;
+  return { ...await browseOnce(probeUrl(config.publicOrigin, config.capability, chatId)), retried: true };
+}
+
+async function browseOnce(url: string): Promise<BrowserOutput> {
+  const repl = asideRepl("ssh", ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ControlPath=none", MAC, "exec $HOME/.local/bin/aside mcp"]);
   let over = false;
   const stop = setTimeout(() => { over = true; repl.stop(); }, BROWSE_BUDGET_MS);
   try {
-    const output = await browseInAside(repl, { url: probeUrl(config.publicOrigin, config.capability, chatId), loads: LOADS, switches: SWITCHES, loadTimeoutMs: 20_000, switchTimeoutMs: SWITCH_TIMEOUT_MS, clickTimeoutMs: 5000,
+    const output = await browseInAside(repl, { url, loads: LOADS, switches: SWITCHES, loadTimeoutMs: 20_000, switchTimeoutMs: SWITCH_TIMEOUT_MS, clickTimeoutMs: 5000,
       settleMs: 3000, gapMs: 300 });
     const late = `the Aside probe ran past ${BROWSE_BUDGET_MS / 1000} s`;
     const loads = over ? output.loads.map(sample => sample.error ? { error: late } : sample) : output.loads;
@@ -504,10 +544,11 @@ const settle = <T>(promise: Promise<T>): Promise<T | Error> => promise.catch((er
  * a Mac that answers no tailscale ping after it. On 11-04 at 01:06Z and 01:13Z the Mac read online, then slept during the run: Aside's ssh
  * exited 255, the ping ssh and the sends timed out, and the run read "the precheck failed" instead of a rerun once the Mac is back. A browse
  * that ran past its budget fails too: on 11-09 at 02:55Z the Mac dropped off mid-browse, 9 of 10 loads ran past 190 s and the one load
- * before the drop (1.76 s) became cold_load_s, a miss, while runs with the Mac up read 0.32 to 0.45 s.
+ * before the drop (1.76 s) became cold_load_s, a miss, while runs with the Mac up read 0.32 to 0.45 s. A browse whose ssh dropped fails too,
+ * however fast it ended: on 12-03 at 05:53Z 9 of 10 loads and the tab run read `aside mcp exited with code 255` well inside the budget.
  */
 export async function runAway(away: FlaggedSlice | undefined, reads: readonly unknown[], silent: () => Promise<FlaggedSlice | undefined>): Promise<FlaggedSlice | undefined> {
-  const failed = (read: unknown) => read instanceof Error || (read as Partial<BrowserOutput> | null)?.late === true;
+  const failed = (read: unknown) => read instanceof Error || (read as Partial<BrowserOutput> | null)?.late === true || sshDropped(read as Partial<BrowserOutput> | null);
   return away ?? (reads.some(failed) ? silent() : undefined);
 }
 
@@ -517,10 +558,11 @@ export async function measure(chatId: string): Promise<PrecheckOutput> {
   const away = await macAway(MAC, "tab switch, cold load and the Mac chat reply wait are", at);
   const offline = away?.excerpt;
   const skipped = Promise.resolve(new Error(offline));
-  const [browser, journal] = await Promise.all([
-    offline ? skipped : settle(browse(config, chatId)),
-    settle(exec("journalctl", ["--user", "-u", "sieun-pi-chat", "--since", `@${Math.floor((at - 25 * 3_600_000) / 1000)}`, "-o", "short-iso-precise", "--no-pager"], { timeoutMs: 60_000 })),
-  ]);
+  const browseFrom = Date.now();
+  const browser = await (offline ? skipped : settle(browse(config, chatId)));
+  const browseTo = Date.now();
+  // After the browse, so a release that cut into it is in the journal.
+  const journal = await settle(exec("journalctl", ["--user", "-u", "sieun-pi-chat", "--since", `@${Math.floor((at - 25 * 3_600_000) / 1000)}`, "-o", "short-iso-precise", "--no-pager"], { timeoutMs: 60_000 }));
   const silent = () => macSilent(MAC, "tab switch, cold load and the Mac chat reply wait are", at);
   const early = await runAway(away, [browser], silent);
   const startSkill = await readFile(join(DATA_DIR, "new-chat.json"), "utf8").then(text => parseStartSkill((JSON.parse(text) as { startSkill?: unknown }).startSkill ?? null), () => null);
@@ -545,7 +587,8 @@ export async function measure(chatId: string): Promise<PrecheckOutput> {
   else {
     if (browser instanceof Error) sourceError(`the Aside page on the Mac did not run, so tab switch and cold load are not measured: ${browser.message}`);
     else {
-      const { load, tabs } = browserReadings(browser, at, SWITCH_TIMEOUT_MS);
+      const released = journal instanceof Error ? undefined : releaseDuring(journal, browseFrom, browseTo);
+      const { load, tabs } = browserReadings(browser, at, SWITCH_TIMEOUT_MS, released);
       take("cold_tab_switch_ms", tabs);
       take("cold_load_s", load);
     }

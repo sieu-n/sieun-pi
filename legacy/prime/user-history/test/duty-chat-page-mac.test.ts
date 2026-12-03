@@ -10,7 +10,7 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer } from "ws";
 import type { Repl } from "../scripts/duties/aside-repl.ts";
 import { browseInAside, PROBE_LIB, type ProbeConfig } from "../scripts/duties/chat-page-mac-probe.ts";
-import { archiveLeftovers, browserReadings, droppedBeforeLogin, daemonRoundTrip, median, parseLoadavg, probeLeftovers, probeName, releaseBreaks, replyExtra, runAway, sendProbe, type SendTiming } from "../scripts/duties/chat-page-mac.ts";
+import { archiveLeftovers, browserReadings, droppedBeforeLogin, daemonRoundTrip, median, parseLoadavg, probeLeftovers, probeName, releaseBreaks, releaseDuring, replyExtra, runAway, sendProbe, type SendTiming } from "../scripts/duties/chat-page-mac.ts";
 import { MAC_HOST, macAwayItem, macTailnet } from "../scripts/duties/mac-reach.ts";
 import { HOST_AWAY } from "../src/shared/chat-duties.ts";
 
@@ -573,4 +573,36 @@ test("a browse that ran past its budget is a failed Mac read, so a Mac that drop
   const asleep = { at, kind: HOST_AWAY, host: MAC_HOST, excerpt: "the Mac answered no ssh and no tailscale ping" };
   const late = { loads: [{ shown: 1756 }, { error: "the Aside probe ran past 190 s" }], tabs: { error: "the Aside probe ran past 190 s" }, late: true };
   assert.deepEqual(await runAway(undefined, [late, "rtt"], async () => asleep), asleep);
+});
+
+test("a browse whose ssh dropped is a failed Mac read and scores no browser number, even when the Mac answers after (12-03 05:53Z)", async () => {
+  const asleep = { at, kind: HOST_AWAY, host: MAC_HOST, excerpt: "the Mac answered no ssh and no tailscale ping" };
+  const dropped = "aside mcp exited with code 255";
+  const browse = { loads: [{ shown: 1859 }, ...Array.from({ length: 9 }, () => ({ error: dropped }))], tabs: { error: dropped } };
+  assert.deepEqual(await runAway(undefined, [browse], async () => asleep), asleep);
+  assert.equal(await runAway(undefined, [browse], async () => undefined), undefined);
+  const { load, tabs } = browserReadings(browse, at, 5000);
+  assert.equal(load.value, undefined);
+  assert.equal(tabs.value, undefined);
+  assert.deepEqual([...load.flagged, ...tabs.flagged].map(item => item.kind), ["source_error"]);
+  assert.match(load.flagged[0]!.excerpt, /link to the Mac dropped mid-browse/);
+});
+
+test("a chat release inside the browse scores no browser number, as the reload at 06:00:38Z on 12-03 read 2.46 s", () => {
+  const journal = [
+    "2026-12-03T05:30:00.000000+00:00 us-metal02 systemd[8987]: Reloading sieun-pi-chat.service - sieun-pi browser chat on 127.0.0.1:5182...",
+    "2026-12-03T06:00:38.630102+00:00 us-metal02 systemd[8987]: Reloading sieun-pi-chat.service - sieun-pi browser chat on 127.0.0.1:5182...",
+  ].join("\n");
+  const from = Date.parse("2026-12-03T06:00:12Z");
+  const released = releaseDuring(journal, from, from + 190_000);
+  assert.equal(released, Date.parse("2026-12-03T06:00:38.630Z"));
+  assert.equal(releaseDuring(journal, from + 60_000, from + 190_000), undefined);
+  const browse = { loads: [{ shown: 540 }, { shown: 9500 }], tabs: { switches: [{ id: "a", ms: 40 }] } };
+  const { load, tabs } = browserReadings(browse, at, 5000, released);
+  assert.equal(load.value, undefined);
+  assert.equal(tabs.value, undefined);
+  assert.deepEqual([...load.flagged, ...tabs.flagged].map(item => item.kind), ["source_error"]);
+  assert.match(load.flagged[0]!.excerpt, /release at 2026-12-03T06:00:38.630Z mid-browse/);
+  assert.equal(browserReadings(browse, at, 5000).load.value, 5.02);
+  assert.deepEqual(browserReadings({ ...browse, retried: true }, at, 5000).load.flagged.map(item => item.kind), ["browse_retried", "cold_load"]);
 });
