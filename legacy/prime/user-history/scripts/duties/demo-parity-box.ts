@@ -35,11 +35,8 @@ export async function boxPinLag(now: number): Promise<PinLag> {
     `${pin.slice(0, 10)} committed on origin/dev/sieun-mac, not the pin 5180 serves` }, ...lag.flagged] };
 }
 
-/** What mac-reach.ts ends a `host_away` item with for the Prime chat's runner. The sw factory runner starts no run when the Mac is back. */
-const RERUN_LINE = "; the duty reruns once Tailscale reads it online";
-
 /**
- * The helper's output text: the Mac's own, or a `host_away` output with `awayLights` added and no word of a rerun. `pin` is the box's own
+ * The helper's output text: the Mac's own, or a `host_away` output with `awayLights` added. `pin` is the box's own
  * pin lag reading (`boxPinLag`), which replaces the carried pin light and joins the metrics and flagged items.
  */
 export function withAwayLights(text: string, lastRuns: readonly Pick<DutyRun, "at" | "lights">[],
@@ -50,8 +47,7 @@ export function withAwayLights(text: string, lastRuns: readonly Pick<DutyRun, "a
   const carried = awayLights(lastRuns);
   const lights = pin ? [...carried.slice(0, 2), parityLights({ pin_behind_h: pin.metrics.pin_behind_h })[2]!] : carried;
   const flagged = [...("flagged" in output && Array.isArray(output.flagged) ? output.flagged : []), ...(pin?.flagged ?? [])];
-  return JSON.stringify({ lights, ...output, metrics: { ...("metrics" in output ? output.metrics as object : {}), ...pin?.metrics }, flagged })
-    .replaceAll(RERUN_LINE, "");
+  return JSON.stringify({ lights, ...output, metrics: { ...("metrics" in output ? output.metrics as object : {}), ...pin?.metrics }, flagged });
 }
 
 async function readLastRuns(): Promise<Pick<DutyRun, "at" | "lights">[]> {

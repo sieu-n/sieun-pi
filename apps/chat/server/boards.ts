@@ -35,6 +35,7 @@ import { StepOwners, type StuckShared } from "./step-owners.ts";
 import { armWake, parseArm, startThreadWakes, wakeSession, wakeTarget, type BoxCheckRun, type ThreadWakeOptions, type Wake } from "./wakes.ts";
 import type { WakeStore } from "./wakes-db.ts";
 import type { AgentRecord } from "./agent-store.ts";
+import type { LinkState } from "./host/relay-host.ts";
 import { fenceBin, fenceCommand, fenceKeep, secretsReady, setupFence } from "../../../packages/pi-host/src/durable/fence.ts";
 import { fenceNet } from "../../../packages/pi-host/src/durable/fence-net.ts";
 
@@ -118,7 +119,20 @@ interface CheckInState {
  * records the run after a restart (`resumeHelpers`). `job` is the duty job the run made, which a resumed run submits to again instead of
  * making a second one.
  */
-export interface PendingHelper { at: number; trigger: DutyRun["trigger"]; launch: HelperLaunch; job?: { id: string; name: string } }
+export interface PendingHelper { at: number; trigger: DutyRun["trigger"]; launch: HelperLaunch; job?: { id: string; name: string }; rerunOf?: number }
+
+/**
+ * The `at` of the duty's newest run when that run could not reach its box (`DutyRun.away`) and the box's link has come up since: the runner
+ * reruns the duty once for it. A rerun that finds the box away again is the newest run then, and waits for the next time the link comes up.
+ * Until 12-05 nothing reran such a run: devops guy's d12 runs at 08:08 KST, the owner's Mac slept at all 8 runs from 11-28 to 12-04, and
+ * its Mac light read "not measured" for a week, while 5180 designer's d1 read the Mac's numbers of 11-29 from then on.
+ */
+export function hostBackDue(runs: readonly DutyRun[], link: (box: string) => LinkState | undefined): number | undefined {
+  const newest = runs.reduce<DutyRun | undefined>((last, run) => (!last || run.at > last.at ? run : last), undefined);
+  if (!newest?.away) return undefined;
+  const state = link(newest.away);
+  return state?.state === "up" && state.since > newest.at ? newest.at : undefined;
+}
 /**
  * A board's duties file: its duties and their runs, the helpers at work, the run texts no job took yet and the check-in. `hidden` is when
  * the owner hid the board from All boards and the Board sidebar; it still opens by its link. `lastId` is the number of the highest duty id
@@ -241,6 +255,8 @@ export class Boards {
    * Mac was off the tailnet. Unset, the put retries on `retryWait`.
    */
   whenBoxUp?: (box: string, after: number) => Promise<void>;
+  /** The link to a box this server relays to (MultiHost `link`), which `hostBackDue` reads; unset or undefined for a box it does not know. */
+  boxLink?: (box: string) => LinkState | undefined;
   /** What a due wake's text becomes before it goes out, and what runs once it went out: Remind me's agent reminders (later-agents.ts). */
   wakeHooks?: Pick<ThreadWakeOptions, "expand" | "delivered">;
   /** The owner's post a message id names, as `<room>/p<n>`, read from thread `thread`'s rooms (app.ts); it throws for an id that names no post of his. */
@@ -938,11 +954,11 @@ export class Boards {
   }
 
   /** One duty run (`runDutyOnce`). A second start while one runs shares it. */
-  private runDuty(chat: string, duty: Pick<Duty, "id">, trigger: DutyRun["trigger"], resume?: PendingHelper): Promise<void> {
+  private runDuty(chat: string, duty: Pick<Duty, "id">, trigger: DutyRun["trigger"], resume?: PendingHelper, rerunOf?: number): Promise<void> {
     const key = `${chat}/${duty.id}`;
     const going = this.dutyRuns.get(key);
     if (going) return going;
-    const run = this.runDutyOnce(chat, duty.id, trigger, resume)
+    const run = this.runDutyOnce(chat, duty.id, trigger, resume, rerunOf ?? resume?.rerunOf)
       .catch(error => this.log(this.stopping.signal.aborted ? `duty ${key}: the next server process records its run` : `duty ${key} failed: ${String(error)}`)).finally(() => {
       this.dutyRuns.delete(key);
       this.dutiesChanged(chat);
@@ -968,7 +984,7 @@ export class Boards {
    * one of the two, whatever the lights read: the job decides what they need. With `resume` this is the rest of a run whose helper a
    * stopped server process launched: no new helper, the same time and trigger.
    */
-  private async runDutyOnce(chat: string, dutyId: string, trigger: DutyRun["trigger"], resume?: PendingHelper): Promise<void> {
+  private async runDutyOnce(chat: string, dutyId: string, trigger: DutyRun["trigger"], resume?: PendingHelper, rerunOf?: number): Promise<void> {
     const before = this.file(chat);
     const duty = before.duties.find(d => d.id === dutyId);
     if (!duty) {
@@ -989,8 +1005,9 @@ export class Boards {
       duty, cwd: home ?? process.cwd(), dir: dutiesDir, at, trigger, lastRuns: (before.runs[dutyId] ?? []).slice(0, 10), ...(agent ? { agent: agent.id } : {}),
       ...(agent?.test ? { wrap: () => this.helperFence(agent, home ?? process.cwd(), dutiesDir) } : {}),
       tag: `${chat.slice(0, 8)}-${duty.id}-${runStamp(at)}`, signal: this.stopping.signal, ...(resume ? { resume: resume.launch } : {}),
-      launched: launch => this.save(chat, Boards.pend(this.file(chat), dutyId, { at, trigger, launch })),
+      launched: launch => this.save(chat, Boards.pend(this.file(chat), dutyId, { at, trigger, launch, ...(rerunOf !== undefined ? { rerunOf } : {}) })),
     });
+    if (rerunOf !== undefined) record.rerunOf = rerunOf;
     const kept = this.file(chat);
     const lastJob = keepRuns(kept.runs[dutyId] ?? []).find(run => run.job)?.job;
     // A run resumed after a stop that came after its job's thread was made submits to that job, and the request id lands the brief once.
@@ -1008,7 +1025,8 @@ export class Boards {
       ? { run: at, name: busy.name, brief: lightsMessage({ duty, run: record }), job: { id: busy.id, name: busy.name }, steer: true, failures: 0, retryAt: 0 }
       : { run: at, name: dutyJobName(duty, at), brief: dutyBrief({ duty, agent: this.nameOf(chat), run: record, boardApi: this.boardApi(this.threadOf(chat)), ...(stalled ? { stalled } : {}) }),
         ...(home ? { cwd: home } : {}), ...(made ? { job: made } : {}), failures: 0, retryAt: 0 });
-    const job = await this.startDutyJob(chat, duty, start);
+    // A rerun that finds the box away again has nothing new for a job, so it records its run alone and waits for the next time the box is up.
+    const job = rerunOf !== undefined && record.away ? undefined : await this.startDutyJob(chat, duty, start);
     if (job) this.named(chat, duty, record, job);
     if (job && stalled) await this.endStalled(chat, stalled.id);
     const after = this.file(chat);
@@ -1603,6 +1621,13 @@ export class Boards {
         }
         if (failed) void this.archiveFailedJobs(chat, duty, runs, failed);
         if (due(duty, now)) void this.runDuty(chat, duty, "schedule");
+        else if (duty.status === "active" && this.boxLink && !this.dutyRuns.has(`${chat}/${duty.id}`)) {
+          const missed = hostBackDue(runs, this.boxLink);
+          if (missed !== undefined) {
+            this.log(`duty ${chat.slice(0, 8)}/${duty.id}: ${runs.find(run => run.at === missed)!.away} is back, rerunning the run of ${new Date(missed).toISOString()}`);
+            void this.runDuty(chat, duty, "schedule", undefined, missed);
+          }
+        }
       }
       await yieldLoop();
       if (this.stopped) return;

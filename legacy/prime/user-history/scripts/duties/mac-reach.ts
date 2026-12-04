@@ -6,7 +6,8 @@ import { type FlaggedSlice, HOST_AWAY, type PrecheckOutput } from "../../src/sha
 /**
  * Whether the owner's MacBook Pro is on the tailnet, for the duties that read it over `ssh mac` (box-parity.ts, chat-page-mac.ts). The Mac
  * sleeps through most morning slots, so a precheck that finds it offline flags a `host_away` item with its hosts.json name, leaves its numbers
- * unmeasured, and the runner reruns the duty once Tailscale reads it online (`Duties.rerunHostBack` in src/chat-duty-run.ts).
+ * unmeasured, and the runner reruns the duty once the Mac is back: sw factory's runner once its relay link to the Mac says hello after the run
+ * (`hostBackDue` in apps/chat/server/boards.ts), the Prime chat's once Tailscale reads it online (`Duties.rerunHostBack` in src/chat-duty-run.ts).
  */
 
 /** The Mac's name in ~/.config/sieun-pi/hosts.json, which the runner reads its Tailscale state by. */
@@ -43,7 +44,7 @@ export function macAwayItem(statusJson: string, address: string, what: string, a
   const state = peer.online ? "listed online on the tailnet but gave no pong to a tailscale ping, a dark wake from sleep"
     : `offline on the tailnet${peer.lastSeen ? ` since ${peer.lastSeen}` : ""}, asleep or shut`;
   return { at, kind: HOST_AWAY, host: MAC_HOST, excerpt: `the Mac (${address}) is ${state}, so ${what} not measured; ` +
-    "the duty reruns once Tailscale reads it online" };
+    "the duty reruns once the Mac is back" };
 }
 
 /**
@@ -58,7 +59,7 @@ export async function macSilent(sshHost: string, what: string, at: number): Prom
   const answered = await run("tailscale", ["ping", "-c", "3", "--timeout", "3s", address], { encoding: "utf8" })
     .then(result => pongIn(result.stdout), (error: { stdout?: string }) => pongIn(typeof error.stdout === "string" ? error.stdout : ""));
   return answered ? undefined : { at, kind: HOST_AWAY, host: MAC_HOST, excerpt: `the Mac (${address}) read online on the tailnet but answered no ssh ` +
-    `and no tailscale ping, asleep again, so ${what} not measured; the duty reruns once Tailscale reads it online` };
+    `and no tailscale ping, asleep again, so ${what} not measured; the duty reruns once the Mac is back` };
 }
 
 /**

@@ -40,7 +40,7 @@ import { MAC_HOST, macAway, macSilent } from "./mac-reach.ts";
  * - `release_breaks_24h`: releases (systemd stops and reloads of sieun-pi-chat) in 24 h after which the chat exits with an error within
  *   `RELEASE_WINDOW_MS`, which leaves the owner's page with no chat to answer it.
  * A Mac that Tailscale lists offline leaves the three Mac numbers out with a `host_away` item (mac-reach.ts), and the runner reruns the duty
- * once Tailscale reads it online. A source that cannot be read leaves its metric out with a `source_error` item, so the run says not measured
+ * once the Mac is back. A source that cannot be read leaves its metric out with a `source_error` item, so the run says not measured
  * instead of a miss.
  */
 

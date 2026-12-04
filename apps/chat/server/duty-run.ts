@@ -9,7 +9,7 @@ import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promis
 import { delimiter, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { gapMs, parseLights, parseRed, type Duty, type DutyRun, type Light } from "../web/src/lib/api/shared/duty.ts";
+import { gapMs, parseAway, parseLights, parseRed, type Duty, type DutyRun, type Light } from "../web/src/lib/api/shared/duty.ts";
 
 /** A run's time as the owner's clock reads it: `261130-063000` for file and job names, and "2026-11-30 06:30" for a brief. */
 const KST_MS = 9 * 3600_000;
@@ -152,7 +152,7 @@ export function stderrGist(text: string): string {
  * the run, so a server that stops after the helper ended and before that save leaves the next server process the same result to read. A
  * helper that exits non-zero, reaches its hard stop or writes no lights rejects with what failed; a stop of the server rejects with the abort.
  */
-export async function waitHelper(duty: Pick<Duty, "id">, launch: HelperLaunch, signal?: AbortSignal): Promise<Pick<DutyRun, "lights" | "red">> {
+export async function waitHelper(duty: Pick<Duty, "id">, launch: HelperLaunch, signal?: AbortSignal): Promise<Pick<DutyRun, "lights" | "red" | "away">> {
   const code = await ended(launch, signal);
   const failed = async (words: string): Promise<Error> => {
     const gist = stderrGist(await readFile(launch.stderr, "utf8").catch(() => ""));
@@ -177,7 +177,8 @@ export async function waitHelper(duty: Pick<Duty, "id">, launch: HelperLaunch, s
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   });
   const red = parseRed(output);
-  return { lights, ...(red ? { red } : {}) };
+  const away = parseAway(output);
+  return { lights, ...(red ? { red } : {}), ...(away ? { away } : {}) };
 }
 
 /** Deletes a helper's state copy, wrapper, env file and exit file, once the save that records its run went through. */

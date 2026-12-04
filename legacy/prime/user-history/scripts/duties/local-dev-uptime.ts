@@ -473,10 +473,11 @@ export interface MacLastRead { at: number; down: number }
 export type UptimeOutput = PrecheckOutput & { macLastRead?: MacLastRead };
 
 /**
- * Days with no read of the Mac's dev servers before their light turns red. The duty runs once a day at 08:08 KST, and sw factory's runner
- * (apps/chat) starts no rerun when the Mac wakes, unlike the Prime chat's host-back rerun. The Mac was asleep at all 8 scheduled runs from
- * 11-28 to 12-04, while the Mac usable watch saw it awake on 25 of the 27 days from 11-08 to 12-04. So the light read "not measured" from
- * 11-28 17:14 KST to 12-05 and nobody saw that its servers went unread.
+ * Days with no read of the Mac's dev servers before their light turns red. The duty runs once a day at 08:08 KST, and until 12-05 sw
+ * factory's runner (apps/chat) started no rerun when the Mac woke, unlike the Prime chat's host-back rerun. The Mac was asleep at all 8
+ * scheduled runs from 11-28 to 12-04, while the Mac usable watch saw it awake on 25 of the 27 days from 11-08 to 12-04. So the light read
+ * "not measured" from 11-28 17:14 KST to 12-05 and nobody saw that its servers went unread. The runner reruns such a run now
+ * (`hostBackDue` in apps/chat/server/boards.ts), and this light still turns red when the Mac stays unread.
  */
 export const MAC_UNREAD_DAYS = 3;
 /** The Mac servers light's labels, newest first: it read "mac servers not answering" until 11-30. */

@@ -42,6 +42,13 @@ export interface DutyRun {
   red?: { rows: RedRow[]; more: number };
   /** The job this run started, or the working job it sent its lights to (`sent`). */
   job?: DutyJobRef; sent?: true;
+  /**
+   * The box a `host_away` row of the helper's output names (`parseAway`): the helper could not reach it, such as the owner's sleeping Mac,
+   * so the runner reruns the duty once that box's link is up after this run (`hostBackDue` in server/boards.ts).
+   */
+  away?: string;
+  /** On such a rerun, the `at` of the run it reruns. */
+  rerunOf?: number;
 }
 /** A red row of a helper's `flagged` list as a job reads it: its kind, or "flagged" without one, and its excerpt. */
 export interface RedRow { kind: string; excerpt: string }
@@ -102,6 +109,13 @@ export function parseRed(output: unknown): DutyRun["red"] {
     rows: red.slice(0, RED_ROWS).map(row => ({ kind: filled(row.kind) ? row.kind.trim() : "flagged", excerpt: cut(row.excerpt.trim()) })),
     more: Math.max(0, red.length - RED_ROWS),
   };
+}
+
+/** The box the first `host_away` row of a helper's output names, `{ "flagged": [ { kind: "host_away", host } ] }` (mac-reach.ts); undefined with none. */
+export function parseAway(output: unknown): string | undefined {
+  const flagged = isRecord(output) && Array.isArray(output.flagged) ? output.flagged : [];
+  const row = flagged.find((one): one is Record<string, unknown> & { host: string } => isRecord(one) && one.kind === "host_away" && filled(one.host));
+  return row?.host.trim();
 }
 
 /** The owner's zone, KST: a daily time is a time of his day. */

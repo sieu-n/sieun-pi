@@ -200,6 +200,11 @@ export class RelayHost implements Host {
     return { state: this.link.state, since: this.link.since ?? this.load().lastContactAt ?? this.started };
   }
 
+  /** Whether the box said hello on the link now: unlike `state()`, false while the link reads up only as held or presumed before a hello. */
+  answering(): boolean {
+    return this.ready;
+  }
+
   /** Set while a call before the link's first hello waits for it (`holdCalls`); the hello or `holdTimer` ends it. */
   private held = false;
   private holdTimer?: NodeJS.Timeout;

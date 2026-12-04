@@ -535,6 +535,11 @@ export class App {
       };
       for (const relay of routing.relays()) relay.onFeed = row => this.feedRow(row);
       this.boards.whenBoxUp = (box, after) => routing.relay(box)?.upAfter(after) ?? Promise.resolve();
+      // A duty run that could not reach a box reruns once the box said hello after it (`hostBackDue`), never on a link a restart presumes up.
+      this.boards.boxLink = box => {
+        const relay = routing.relay(box);
+        return relay && (relay.answering() ? relay.state() : { state: "away", since: relay.state().since });
+      };
       // pi-history on every other box reads the chat's private-tool-threads.json from its own disk (box-private-tools.ts).
       const privateTools = new BoxPrivateTools({
         boxes: () => routing.list().map(b => b.box).filter(box => box !== config.box),
