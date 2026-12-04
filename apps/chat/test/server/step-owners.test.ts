@@ -42,7 +42,7 @@ test("a step that waits with no job and no wake is told to its chat once a windo
   const now = Date.now();
   await s.app.boards.tick(now);
   await until(async () => mine().length, count => count === 1);
-  assert.match(mine()[0]!.text, new RegExp(`^\\[board\\] Nobody owns these.*${step} "Remove the admin secret sign-in" waits for "release owner ships`));
+  assert.match(mine()[0]!.text, new RegExp(`^\\[board\\] Nobody moved these in the last 30 min.*${step} "Remove the admin secret sign-in" waits for "release owner ships`));
   assert.match(mine()[0]!.text, /board\.wake/);
   await idle();
   await s.app.boards.owners.tick(now + 60_000);

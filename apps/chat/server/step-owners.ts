@@ -26,9 +26,11 @@ function ownerNotice(steps: readonly PlanItem[], reads: AppsOwnerReads, windowMs
   const lines = steps.map(step => unmovedLine(step, reads));
   const rest = lines.length - BRIEF_ITEMS;
   const listed = [...lines.slice(0, BRIEF_ITEMS), ...rest > 0 ? [`and ${rest} more`] : []];
-  return `[board] Nobody owns these, so the Chat system duty (d9) counts them stuck: ${listed.join("; ")}. ` +
-    `You are told again every ${Math.round(windowMs / 60_000)} min while they stay this way. Give each one an owner this turn. ` +
-    "For work, start a job and put its name in the step's job field. For a wait on another chat, a release or a box, set a board.wake on the thing " +
+  const minutes = Math.round(windowMs / 60_000);
+  return `[board] Nobody moved these in the last ${minutes} min, so the Chat system duty (d9) counts them stuck: ${listed.join("; ")}. ` +
+    `You are told again every ${minutes} min while they stay this way. Give each one a live owner this turn. ` +
+    "When a step names a job that went quiet, check it and steer it, and start another job only when it stopped. " +
+    "For other work, start a job and put its name in the step's job field. For a wait on another chat, a release or a box, set a board.wake on the thing " +
     "it waits for (check=, run= or at=) with the step id in its note, such as note=\"p12: release owner ships 1159418d29\". When another chat's open " +
     "step carries the wait, write it as \"<chat name>'s p123\" in waitFor. Link a wait on the owner to its open For you todo, and when that todo " +
     "is on another chat's board, start waitFor with \"<chat name>'s t8\". Otherwise close the step with its evidence.";

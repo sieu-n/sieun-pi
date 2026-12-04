@@ -81,7 +81,7 @@ test("a step a check-in job adds through the board address in its brief is the j
   assert.deepEqual([loose.job, loose.sessionId], [undefined, undefined]);
   await s.app.boards.owners.tick(Date.now());
   await until(async () => notices().length, count => count === before + 1);
-  assert.match(notices().at(-1)!, new RegExp(`Nobody owns these.*${loose.id} "A step nobody took" is doing \\(no owner\\)`));
+  assert.match(notices().at(-1)!, new RegExp(`Nobody moved these in the last \\d+ min.*${loose.id} "A step nobody took" is doing \\(no owner\\)`));
   await idle();
   await post(own, [{ op: "plan_update", id: loose.id, status: "done" }]);
 });
