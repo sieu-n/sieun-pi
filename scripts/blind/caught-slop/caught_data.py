@@ -24,7 +24,12 @@ def asks_text():
 
 
 def load_asks():
-    return json.loads(asks_text())
+    """asks.json plus the asks of the file CAUGHT_SLOP_EXTRA_ASKS names (rerun.py --asks-file): a set's own asks, which are not the
+    owner's posted words and so stay out of this public folder."""
+    spec = json.loads(asks_text())
+    extra = os.environ.get("CAUGHT_SLOP_EXTRA_ASKS")
+    if extra: spec["asks"] = [*spec["asks"], *json.loads(Path(extra).expanduser().read_text())["asks"]]
+    return spec
 
 
 def refused_hosts():

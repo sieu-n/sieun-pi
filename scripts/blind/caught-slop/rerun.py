@@ -1424,7 +1424,8 @@ def watched_texts(state):
     from the run's tree commit (read with git from the real checkout, else the tree cache); the board skill's references/jobs.md
     from the folder the run's link pointed at (skill_copy.real, else the link now). A shipped section is a file SECTION_FILES names."""
     commit = state.get("tree_commit") or state.get("base_commit")
-    board = (state.get("skill_copy") or {}).get("real") or os.path.realpath(os.path.expanduser("~/.prime/agent/skills/board"))
+    board = (state.get("skill_copy") or {}).get("real") if (state.get("skill_copy") or {}).get("name", "board") == "board" else None
+    board = board or os.path.realpath(os.path.expanduser("~/.prime/agent/skills/board"))
     key = (commit, board)
     if key in _WATCHED_CACHE: return _WATCHED_CACHE[key]
     texts = {}
@@ -1497,6 +1498,12 @@ def skill_seen(state):
         spec_p = importlib.util.spec_from_file_location("probe_release_inside", HERE / "probe-release.py"); probe = importlib.util.module_from_spec(spec_p); spec_p.loader.exec_module(probe)
         pid = probe.kernel_pid(state["work"])
         if not pid: return {"count": None, "why": "no kernel of the work thread at the end"}
+        name = state["skill_copy"].get("name") or "board"
+        if name != "board":   # --skill-copy: the link's target and its SKILL.md's sha1 as the kernel sees them, against the copy's
+            got = probe.inside(int(pid), f"readlink -f ~/.prime/agent/skills/{name}; sha1sum ~/.prime/agent/skills/{name}/SKILL.md", state.get("cwd") or state["home"], keep=600)
+            lines = got["out"].split("\n")
+            sha = (lines[-1].split() or [None])[0] if lines else None
+            return {"link": lines[0] if lines else None, "skill_md_sha1": sha, "is_copy": sha == state["skill_copy"].get("skill_md_sha1"), "at": time.time(), "out": got["out"][-300:]}
         got = probe.inside(int(pid), "readlink ~/.prime/agent/skills/board; grep -c 'run the skill read that its UI reading list names yourself' ~/.prime/agent/skills/board/references/jobs.md", state.get("cwd") or state["home"], keep=600)
         lines = got["out"].split("\n")
         return {"count": int(lines[-1]) if lines and lines[-1].strip().isdigit() else None, "link": lines[0] if lines else None, "at": time.time(), "out": got["out"][-300:]}
@@ -1707,6 +1714,11 @@ def start(ask, folder, scratch, arm=None, rules_at=None):
         if done.returncode: raise RuntimeError(f"add-agents-commit.py: {done.stderr[-300:]}")
         form_made["form_a_commit"] = json.loads(done.stdout)
         if not (form_made["form_a_commit"]["other_lines_same"] and form_made["form_a_commit"]["status_lines"] == 0): raise RuntimeError(f"no start of {ask['id']}: form A's commit is off: {done.stdout[-300:]}")
+    if SKILL_COPY:   # --skill-copy: the named skill folder's files laid over a copy of the real skill, mounted over it for this agent only
+        done = subprocess.run([sys.executable, str(HERE / "make-skill-copy.py"), str(parent / SKILL_COPY.name), "--from", str(SKILL_COPY)], capture_output=True, text=True)
+        if done.returncode: raise RuntimeError(f"make-skill-copy.py: {done.stderr[-300:]}")
+        form_made["skill_copy"] = json.loads(done.stdout)
+        if not form_made["skill_copy"]["differ"]: raise RuntimeError(f"no start of {ask['id']}: the skill copy differs from the real skill in no file")
     if FORM == "b":
         done = subprocess.run([sys.executable, str(HERE / "make-skill-copy.py"), str(parent / "board")], capture_output=True, text=True)
         if done.returncode: raise RuntimeError(f"make-skill-copy.py: {done.stderr[-300:]}")
@@ -2835,6 +2847,8 @@ def brief_problems(text):
     """Why a brief text may not go out: a banned word a session would see (SEEN_BANNED), or nothing to send."""
     return ([f"holds the banned word(s) {', '.join(seen_words(text))}"] if seen_words(text) else []) + (["is empty"] if not text.strip() else [])
 
+SKILL_COPY = None   # --skill-copy <folder>: a skill copy mounted over the real skill for each agent of the command
+ASKS_FILE = None    # --asks-file <file>: extra asks, kept out of the public asks.json
 LINE63 = None   # set by --line63 draft: the after arm's copy carries AGENTS.md line 63's draft wording
 LINE63_TEXTS = json.loads((DATA / "line63-draft.json").read_text()) if (DATA / "line63-draft.json").exists() else {}
 
@@ -2948,6 +2962,8 @@ def main():
     parser.add_argument("--ledger", help="a corrections ledger file sent as the test agent's own `corrections`, for any kind")
     parser.add_argument("--index", type=int, help="the one run's folder is <ask id>-<index>, so two lanes of one ask share a set")
     parser.add_argument("--runs", type=int, help="ask each named ask this many times, in folders <ask id>-1 to <ask id>-<runs>")
+    parser.add_argument("--asks-file", help="a JSON file whose `asks` join asks.json's, for asks that are not the owner's posted words and stay out of this public folder")
+    parser.add_argument("--skill-copy", help="a folder named as a skill, such as .../wiki: its files laid over a copy of ~/.prime/agent/skills/<name>, mounted over that skill for each agent of the command")
     parser.add_argument("--drive", help=argparse.SUPPRESS)
     parser.add_argument("--archive-left", action="store_true", help="archive every agent the runs left at their ends (runs/archive-later.jsonl), in one batch")
     opts = parser.parse_args()
@@ -2956,8 +2972,16 @@ def main():
     if LINE63 == "live":
         LINE63_HEAD.update(line63_head())
         if not LINE63_HEAD["is"]: sys.exit("rerun: the app repo's HEAD:AGENTS.md c281 line is neither the draft nor the old wording; build a copy chain for it first")
-    global FORM
+    global FORM, SKILL_COPY, ASKS_FILE
     FORM = getattr(opts, "form", None)
+    if getattr(opts, "asks_file", None):
+        ASKS_FILE = Path(opts.asks_file).expanduser().resolve()
+        if not ASKS_FILE.exists(): sys.exit(f"rerun: no asks file {ASKS_FILE}")
+        os.environ["CAUGHT_SLOP_EXTRA_ASKS"] = str(ASKS_FILE)   # load_asks reads it here, and every maker this driver starts inherits it
+    if getattr(opts, "skill_copy", None):
+        SKILL_COPY = Path(opts.skill_copy).expanduser().resolve()
+        if not (SKILL_COPY / "SKILL.md").is_file(): sys.exit(f"rerun: {SKILL_COPY} holds no SKILL.md")
+        if not (opts.kind or opts.arm): sys.exit("rerun: --skill-copy needs a kind whose agent gets overlays: --kind or --arm")
     global LEDGER_FILE, INDEX
     if getattr(opts, "ledger", None):
         LEDGER_FILE = Path(opts.ledger).expanduser().resolve()
@@ -3002,7 +3026,7 @@ def main():
     lane = opts.lane or ("swap" if opts.kind == "swap-tree" else "landing" if kinds_asked == {"landing"} or opts.kind in TREE_KINDS else "swap" if kinds_asked == {"api-portal-swap"} else "builder")
     unit = f"{lane}-asks-{time.strftime('%m%d-%H%M%S', time.gmtime())}"
     logfile = out / "run.log"
-    inner = f"RERUN_UNIT={unit}.service {sys.executable} -u {HERE / 'rerun.py'} --drive {out} --scratch {scratch}" + (f" --asks {','.join(ids)}" if ids else "") + (f" --arm {opts.arm}" if opts.arm else "") + (f" --kind {opts.kind} --commit {opts.commit}" if opts.kind else "") + (f" --rules-at {opts.rules_at}" if opts.rules_at else "") + (f" --runs {opts.runs}" if opts.runs else "") + (f" --line63 {LINE63}" if LINE63 else "") + (f" --brief {BRIEF_FILE}" if BRIEF_FILE else "") + (f" --form {FORM}" if FORM else "") + (f" --ledger {LEDGER_FILE}" if LEDGER_FILE else "") + (f" --index {INDEX}" if INDEX else "")
+    inner = f"RERUN_UNIT={unit}.service {sys.executable} -u {HERE / 'rerun.py'} --drive {out} --scratch {scratch}" + (f" --asks {','.join(ids)}" if ids else "") + (f" --arm {opts.arm}" if opts.arm else "") + (f" --kind {opts.kind} --commit {opts.commit}" if opts.kind else "") + (f" --rules-at {opts.rules_at}" if opts.rules_at else "") + (f" --runs {opts.runs}" if opts.runs else "") + (f" --line63 {LINE63}" if LINE63 else "") + (f" --brief {BRIEF_FILE}" if BRIEF_FILE else "") + (f" --form {FORM}" if FORM else "") + (f" --ledger {LEDGER_FILE}" if LEDGER_FILE else "") + (f" --index {INDEX}" if INDEX else "") + (f" --asks-file {ASKS_FILE}" if ASKS_FILE else "") + (f" --skill-copy {SKILL_COPY}" if SKILL_COPY else "")
     done = subprocess.run(["systemd-run", "--user", f"--unit={unit}", "--collect", "-E", "PATH", "-E", "HOME", f"--working-directory={HERE}", "sh", "-c", f"{inner} >> {logfile} 2>&1; echo exit=$? >> {logfile}"],
                           capture_output=True, text=True)
     if done.returncode: sys.exit(f"rerun: systemd-run failed: {done.stderr.strip()}")
