@@ -90,7 +90,7 @@ export interface AgentOutboxDeps {
    * every try: on 11-30 four alert bridge tells to the threads of vent, API portal, Crawler guy and devops guy had 1,098 to 6,943 tries.
    */
   thread?: (session: string, text: string, entry: string) => Promise<boolean>;
-  /** An entry ended as "failed" after MAX_MISSES failed tries (`OutboxDeps.spent`). */
+  /** An entry ended as "failed" after MAX_MISSES failed tries or MAX_UNKNOWN_MS of unknown looks (`OutboxDeps.spent`). */
   spent?: (entry: Stored, reason: string) => void;
   log: (line: string) => void;
   now?: () => number;
@@ -105,7 +105,15 @@ export interface AgentOutboxDeps {
  */
 export const MAX_MISSES = 2_000;
 
-/** What the box's owner thread reads when a message ended at MAX_MISSES (`AgentOutboxDeps.spent`): its target, its age, why, and how it starts. */
+/**
+ * How long a send that may have gone stays unknown (no file shows it and the daemon does not answer get_state) before it ends as "failed": the
+ * MAX_MISSES looks at one each MAX_BACKOFF_MS, about 16.7 h. Such looks were no failed try, so on 12-04 the :5183 canary still looked up two
+ * targets no box had, every 30 s: m-11674d32 to vent (230bbdbf, queued 11-04, 2,750 tries) and m-23cf6954 to devops guy (76b58e4d, queued 11-26,
+ * 795 tries). Each look ran a find over 12,435 roots in session-artifacts, 2.3 s of CPU, about 3.4 CPU-hours a day.
+ */
+export const MAX_UNKNOWN_MS = MAX_MISSES * MAX_BACKOFF_MS;
+
+/** What the box's owner thread reads when a message ended at MAX_MISSES or MAX_UNKNOWN_MS (`AgentOutboxDeps.spent`): its target, its age, why, and how it starts. */
 export function spentText(entry: Pick<Stored, "id" | "threadId" | "at" | "kind" | "text">, reason: string): string {
   const start = entry.text.replace(/\s+/g, " ").trim();
   return `[outbox] The chat service's agent outbox ended ${entry.kind ?? "message"} ${entry.id} to ${entry.threadId} as failed, and nothing sends it again: ${reason.replace(/\.?$/, ".")} ` +
@@ -380,6 +388,7 @@ export class AgentOutbox {
       },
       final: error => error instanceof Gone ? error.message : null,
       maxMisses: MAX_MISSES,
+      maxUnknownMs: MAX_UNKNOWN_MS,
       ...deps.spent ? { spent: deps.spent } : {},
       uncertain: isSendTimeout,
       // A pending-limit refusal is a wait like Full: send() logs it once with its counts, and the Whole system precheck reads that line as detail.

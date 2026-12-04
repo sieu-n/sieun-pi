@@ -93,7 +93,12 @@ export interface OutboxDeps {
    * logged (`quiet`) and a hold (`held`) are no failed try.
    */
   maxMisses?: number;
-  /** The entry ended as "failed" at `maxMisses`, with why, so its sender or the box's owner can be told. */
+  /**
+   * How long a send that may have gone can read `copy` "unknown" before the entry ends as "failed"; absent, it is looked for as long as it takes.
+   * Such looks count no failed try, so without this an entry whose target no daemon knows is looked for on every pass for good.
+   */
+  maxUnknownMs?: number;
+  /** The entry ended as "failed" at `maxMisses` or `maxUnknownMs`, with why, so its sender or the box's owner can be told. */
   spent?(entry: Stored, reason: string): void;
   /** Whether a send that failed this way may still have reached the daemon, so it is looked for before a resend; absent means always. */
   uncertain?: (error: unknown) => boolean;
@@ -305,7 +310,17 @@ export class Outbox {
         this.deps.log(`outbox ${this.where(entry.threadId)}: ${entry.id} is ${copy} from the send at ${new Date(entry.sentAt).toISOString()}; not sent again`);
         return this.finish(entry, "delivered");
       }
-      if (copy === "unknown") { await this.sleep(backoff(entry.attempts)); return; }
+      if (copy === "unknown") {
+        const max = this.deps.maxUnknownMs;
+        if (max !== undefined && this.now() - entry.sentAt >= max) {
+          const reason = `in ${(max / 3_600_000).toFixed(1)} h of looks since the send at ${new Date(entry.sentAt).toISOString()}, neither the target's file nor its daemon showed whether it went`;
+          this.deps.log(`outbox ${this.where(entry.threadId)}: ${entry.id} ended as failed: ${reason}`);
+          this.deps.spent?.(entry, reason);
+          return this.finish(entry, "failed", reason);
+        }
+        await this.sleep(backoff(entry.attempts));
+        return;
+      }
     }
     const { sentAt: _sentAt, ...unsent } = entry;
     // The try shows on the page at once and reaches the disk with `sentAt` (or its failure), so a send waits for one write before its request

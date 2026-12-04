@@ -9,7 +9,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { sessionFileOf } from "../src/send-once.ts";
+import { MISS_MS, sessionFileOf } from "../src/send-once.ts";
 
 const ROOTS = 120;
 const CHILD = "01a1a9e5-0000-7000-8000-00000000c41d";
@@ -88,18 +88,49 @@ test("a lookup that misses reads only the asked name's line, from a find the cha
   assert.ok(bytes <= made.length + 1, `the search printed ${bytes} bytes of paths for two lookups in a tree of ${ROOTS + 1} transcripts`);
 });
 
-test("a file made after a listing is found, one removed is not, and a root's own file wins", async t => {
+/** performance.now as a clock the test moves, from now on in this test. */
+function clock(t: TestContext): { pass: (ms: number) => void } {
+  let at = performance.now();
+  t.mock.method(performance, "now", () => at);
+  return { pass: ms => { at += ms; } };
+}
+
+test("a file made after a listing is found once MISS_MS passed, one removed is not, and a root's own file wins", async t => {
   const dir = agentDir(t);
+  const time = clock(t);
   assert.equal(await sessionFileOf(MISSING, dir), null);
   const made = join(dir, "session-artifacts", "root-3", "sub-a", `${MISSING}.jsonl`);
   writeFileSync(made, "{}\n");
+  time.pass(MISS_MS);
   assert.equal(await sessionFileOf(MISSING, dir), made);
   rmSync(made);
   assert.equal(await sessionFileOf(MISSING, dir), null);
   assert.equal(await sessionFileOf("work", dir), null, "only sub-* folders hold subagent files");
   writeFileSync(join(dir, "session-artifacts", "root-9", "work", "deep", `${MISSING}.jsonl`), "{}\n");
+  time.pass(MISS_MS);
   assert.equal(await sessionFileOf(MISSING, dir), null, "a file outside the sub-* folders is no session file");
   mkdirSync(join(dir, "sessions"));
   writeFileSync(join(dir, "sessions", `${CHILD}.jsonl`), "{}\n");
   assert.equal(await sessionFileOf(CHILD, dir), join(dir, "sessions", `${CHILD}.jsonl`));
+});
+
+// 12-04 :5183 canary: its outbox looked up two targets no box had every 30 s, and each look ran a find over 12,435 roots, 2.3 s of CPU, about
+// 3.4 CPU-hours a day.
+test("a name a search missed answers from memory for MISS_MS and is searched again after it", async t => {
+  const dir = agentDir(t);
+  const time = clock(t);
+  const looks = await counted(t, async () => {
+    const answers = [await sessionFileOf(MISSING, dir)];
+    for (let n = 0; n < 20; n++) { time.pass(30_000 - 1); answers.push(await sessionFileOf(MISSING, dir)); }
+    return answers;
+  });
+  assert.ok(20 * (30_000 - 1) < MISS_MS);
+  assert.deepEqual(new Set(looks.result), new Set([null]));
+  assert.equal(looks.finds, 1, `${looks.finds} finds for 21 looks 30 s apart at a name no folder holds`);
+  const made = join(dir, "session-artifacts", "root-3", "sub-a", `${MISSING}.jsonl`);
+  writeFileSync(made, "{}\n");
+  time.pass(MISS_MS);
+  const later = await counted(t, () => sessionFileOf(MISSING, dir));
+  assert.equal(later.result, made);
+  assert.equal(later.finds, 1);
 });

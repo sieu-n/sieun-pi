@@ -137,6 +137,13 @@ export async function sessionFileOf(sessionId: string, agentDir: string): Promis
 }
 
 const exists = (file: string): Promise<boolean> => stat(file).then(() => true, () => false);
+
+/**
+ * How long a name a search missed answers null with no new search. On 12-04 the :5183 canary's outbox looked up two targets no box had every
+ * 30 s, and each look ran a find over 12,435 roots, 2.3 s of CPU: 3.4 CPU-hours a day. A daemon lists its live sessions with their files
+ * (`boxSessionFile`), so this index serves ended subagents, whose files no longer appear.
+ */
+export const MISS_MS = 10 * 60_000;
 const artifactIndexes = new Map<string, ArtifactIndex>();
 
 /**
@@ -146,10 +153,12 @@ const artifactIndexes = new Map<string, ArtifactIndex>();
  * main thread at each miss: 0.2 to 0.65 s with its garbage collection, four times a minute while the outbox retried a send to a root with no
  * file, 5 s of the main thread in the 5 min of cpu-profiles pid903649, and d7 read 12:03Z on 11-08 dirty from a 1.3 s loop stall. A known name
  * answers from memory; names that miss join the next search, which starts after they asked, so a file made just before the ask is found and
- * every ask that waits meanwhile shares that one search.
+ * every ask that waits meanwhile shares that one search. A name a search missed answers null from memory for MISS_MS after that search began.
  */
 class ArtifactIndex {
   private files = new Map<string, string>();
+  /** Each name the last search for it did not find, with when that search began. */
+  private missed = new Map<string, number>();
   private search: { from: number; names: Set<string>; done: Promise<void> } | null = null;
   private next: { names: Set<string>; done: Promise<void> } | null = null;
 
@@ -159,6 +168,8 @@ class ArtifactIndex {
     const known = this.files.get(name);
     if (known && await exists(known)) return known;
     this.files.delete(name);
+    const missedAt = this.missed.get(name);
+    if (missedAt !== undefined && asked - missedAt < MISS_MS) return null;
     await this.searched(name, asked);
     const found = this.files.get(name);
     return found && await exists(found) ? found : null;
@@ -176,7 +187,12 @@ class ArtifactIndex {
 
   private start(names: Set<string>): Promise<void> {
     const from = performance.now();
-    const done: Promise<void> = findArtifacts(this.artifacts, [...names]).then(files => { for (const [name, path] of files) this.files.set(name, path); }, () => {})
+    const done: Promise<void> = findArtifacts(this.artifacts, [...names]).then(files => {
+      for (const name of names) {
+        const path = files.get(name);
+        if (path) { this.files.set(name, path); this.missed.delete(name); } else this.missed.set(name, from);
+      }
+    }, () => {})
       .finally(() => { if (this.search?.done === done) this.search = null; });
     this.search = { from, names, done };
     return done;
