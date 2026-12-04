@@ -15,6 +15,7 @@ test("Prime's own loader discovers the global link, reloads edited modules, and 
   const component = join(temp, "source/packages/sieun-rules/src");
   const project = join(temp, "project");
   const logPath = join(temp, "native.log");
+  const sendLog = join(temp, "sends.jsonl");
   cpSync(join(source, "packages/sieun-rules/src"), component, { recursive: true });
   mkdirSync(join(project, ".git"), { recursive: true });
   mkdirSync(join(agentDir, "extensions"), { recursive: true });
@@ -24,8 +25,13 @@ test("Prime's own loader discovers the global link, reloads edited modules, and 
   const env = {
     HOME: home, PRIME_AGENT_CODING_AGENT_DIR: agentDir, PI_CODING_AGENT_DIR: agentDir,
     PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", GLOBAL_RULES_LOG: logPath, GLOBAL_RULES_AUTO_SNS_AGENT: join(temp, "no-auto-sns-agent"),
+    GLOBAL_RULES_SEND_LOG: sendLog,
   };
-  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  // send-log.ts puts AGENT_CHAT_DATA_DIR before GLOBAL_RULES_LOG: on 12-04 a run from a pi-host job wrote this file's 4 refused
+  // sends into the live ~/.prime/agent/browser-chat-pi/sends.jsonl.
+  const cleared = Object.keys(process.env).filter((key) => /^(RLM_|AGENT_CHAT_)|^OWNER_OK$/.test(key));
+  const previous = Object.fromEntries([...Object.keys(env), ...cleared].map((key) => [key, process.env[key]]));
+  for (const key of cleared) delete process.env[key];
   Object.assign(process.env, env);
   t.after(() => {
     for (const [key, value] of Object.entries(previous)) {
@@ -83,4 +89,5 @@ test("Prime's own loader discovers the global link, reloads edited modules, and 
   writeFileSync(sendGuard, original);
   extension = await load();
   assert.match((await toolCall()).reason, /^global-rules send guard/);
+  assert.match(readFileSync(sendLog, "utf8"), /"target":"curl -sS -X POST https:\/\/acme\.zendesk\.com/, "refused sends go to the test's own send log");
 });

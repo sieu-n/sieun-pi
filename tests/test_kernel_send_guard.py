@@ -171,6 +171,26 @@ class Recorder(BaseHTTPRequestHandler):
         pass
 
 
+# 12-05: run from a pi-host job, the plain-git table's child inherited AGENT_CHAT_DATA_DIR and wrote 5 refused lines into the live
+# browser-chat-pi/sends.jsonl. The send log, the owner-ok boards and the session stamp follow these variables (send-log.ts sendLogPath,
+# owner-ok.ts chatDataDir), so every process a case starts gets them pointed into its own temp folder.
+LIVE_ENV = ("AGENT_CHAT_", "RLM_", "GLOBAL_RULES_", "LC_PRIME_SESSION", "OWNER_OK", "PYTHONPATH", "PYTHONSTARTUP", "NODE_COMPILE_CACHE")
+
+
+def isolated_env(tmp):
+    """os.environ without the session's chat, kernel and guard variables, with HOME, both agent dirs and every guard log in `tmp`."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(LIVE_ENV)}
+    env.update({
+        "HOME": str(tmp / "home"),
+        "PRIME_AGENT_CODING_AGENT_DIR": str(tmp / "home"),
+        "PI_CODING_AGENT_DIR": str(tmp / "home"),
+        "GLOBAL_RULES_LOG": str(tmp / "global-rules.log"),
+        "AGENT_CHAT_DATA_DIR": str(tmp / "chat"),
+        "GLOBAL_RULES_SEND_LOG": str(tmp / "chat" / "sends.jsonl"),
+    })
+    return env
+
+
 class KernelGuardBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -227,11 +247,8 @@ class KernelGuardBase(unittest.TestCase):
                 continue
 
     def run_cells(self, *cells, env=None, python=(sys.executable,)):
-        environ = {k: v for k, v in os.environ.items() if k not in {"PYTHONPATH", "OWNER_OK", "PYTHONSTARTUP", "NODE_COMPILE_CACHE"}}
+        environ = isolated_env(self.tmp)
         environ.update({
-            "HOME": str(self.tmp / "home"),
-            "GLOBAL_RULES_LOG": str(self.tmp / "global-rules.log"),
-            "AGENT_CHAT_DATA_DIR": str(self.tmp / "chat"),
             "PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}",
             "PORT": str(self.server.server_address[1]),
             "FAKE_LOG": str(self.fake_log),
@@ -763,7 +780,8 @@ class PlainGitSkipsOnlyPasses(KernelGuardBase):
             [None, ["bash", str(hook)]],
             [None, ["/bin/sh", "-c", "git ls-files; curl -X POST " + url + " -d x"]],
         ]
-        proc = subprocess.run([sys.executable, "-B", str(script), str(GUARD), str(self.tmp)], input=json.dumps(cases), capture_output=True, text=True, timeout=180)
+        proc = subprocess.run([sys.executable, "-B", str(script), str(GUARD), str(self.tmp)], input=json.dumps(cases), capture_output=True, text=True,
+                              env=isolated_env(self.tmp), timeout=180)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         rows = json.loads(proc.stdout)
         self.assertEqual([row[1] for row in rows], [True, True, True, True, False, False, False, False, False, False])

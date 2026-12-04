@@ -36,7 +36,11 @@ before(async () => {
   process.env.SIEUN_PI_HOSTS = join(root, "no-hosts.json");
   process.env.RULES_RIG_CONTEXT = join(root, "context.jsonl");
   // A test started from a Prime kernel carries that kernel's guard on PYTHONPATH and its agent dir and harness stores, which name live files.
-  for (const key of Object.keys(process.env)) if (/^(RLM_|PRIME_AGENT_)|^PYTHONPATH$/.test(key)) delete process.env[key];
+  // A pi-host job also carries AGENT_CHAT_DATA_DIR, which send-log.ts and user-history put before every other dir: on 12-04 this file wrote
+  // its refused sends and its chat_board step into ~/.prime/agent/browser-chat-pi, and failed 2 of 5.
+  for (const key of Object.keys(process.env)) if (/^(RLM_|PRIME_AGENT_|AGENT_CHAT_)|^(PYTHONPATH|GLOBAL_RULES_SEND_LOG|OWNER_OK)$/.test(key)) delete process.env[key];
+  // user-history reads Prime's agent dir (src/prime-values.ts), so without this its board went to the live ~/.prime/agent/browser-chat.
+  process.env.PRIME_AGENT_CODING_AGENT_DIR = agentDir;
   host = new PiHost({
     agentDir, defaultCwd: ws(), defaultModel: { provider: "script", id: "m" }, extensionFactories: [scripted, piRlm],
     extensions: [resolve(import.meta.dirname, "../src/index.ts"), resolve(import.meta.dirname, "../../pi-claude-rules/src/pi/index.ts"), join(COMPONENTS, "../legacy/prime/user-history/extension/index.ts")],

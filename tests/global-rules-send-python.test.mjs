@@ -8,9 +8,15 @@ import test from "node:test";
 const root = realpathSync(mkdtempSync(join(tmpdir(), "global-rules-send-python-")));
 const home = join(root, "home");
 mkdirSync(join(home, ".prime/agent"), { recursive: true });
-const saved = { HOME: process.env.HOME, GLOBAL_RULES_LOG: process.env.GLOBAL_RULES_LOG };
+// The guard writes a send-log line for each refused send (send-log.ts). AGENT_CHAT_DATA_DIR wins over GLOBAL_RULES_LOG there, so a run
+// from a pi-host job wrote 40 fake lines into the live browser-chat-pi/sends.jsonl until 12-05. Every variable that names a live file goes.
+const MOVED = ["HOME", "GLOBAL_RULES_LOG", "GLOBAL_RULES_SEND_LOG", "PRIME_AGENT_CODING_AGENT_DIR", "PI_CODING_AGENT_DIR", "AGENT_CHAT_DATA_DIR", "AGENT_CHAT_SHARED_DIR", "PI_HOST_CHAT_URL", "OWNER_OK", "RLM_SESSION_DIR"];
+const saved = Object.fromEntries(MOVED.map((key) => [key, process.env[key]]));
+for (const key of MOVED) delete process.env[key];
 process.env.HOME = home;
 process.env.GLOBAL_RULES_LOG = join(root, "global-rules.log");
+process.env.GLOBAL_RULES_SEND_LOG = join(root, "sends.jsonl");
+process.env.PRIME_AGENT_CODING_AGENT_DIR = process.env.PI_CODING_AGENT_DIR = join(home, ".prime/agent");
 const guard = await import("../packages/sieun-rules/src/guard.ts");
 test.after(() => {
   for (const [key, value] of Object.entries(saved)) {

@@ -9,16 +9,20 @@ import test from "node:test";
 const root = realpathSync(mkdtempSync(join(tmpdir(), "global-rules-send-test-inbox-")));
 const home = join(root, "home");
 mkdirSync(join(home, ".prime/agent"), { recursive: true });
-const saved = { HOME: process.env.HOME, GLOBAL_RULES_LOG: process.env.GLOBAL_RULES_LOG };
+const saved = { ...process.env };
+// send-log.ts puts GLOBAL_RULES_SEND_LOG and AGENT_CHAT_DATA_DIR before GLOBAL_RULES_LOG: on 12-04, run in a pi-host job, this file wrote
+// its 20 refused sends into the live ~/.prime/agent/browser-chat-pi/sends.jsonl.
+for (const key of Object.keys(process.env)) if (/^(RLM_|AGENT_CHAT_)|^OWNER_OK$/.test(key)) delete process.env[key];
 process.env.HOME = home;
 process.env.GLOBAL_RULES_LOG = join(root, "global-rules.log");
+process.env.GLOBAL_RULES_SEND_LOG = join(root, "sends.jsonl");
+process.env.PRIME_AGENT_CODING_AGENT_DIR = join(home, ".prime/agent");
+process.env.PI_CODING_AGENT_DIR = join(home, ".pi/agent");
 const guard = await import("../packages/sieun-rules/src/guard.ts");
 const send = await import("../packages/sieun-rules/src/send-guard.ts");
 test.after(() => {
-  for (const [key, value] of Object.entries(saved)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
+  for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+  Object.assign(process.env, saved);
   rmSync(root, { recursive: true, force: true });
 });
 

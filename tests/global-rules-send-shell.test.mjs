@@ -8,15 +8,20 @@ import test from "node:test";
 const root = realpathSync(mkdtempSync(join(tmpdir(), "global-rules-send-shell-")));
 const home = join(root, "home");
 mkdirSync(join(home, ".prime/agent"), { recursive: true });
-const saved = { HOME: process.env.HOME, GLOBAL_RULES_LOG: process.env.GLOBAL_RULES_LOG };
+// send-log.ts puts AGENT_CHAT_DATA_DIR before GLOBAL_RULES_LOG, so on 12-04 a run from a pi-host job wrote this file's 99 refused sends
+// into the live ~/.prime/agent/browser-chat-pi/sends.jsonl. Every send-log and agent-dir variable points into root here.
+const moved = /^(AGENT_CHAT_|PRIME_AGENT_CODING_AGENT_DIR$|PI_CODING_AGENT_DIR$|GLOBAL_RULES_|OWNER_OK$|HOME$)/;
+const saved = Object.fromEntries(Object.keys(process.env).filter((key) => moved.test(key)).map((key) => [key, process.env[key]]));
+for (const key of Object.keys(saved)) delete process.env[key];
 process.env.HOME = home;
 process.env.GLOBAL_RULES_LOG = join(root, "global-rules.log");
+process.env.GLOBAL_RULES_SEND_LOG = join(root, "sends.jsonl");
+process.env.PRIME_AGENT_CODING_AGENT_DIR = join(home, ".prime/agent");
+process.env.PI_CODING_AGENT_DIR = join(home, ".prime/agent");
 const guard = await import("../packages/sieun-rules/src/guard.ts");
 test.after(() => {
-  for (const [key, value] of Object.entries(saved)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
+  for (const key of Object.keys(process.env)) if (moved.test(key)) delete process.env[key];
+  Object.assign(process.env, saved);
   rmSync(root, { recursive: true, force: true });
 });
 
