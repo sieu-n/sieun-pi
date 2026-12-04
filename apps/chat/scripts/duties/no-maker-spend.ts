@@ -12,6 +12,8 @@
  * of its own (`output`):
  *   node scripts/duties/lights.mjs 'fence_places<=0' -- sh -c 'node --import tsx scripts/duties/fence-places.ts && node scripts/duties/no-maker-spend.ts --merge'
  */
+// First, so every fetch in this process goes over HTTP/1.1 (utils/http1-fetch/http1-fetch.mjs, nodejs/node#67363).
+import "../../../../utils/http1-fetch/http1-fetch.mjs";
 import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
