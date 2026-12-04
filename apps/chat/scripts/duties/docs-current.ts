@@ -8,7 +8,13 @@
  * It reads each page under domains/devops/sw-factory/ in the wiki's content folder (`contentRoot` of GET /wiki/api/agent/manifest), skips
  * archive/, evidence/ and assets/ and any page whose status is not current, and asks git in the sieun-pi checkout for the commits to each
  * page's code since its last_verified. A stale page's flag lists them all, because on 11-29 12 of 22 stale pages had 2 to 5 such commits and
- * the flag named only the newest.
+ * the flag named only the newest. A page whose meta has moved_to or superseded_by is a stub left by a move and is skipped (c283).
+ * When the page's `source_refs` name parts of a listed file ("sieun-pi:<file>::<name>", such as a function, route, table or setting), a
+ * commit to that file counts only when it changes the code of one of those definitions, read as the wiki's own stale report reads a
+ * `path::name` ref, so a commit that adds, changes or removes one counts. A listed file the page names no part of counts whole.
+ * From 11-28 to 12-04, 59 of the 119 stale flags were cleared by a new date alone, most from commits to listed files outside every name the
+ * page cites, such as scripts/release-apps-chat.mjs (11 date-only flags) and packages/pi-host/src/durable/rlm.ts (9). On a replay of those
+ * days with the trimmed lists, the share of flags whose fix changed page text rose from 52% to 65%, and every flag whose fix changed text still fired within a day.
  * A page's Args table, a table whose head reads Tool and Args, must name each comm tool's args as the code defines them (`comm-tool-args.ts`,
  * run in the checkout), with `?` on the optional ones: on 11-25 the comm tools page left out search_messages' `where` and still read current.
  *
@@ -33,8 +39,9 @@ const CITED = /\b((?:apps|packages|scripts|skills|components|legacy|config)\/[\w
 /** Each tool's args, by tool name, true for a required arg. */
 export type ToolArgs = Record<string, Record<string, boolean>>;
 
-export interface Page { path: string; lastVerified: number | undefined; code: string[]; declared: boolean; args?: ToolArgs }
-export interface Change { at: number; sha: string; subject: string }
+export interface Page { path: string; lastVerified: number | undefined; code: string[]; declared: boolean; args?: ToolArgs; parts?: Record<string, string[]> }
+/** A commit that changed the page's code; `parts` holds the cited names whose blocks it changed, absent when it counted a whole file. */
+export interface Change { at: number; sha: string; subject: string; parts?: string[] }
 export interface Flag { kind: string; sig: string; excerpt: string }
 
 const ARG = /^([a-z_][a-z0-9_]*)(\?)?$/;
@@ -62,22 +69,46 @@ export function pageArgs(html: string): ToolArgs | undefined {
   return out;
 }
 
+/** The names each listed file's parts go by, from `source_refs` entries "sieun-pi:<file>::<name>" whose file is in `code`. */
+export function pageParts(refs: unknown, code: readonly string[]): Record<string, string[]> {
+  const parts: Record<string, string[]> = {};
+  if (!Array.isArray(refs)) return parts;
+  for (const ref of refs) {
+    const hit = typeof ref === "string" ? /^sieun-pi:([^:]+)::(.+)$/.exec(ref) : null;
+    const name = hit?.[2]!.trim();
+    if (!hit || !name || !code.includes(hit[1]!)) continue;
+    (parts[hit[1]!] ??= []).includes(name) || parts[hit[1]!]!.push(name);
+  }
+  return parts;
+}
+
+/** How the wiki dates a `path::name` source ref (apps/wiki/src/lib/definitions.mjs): the code of that name's definition, comments cut,
+ * or null when the file defines no such name. The duty reads a part the way wiki-stale.ts does, so both judge one ref the same way. */
+type DefinitionCode = (text: string | null, name: string, file: string) => string | null;
+const { definitionCode } = (await import(new URL("../../../wiki/src/lib/definitions.mjs", import.meta.url).href)) as { definitionCode: DefinitionCode };
+
+/** The cited names of `file` whose definition's code differs between `before` and `after`, a null side being no file. */
+export function partsTouched(names: readonly string[], file: string, before: string | null, after: string | null): string[] {
+  return names.filter(name => definitionCode(before, name, file) !== definitionCode(after, name, file));
+}
+
 /** The page's meta and the code it describes, or undefined for a page the duty skips. `exists` says whether a cited path is a repo file. */
 export function readPage(path: string, html: string, exists: (file: string) => boolean): Page | undefined {
   const head = /^<!--wiki\s*(\{[\s\S]*?\})\s*-->/.exec(html);
-  let meta: { status?: string; last_verified?: string; code?: unknown } = {};
+  let meta: { status?: string; last_verified?: string; code?: unknown; source_refs?: unknown; moved_to?: unknown; superseded_by?: unknown } = {};
   try {
     meta = head ? JSON.parse(head[1]!) : {};
   } catch {
     meta = {};
   }
-  if (meta.status && meta.status !== "current") return undefined;
+  if ((meta.status && meta.status !== "current") || meta.moved_to || meta.superseded_by) return undefined;
   const at = meta.last_verified ? Date.parse(meta.last_verified) : NaN;
   const declared = Array.isArray(meta.code) && meta.code.every(item => typeof item === "string");
   const code = declared ? (meta.code as string[]) : [...new Set([...html.matchAll(CITED)].map(hit => hit[1]!))].filter(exists).sort();
   // `code` of a page with no list holds the files its text cites, for the flag only.
   const args = pageArgs(html);
-  return { path, lastVerified: Number.isFinite(at) ? at : undefined, code, declared, ...(args ? { args } : {}) };
+  const parts = declared ? pageParts(meta.source_refs, code) : {};
+  return { path, lastVerified: Number.isFinite(at) ? at : undefined, code, declared, ...(args ? { args } : {}), ...(Object.keys(parts).length ? { parts } : {}) };
 }
 
 /** Each way a page's Args row differs from the tool's args in the code. */
@@ -99,7 +130,8 @@ function argsFlags(page: Page, tools: ToolArgs): { flags: Flag[]; checked: numbe
   return { flags, checked };
 }
 
-const named = (change: Change, chars: number): string => `${change.sha.slice(0, 8)} "${change.subject.slice(0, chars)}"`;
+const named = (change: Change, chars: number): string =>
+  `${change.sha.slice(0, 8)} "${change.subject.slice(0, chars)}"${change.parts?.length ? ` (changes ${change.parts.join(", ")})` : ""}`;
 
 /**
  * The helper's output for `pages`, each with the commits that touched its code, newest first. `tools` holds the comm tools' args from the
@@ -176,15 +208,37 @@ function pageFiles(root: string, dir = join(root, SPACE)): string[] {
   });
 }
 
-/** The origin/main commits that touched any of `code`, newest first: each one committed at or after `since`, or only the newest with no `since`. */
-function codeChanges(repo: string, code: readonly string[], since: number | undefined): Change[] {
-  if (!code.length) return [];
-  const range = since === undefined ? "-1" : `--since=${Math.floor(since / 1000)}`;
-  const lines = execFileSync("git", ["-C", repo, "log", range, "--format=%ct%x09%H%x09%s", "origin/main", "--", ...code], { encoding: "utf8" }).trim();
-  return lines ? lines.split("\n").map(line => {
-    const [at, sha, ...subject] = line.split("\t");
-    return { at: Number(at) * 1000, sha: sha!, subject: subject.join("\t") };
-  }) : [];
+const git = (repo: string, args: string[]): string => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer: 64 << 20 });
+/** A file's text at `rev:path`, or null when that commit has no such file. */
+const blob = (repo: string, spec: string): string | null => {
+  try {
+    return execFileSync("git", ["-C", repo, "show", spec], { encoding: "utf8", maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The commits on `ref` that changed the page's code, newest first: each one committed at or after `since` (and at or before `until`), or only
+ * the newest with no `since`. A commit to a file the page names parts of counts only when it changes one of their blocks.
+ */
+export function codeChanges(repo: string, page: Pick<Page, "code" | "parts">, since: number | undefined, until?: number, ref = "origin/main"): Change[] {
+  if (!page.code.length) return [];
+  const range = [since === undefined ? "-1" : `--since=${Math.floor(since / 1000)}`, ...(until === undefined ? [] : [`--until=${Math.floor(until / 1000)}`])];
+  const log = git(repo, ["log", ...range, "--format=%x01%ct%x09%H%x09%s", "--name-only", ref, "--", ...page.code]);
+  return log.split("\x01").slice(1).flatMap(entry => {
+    const [head, ...files] = entry.trim().split("\n");
+    const [at, sha, ...subject] = head!.split("\t");
+    const change: Change = { at: Number(at) * 1000, sha: sha!, subject: subject.join("\t") };
+    if (since === undefined) return [change];
+    const touched = new Set<string>();
+    for (const file of files.filter(Boolean)) {
+      const names = page.parts?.[file];
+      if (!names?.length) return [change];
+      partsTouched(names, file, blob(repo, `${sha}^:${file}`), blob(repo, `${sha}:${file}`)).forEach(name => touched.add(name));
+    }
+    return touched.size ? [{ ...change, parts: [...touched] }] : [];
+  });
 }
 
 /** The comm tools' args as the checkout's code defines them, from `comm-tool-args.ts` run there with the checkout's node_modules. */
@@ -200,7 +254,7 @@ if (isMain(import.meta.url)) {
   const manifest = await (await fetch(`${server}/wiki/api/agent/manifest`)).json() as { contentRoot: string };
   const exists = (file: string) => existsSync(join(repo, file));
   const pages = pageFiles(manifest.contentRoot).flatMap(path => readPage(path, readFileSync(join(manifest.contentRoot, path), "utf8"), exists) ?? []);
-  const json = JSON.stringify(docsCurrent(pages.map(page => ({ page, changes: page.declared ? codeChanges(repo, page.code, page.lastVerified) : [] })), codeToolArgs(repo)), null, 1);
+  const json = JSON.stringify(docsCurrent(pages.map(page => ({ page, changes: page.declared ? codeChanges(repo, page, page.lastVerified) : [] })), codeToolArgs(repo)), null, 1);
   if (process.env.OUTPUT_FILE) writeFileSync(process.env.OUTPUT_FILE, json);
   else console.log(json);
 }

@@ -2,12 +2,16 @@
  * The docs-current duty helper (scripts/duties/docs-current.ts): a page is current when its last_verified is at or after the newest commit
  * to the code its meta lists, a page with no list is counted apart with the files it cites, and a page that is not current is skipped.
  * A stale page's flag lists every commit since its last_verified: on 11-29 it named only the newest, and 12 of 22 stale pages had 2 to 5.
+ * A page judges a listed file by the parts its source_refs name: from 11-28 to 12-04, 59 of 119 stale flags were cleared by a new date alone.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/docs-current.test.ts
  */
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { codeToolArgs, docsCurrent, pageArgs, readPage, SPACE } from "../../scripts/duties/docs-current.ts";
+import { codeChanges, codeToolArgs, docsCurrent, pageArgs, partsTouched, readPage, SPACE } from "../../scripts/duties/docs-current.ts";
 
 const page = (meta: object, body = "") => `<!--wiki\n${JSON.stringify(meta)}\n-->\n<h1>t</h1>${body}`;
 const exists = (file: string) => file !== "apps/chat/server/gone.ts";
@@ -95,4 +99,62 @@ test("the comm tools page's search_messages row of 11-25 matches the args the co
   assert.ok(tools.search_messages, "the code defines search_messages");
   const listed = readPage(`${SPACE}/reference/comm-tools.html`, page({ status: "current", code: ["x.ts"] }, argsTable(SEARCH_ROW)), exists)!;
   assert.deepEqual(docsCurrent([{ page: listed, changes: [] }], tools).flagged.map(f => f.excerpt), []);
+});
+
+test("a moved page's stub is skipped, and source_refs give the parts of each listed file", () => {
+  assert.equal(readPage(`${SPACE}/design/x.html`, page({ title: "x", moved_to: "agents/agent-factory/notes/x.html" }), exists), undefined);
+  assert.equal(readPage(`${SPACE}/design/y.html`, page({ status: "current", superseded_by: "agents/agent-factory/notes/y.html", code: ["a.ts"] }), exists), undefined);
+  const listed = readPage(`${SPACE}/reference/r.html`, page({ status: "current", code: ["a.ts", "b.ts"], source_refs: ["sieun-pi:a.ts::foo", "sieun-pi:a.ts::/api/x", "sieun-pi:a.ts::foo", "sieun-pi:b.ts", "sieun-pi:c.ts::gone", "auto-sns-agent:a.ts::bar"] }), exists)!;
+  assert.deepEqual(listed.parts, { "a.ts": ["foo", "/api/x"] });
+});
+
+test("a cited name's part is its definition as the wiki reads a path::name ref", () => {
+  const code = (body: string) => ["import { foo } from \"./x\";", "export function foo() {", `  return ${body};`, "}", "", "export function bar() {", "  return 2;", "}"].join("\n");
+  assert.deepEqual(partsTouched(["foo"], "a.ts", code("1"), code("1").replace("return 2", "return 3")), []);
+  assert.deepEqual(partsTouched(["foo"], "a.ts", code("1"), code("2")), ["foo"]);
+  assert.deepEqual(partsTouched(["foo"], "a.ts", code("1"), code("1").replace("  return 1;", "  // why\n  return 1;")), [], "a comment is no change");
+  assert.deepEqual(partsTouched(["foo"], "a.ts", null, code("1")), ["foo"], "a new file adds the part");
+  assert.deepEqual(partsTouched(["nowhere"], "a.ts", code("1"), code("2")), [], "a name the file never defines changes nothing");
+  const md = ["# Doc", "## Editing a skill", "text", "## Other", "rest"].join("\n");
+  assert.deepEqual(partsTouched(["Editing a skill"], "SKILL.md", md, md.replace("rest", "more")), []);
+  assert.deepEqual(partsTouched(["Editing a skill"], "SKILL.md", md, md.replace("text", "new text")), ["Editing a skill"]);
+});
+
+test("a commit to a listed file counts only when it changes the definition of a name the page cites, and a file with no cited name counts whole", () => {
+  const repo = mkdtempSync(join(tmpdir(), "docs-current-"));
+  try {
+    const run = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+    run("init", "-q", "-b", "main");
+    run("config", "user.email", "t@example.com");
+    run("config", "user.name", "t");
+    const routes = (handler: string, other: string) => [
+      "export function routes(app) {",
+      "  app.get(\"/api/x\", c => {",
+      `    return c.json(${handler});`,
+      "  });",
+      "  app.get(\"/api/y\", c => {",
+      `    return c.json(${other});`,
+      "  });",
+      "}",
+      "",
+    ].join("\n");
+    const commit = (when: string, files: Record<string, string>, subject: string) => {
+      for (const [file, text] of Object.entries(files)) writeFileSync(join(repo, file), text);
+      run("add", "-A");
+      execFileSync("git", ["-C", repo, "commit", "-q", "-m", subject], { env: { ...process.env, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when } });
+      return run("rev-parse", "HEAD").trim();
+    };
+    commit("2026-12-01T00:00:00Z", { "routes.ts": routes("1", "1"), "loose.ts": "export const a = 1;\n" }, "start");
+    commit("2026-12-02T00:00:00Z", { "routes.ts": routes("1", "2") }, "change /api/y");
+    const cited = commit("2026-12-03T00:00:00Z", { "routes.ts": routes("2", "2") }, "change /api/x");
+    const loose = commit("2026-12-04T00:00:00Z", { "loose.ts": "export const a = 2;\n" }, "change loose.ts");
+    const page = { code: ["routes.ts", "loose.ts"], parts: { "routes.ts": ["/api/x"] } };
+    const changes = codeChanges(repo, page, at("2026-12-01T12:00Z"), undefined, "main");
+    assert.deepEqual(changes.map(change => [change.sha, change.parts]), [[loose, undefined], [cited, ["/api/x"]]]);
+    assert.deepEqual(codeChanges(repo, page, at("2026-12-01T12:00Z"), at("2026-12-02T12:00Z"), "main"), [], "a change outside /api/x does not flag");
+    const missing = codeChanges(repo, { code: ["routes.ts"], parts: { "routes.ts": ["notInTheFile"] } }, at("2026-12-01T12:00Z"), undefined, "main");
+    assert.equal(missing.length, 0, "a commit that changes no cited definition does not flag");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });

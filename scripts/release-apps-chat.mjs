@@ -249,6 +249,8 @@ export function archivePaths(repo, sha) {
   // fence-net.ts takes its unit options from unit-bind.ts since 8dd388bc4; without it every release failed its type check on 12-04.
   const unitBind = "packages/pi-host/src/durable/unit-bind.ts";
   const unitBindFiles = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${unitBind}`], { env: gitEnv }).status === 0 ? [unitBind] : [];
+  const definitions = ["apps/wiki/src/lib/definitions.mjs", "apps/wiki/src/lib/code-text.mjs"];
+  const wikiDefinitions = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${definitions[0]}`], { env: gitEnv }).status === 0 ? definitions : [];
   const paths = ["apps/chat", "config/allowed-models.ts", "packages/pi-host/src/durable/index-db.ts", "deploy/linux/sieun-pi-apps-chat.service", ...socket, ...skillLists, ...cacheShape,
     // scripts/duties/relay-posts.ts counts room posts with pi-host's relay words, the ones its comm guard refuses.
     "packages/pi-host/src/durable/relay-line.ts",
@@ -277,7 +279,9 @@ export function archivePaths(repo, sha) {
     // scripts/duties/app-looks.ts names the types of the box browser and of API portal's sloppy UI read, which the server typecheck resolves.
     "legacy/prime/user-history/scripts/duties/box-browser.ts", "legacy/prime/user-history/scripts/duties/portal-sloppy-ui.ts",
     // server/main.ts imports utils/http1-fetch/http1-fetch.mjs first, and the gates run its entries test on the commit.
-    ...http1Fetch];
+    ...http1Fetch,
+    // scripts/duties/docs-current.ts (d6) reads a page's `path::name` source refs with the wiki's own definitionCode.
+    ...wikiDefinitions];
   return [...paths, ...packageFiles(repo, sha, paths)];
 }
 
