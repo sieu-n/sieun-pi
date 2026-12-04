@@ -16,7 +16,9 @@
  *    late when the check-in has no run in 2 of its intervals, counted from the later of its last run and the time its plan got an open
  *    step (`planOpenSince`), and empty when the board holds stuck steps and has not changed in 24 h. An agent is off the pattern too when
  *    its working-memory.md is over 12 h older than its work thread's newest finished turn (`WORKING_MEMORY_LAG_MS`), because its comm
- *    threads answer "what are you working on" from that file.
+ *    threads answer "what are you working on" from that file. An agent is off it too while a light of its duties went quiet
+ *    (duty-health.ts `quietLights`): it read a number in the last 7 days and reads not measured in its 2 newest runs, and the item names the
+ *    commits to the duty's helper since its last number (p569: six lights went quiet on 12-03 and 12-04 and no light of d7 changed).
  * 2. Open steps nobody moves or holds for the owner (`agentBoards`), by his rule in #sw-factory-build p205 (11-24, msg mwtu5kfz: "all
  *    board items should be either user-bottlenecked or actively being worked on"). It reads each agent's `GET /api/agents/:id/steps`,
  *    which counts by the same rule as the check-in (server/check-in-job.ts `checkInPrecheck`): a step is moved while its own job is at
@@ -47,7 +49,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { CARD_LIGHTS, gapMs, type DutyRow, type Light } from "../../web/src/lib/api/shared/duty.ts";
 import { agentHomes, homeReads, INDEX_FILE } from "./agent-homes.ts";
-import { blindChecks, dutiesNotKept, dutyColors, kst, lastCalls, readPastProblems, readReturns, redAgain, replay, type Reading } from "./duty-health.ts";
+import { blindChecks, dutiesNotKept, dutyColors, helperCommits, kst, lastCalls, quietLights, readPastProblems, readReturns, redAgain, replay, type Reading } from "./duty-health.ts";
 import { light } from "./light.ts";
 import { isMain } from "./main-module.ts";
 import { realAgents } from "./real-agents.ts";
@@ -55,7 +57,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { parseArgs } from "node:util";
 
-interface Agent { id: string; name: string; archived?: boolean; test?: boolean; hostState?: string; thread?: string }
+interface Agent { id: string; name: string; archived?: boolean; test?: boolean; hostState?: string; thread?: string; home?: string }
 interface Step { id: string; text: string; status: string; job?: string; waitFor?: string; waitUntil?: string }
 interface Steps { open: number; stuck: Step[]; gaps: { id: string; text: string }[] }
 /** One entry of the areas file: the areas the owner made an agent responsible for, each with the duty that watches it, if any. */
@@ -250,7 +252,10 @@ export function stalePause(pause: { since: number; reason?: string }, now: numbe
 export const WORKING_MEMORY_LAG_MS = 12 * 3_600_000;
 
 /** The kinds of item that put an agent off the pattern of c249. */
-const OFF_PATTERN_KINDS = new Set(["uncovered_agent", "duty_paused", "duty_overdue", "common_missing", "common_late", "empty_run", "ask_unheld", "pause_stale", "working_memory_stale"]);
+const OFF_PATTERN_KINDS = new Set(["uncovered_agent", "duty_paused", "duty_overdue", "common_missing", "common_late", "empty_run", "ask_unheld", "pause_stale", "working_memory_stale", "light_quiet"]);
+
+/** The commits to a duty's helper since a time (duty-health.ts `helperCommits`), null when they cannot be read. */
+export type CommitsSince = (agent: Agent, row: DutyRow, since: number) => { script: string; commits: readonly string[] } | null;
 
 /**
  * Agent factory's meta check of c249: every live agent with an area keeps a 3-hourly board push (its check-in) and a daily "Area review"
@@ -258,7 +263,7 @@ const OFF_PATTERN_KINDS = new Set(["uncovered_agent", "duty_paused", "duty_overd
  * ask it was given (`dutyCoverage`). A board push is empty when the board has stuck steps and has not changed in 24 h. The light counts the
  * agents with one or more such items, and each item names its agent, so d7's job reads who is off and why.
  */
-export function agentPattern(agents: readonly AgentRead[], areas: readonly AgentAreas[] = [], now = Date.now(), sorted: SortedAsks = NO_SORTED_ASKS): Reading {
+export function agentPattern(agents: readonly AgentRead[], areas: readonly AgentAreas[] = [], now = Date.now(), sorted: SortedAsks = NO_SORTED_ASKS, commitsSince: CommitsSince = () => null): Reading {
   const named = (entry: { agent: string }, agent: Agent): boolean => entry.agent === agent.id || entry.agent === agent.name;
   // An agent's standing asks: the posts the sorted file gives it, and a post in neither list that one of its own duties already names.
   const standing = (read: AgentRead): Ask[] => (read.asks ?? []).filter(ask => {
@@ -275,6 +280,7 @@ export function agentPattern(agents: readonly AgentRead[], areas: readonly Agent
   const unsorted = new Map<string, { ask: Ask; reached: string[] }>();
   let stale = 0;
   let behind = 0;
+  let quiet = 0;
   const everyDuty = agents.flatMap(({ agent, duties }) => duties.map(row => ({ ...row, agent })));
   for (const { agent, duties, checkIn, stuck = 0, boardAt, planOpenAt, asks = [], pauseReasons = {}, workingAt, turnAt } of agents) {
     const flag = (kind: string, key: string, excerpt: string) => flagged.push({ kind, sig: `${agent.id}/${key}`, item: agent.id, excerpt: `${agent.name}: ${excerpt}` });
@@ -312,6 +318,16 @@ export function agentPattern(agents: readonly AgentRead[], areas: readonly Agent
       stale += 1;
       flag("pause_stale", `${row.duty.id}/pause`, `${row.duty.id} "${row.duty.name}" has been paused ${Math.round((now - pause.since) / 3_600_000)} h${pause.reason ? ` for "${pause.reason.slice(0, 120)}"; check whether that still holds` : " with no reason on record; recheck it"}`);
     }
+    for (const row of duties) {
+      for (const each of quietLights(row, now)) {
+        quiet += 1;
+        const read = commitsSince(agent, row, each.lastAt);
+        const commits = !read ? "its helper's commits could not be read"
+          : read.commits.length ? `commits to ${read.script} since: ${read.commits.slice(0, 4).join(", ")}${read.commits.length > 4 ? ` and ${read.commits.length - 4} more` : ""}`
+          : `no commit to ${read.script} since`;
+        flag("light_quiet", `${row.duty.id}/quiet/${each.label}`, `${row.duty.id} "${row.duty.name}": the light "${each.label}" last read ${each.lastValue}${each.lastLabel === each.label ? "" : ` as "${each.lastLabel}"`} at ${kst(each.lastAt)} KST and reads "${each.value}" in its 2 newest runs; ${commits}`);
+      }
+    }
     if (checkIn) {
       const pushMs = checkIn.planEveryMs ?? checkIn.everyMs;
       if (checkIn.paused || pushMs > PUSH_MAX_MS) {
@@ -344,7 +360,7 @@ export function agentPattern(agents: readonly AgentRead[], areas: readonly Agent
     light: light("agents not keeping their duties", off, "<=", 0, "", agents.length),
     counts: {
       agents_off_pattern: off, common_duties_missing: missing, common_duties_late: late, empty_runs: empty, ...coverage.counts,
-      asks_unheld: unheld, asks_unsorted: unsorted.size, pauses_stale: stale, working_memory_stale: behind,
+      asks_unheld: unheld, asks_unsorted: unsorted.size, pauses_stale: stale, working_memory_stale: behind, lights_quiet: quiet,
     },
     flagged,
   };
@@ -635,7 +651,7 @@ if (isMain(import.meta.url)) {
         ...folder ? { brief: folder.brief?.text ?? "", asks: asksTo(store, agent, folder.brief?.text?.trim() ? folder.brief.modifiedAt ?? 0 : 0, sorted.standing.filter(entry => entry.agent === agent.id || entry.agent === agent.name)) } : { brief: "(its folder did not answer)", asks: [] },
       };
     }));
-    const pattern = agentPattern(reads, readAreas(areasFile), now, sorted);
+    const pattern = agentPattern(reads, readAreas(areasFile), now, sorted, (agent, row, since) => agent.home && row.duty.helper ? helperCommits(row.duty.helper, agent.home, since) : null);
     const boards = agentBoards(reads);
     // Every agent that is not archived keeps its folder, an away one too; GET /api/agents lists no test agent.
     const live = realAgents(await get<Agent[]>(server, "/api/agents"));

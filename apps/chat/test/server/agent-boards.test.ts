@@ -185,7 +185,7 @@ test("c249: each agent with an area keeps a 3-hourly board push that runs on tim
   ], [], NOW);
   assert.deepEqual(out.counts, {
     agents_off_pattern: 2, common_duties_missing: 2, common_duties_late: 1, empty_runs: 1,
-    agents_uncovered: 0, areas_uncovered: 0, agents_without_area: 1, duties_paused: 0, duties_overdue: 0, agents_new_duties: 0, asks_unheld: 0, asks_unsorted: 0, pauses_stale: 0, working_memory_stale: 0,
+    agents_uncovered: 0, areas_uncovered: 0, agents_without_area: 1, duties_paused: 0, duties_overdue: 0, agents_new_duties: 0, asks_unheld: 0, asks_unsorted: 0, pauses_stale: 0, working_memory_stale: 0, lights_quiet: 0,
   });
   assert.deepEqual(out.light, { label: "agents not keeping their duties", value: 2, target: "at most 0", color: "red" });
   assert.deepEqual(out.flagged.filter(flag => flag.kind !== "no_area").map(flag => [flag.kind, flag.sig]), [

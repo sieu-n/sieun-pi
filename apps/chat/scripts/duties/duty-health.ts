@@ -14,8 +14,10 @@
  * Fable auditor's d6 "Waste and silent problems get found and fixed" (agents/fable-auditor/duties/find-waste.py) finds new waste across
  * the app; this file judges whether each agent's own checks and fixes work, and counts no vendor line, program or storage itself.
  */
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { worst, type DutyRow, type DutyRun, type Light } from "../../web/src/lib/api/shared/duty.ts";
 import type { Flag } from "./agent-boards.ts";
@@ -238,6 +240,91 @@ export function dutiesNotKept(reads: readonly AgentDuties[], now = Date.now(), l
     counts: { helpers_failed: failed, duty_runs_unanswered: unanswered, duties_with_a_run: duties },
     flagged,
   };
+}
+
+/** A light that reads no number: "not measured", or amber with no digit, such as "its job has sent nothing yet". */
+export const unmeasured = (each: Light): boolean => /^\s*not measured/i.test(String(each.value)) || (each.color === "amber" && !/\d/.test(String(each.value)));
+
+/**
+ * The readings of the light at `index` of the newest run, newest first. An older run gives the light of the same label. When no older run
+ * holds that label, the helper renamed it: the run gives the light at the same position, if no newer run shows that light's label.
+ * API portal d1 "prod checks failing now" became "prod checks failing" on 11-30, and one light, not two, read on.
+ */
+export function lightHistory(runs: readonly DutyRun[], index: number): { at: number; light: Light }[] {
+  let label = runs[0]?.lights[index]?.label;
+  let at = index;
+  const history: { at: number; light: Light }[] = [];
+  const newer = new Set<string>();
+  runs.forEach((run, i) => {
+    let found = run.lights.findIndex(each => each.label === label);
+    const before = run.lights[at];
+    if (found < 0 && history.length && before && !newer.has(before.label) && !runs.slice(i).some(older => older.lights.some(each => each.label === label))) {
+      found = at;
+      label = before.label;
+    }
+    if (found >= 0) {
+      history.push({ at: run.at, light: run.lights[found]! });
+      at = found;
+    }
+    for (const each of run.lights) newer.add(each.label);
+  });
+  return history;
+}
+
+/** A light reads quiet after this many runs in a row with no number. */
+export const QUIET_RUNS = 2;
+/** It counts while its last number is at most this old, so a light that went quiet long ago stays an item of its own duty. */
+export const QUIET_WINDOW_MS = 7 * DAY_MS;
+/** A light of a duty that read a number and stopped: its label now, and the last run that read a number, under the label it had then. */
+export interface QuietLight { label: string; value: Light["value"]; lastAt: number; lastLabel: string; lastValue: Light["value"] }
+
+/**
+ * The lights that went quiet: a light that read a number in a run of the last 7 days and reads no number (`unmeasured`) in the duty's 2
+ * newest runs that have lights, matched across renames (`lightHistory`). A light that never read a number is not quiet, and a paused duty has
+ * none. A run whose helper failed shows no light, and counts as a failed helper instead. On 12-03 and 12-04 six lights read not measured
+ * after their helpers changed to read prod code that ships only with the next promote, and d7 read helpers_failed 0 (p569).
+ */
+export function quietLights(row: DutyRow, now: number): QuietLight[] {
+  if (row.duty.status === "paused") return [];
+  const runs = row.runs.filter(run => run.error === undefined && run.lights.length > 0);
+  if (runs.length < QUIET_RUNS) return [];
+  return runs[0]!.lights.flatMap((each, index) => {
+    const history = lightHistory(runs, index);
+    const newest = history.slice(0, QUIET_RUNS);
+    if (newest.length < QUIET_RUNS || newest.some((read, i) => read.at !== runs[i]!.at || !unmeasured(read.light))) return [];
+    const last = history.find(read => !unmeasured(read.light));
+    return last && now - last.at <= QUIET_WINDOW_MS ? [{ label: each.label, value: each.value, lastAt: last.at, lastLabel: last.light.label, lastValue: last.light.value }] : [];
+  });
+}
+
+/** The sieun-pi checkout that a chat release folder, such as ~/.local/share/sieun-pi-chat/current, is a copy of. */
+export const SIEUN_PI_CHECKOUT = join(homedir(), "src/sieun-pi");
+const RELEASE_FOLDER = /\/\.local\/share\/sieun-pi-[^/]+\/[^/]+\/(.+)$/;
+
+/** The script a duty's helper command runs: its last .ts, .mjs, .js, .py or .sh word, in the folder its `cd` names or the agent's home. */
+export function helperScript(helper: string, home: string): string | null {
+  const tilde = (path: string): string => path.replace(/^~(?=\/)/, homedir());
+  const cd = /^\s*cd (\S+) &&/.exec(helper)?.[1];
+  const cwd = cd ? resolve(home, tilde(cd)) : home;
+  const script = helper.split(/\s+/).map(word => word.replace(/^['"]|['"]$/g, "")).filter(word => /\.(ts|mts|mjs|js|py|sh)$/.test(word) && !word.endsWith("/lights.mjs")).at(-1);
+  return script ? resolve(cwd, tilde(script)) : null;
+}
+
+/**
+ * The commits to a duty's helper script after `since`, oldest first, from the git checkout it sits in; a script in a chat release folder is
+ * read in the sieun-pi checkout. Null when the script or its history cannot be read.
+ */
+export function helperCommits(helper: string, home: string, since: number): { script: string; commits: string[] } | null {
+  const found = helperScript(helper, home);
+  if (!found) return null;
+  const inRelease = RELEASE_FOLDER.exec(found)?.[1];
+  const file = inRelease ? join(SIEUN_PI_CHECKOUT, inRelease) : found;
+  try {
+    const log = execFileSync("git", ["-C", dirname(file), "log", "--format=%h", "--abbrev=10", "--reverse", `--since=@${Math.floor(since / 1000)}`, "--", basename(file)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 20_000 });
+    return { script: file, commits: log.split("\n").filter(Boolean) };
+  } catch {
+    return null;
+  }
 }
 
 /**
