@@ -41,6 +41,42 @@ test('a route key names each call that registers it, to its close paren', () => 
 	assert.equal(definitionCode(text, '/api/sear', 'http.ts'), null, 'a route prefix names no call');
 });
 
+// 2026-12-04: auto-sns-agent convex/http.ts registers its routes as `http.route({ path, method, handler })`, which named no
+// route, so 3 pages kept that file whole and cee371c67d flagged all 3 while it changed no fact they state.
+const convexHttp = (health, other) =>
+	[
+		"import { httpRouter } from 'convex/server';",
+		'const http = httpRouter();',
+		'http.route({',
+		"\tpath: '/health',",
+		"\tmethod: 'GET',",
+		`\thandler: httpAction(async () => new Response(JSON.stringify({ status: '${health}' }))),`,
+		'});',
+		'http.route({',
+		'\tpath: "/api/other",',
+		'\tmethod: "POST",',
+		`\thandler: httpAction(async () => new Response('${other}')),`,
+		'});',
+		'export default http;',
+		'',
+	].join('\n');
+
+test('a route key names each http.route({ path }) call, matched by path and method', () => {
+	const health = (status) =>
+		`http.route({\n\tpath: '/health',\n\tmethod: 'GET',\n\thandler: httpAction(async () => new Response(JSON.stringify({ status: '${status}' }))),\n});`;
+	assert.equal(definitionCode(convexHttp('ok', 'a'), '/health', 'http.ts'), health('ok'), 'a bare route names the call');
+	assert.equal(definitionCode(convexHttp('ok', 'a'), 'GET /health', 'http.ts'), health('ok'));
+	assert.match(definitionCode(convexHttp('ok', 'a'), 'POST /api/other', 'http.ts') ?? '', /path: "\/api\/other"/, 'double quotes count');
+	assert.equal(definitionCode(convexHttp('ok', 'a'), 'POST /health', 'http.ts'), null, 'a wrong method names no call');
+	assert.equal(definitionCode(convexHttp('ok', 'a'), '/heal', 'http.ts'), null, 'a route prefix names no call');
+	assert.equal(
+		definitionCode(convexHttp('ok', 'a'), '/health', 'http.ts'),
+		definitionCode(convexHttp('ok', 'b'), '/health', 'http.ts'),
+		'a change to another route leaves the block as it was',
+	);
+	assert.notEqual(definitionCode(convexHttp('ok', 'a'), '/health', 'http.ts'), definitionCode(convexHttp('up', 'a'), '/health', 'http.ts'));
+});
+
 test('entryKeys keys a function of route calls only by the routes the page names', () => {
 	const routes = definitionCode(routesTs(20, true), 'routes', 'http.ts') ?? '';
 	const keys = (body) => entryKeys(body, routes).sort();

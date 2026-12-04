@@ -290,6 +290,9 @@ const METHOD_HEAD = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (?=\/)/;
  * route resolved, so the pages citing apps/chat/server/http.ts kept `::routes` whole, and that day 9e08c8d5 and e1e99b12
  * changed other routes and flagged domains/devops/sw-factory-threads/system.html and search.html, whose rechecks changed only
  * `last_verified`.
+ * A Convex router call `http.route({ path: '/api/x', method: 'POST', handler })` registers its route too, matched by its
+ * `path` and, for a `POST /api/x` key, its `method`, because until 2026-12-04 no such route resolved, so 3 pages kept
+ * auto-sns-agent convex/http.ts whole, and that day cee371c67d flagged all 3 while it changed no fact they state.
  * @param {string} text
  * @param {string} name
  * @returns {string | null}
@@ -298,14 +301,17 @@ export function routeCall(text, name) {
 	const method = METHOD_HEAD.exec(name)?.[0].trim();
 	const route = name.replace(METHOD_HEAD, '');
 	if (!/^\/\S+$/.test(route)) return null;
-	const head = new RegExp(
-		`^\\s*[\\w$.]*\\(\\s*["'](?:${method ?? 'GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS'})["']\\s*,\\s*["']${escape(route)}["']\\s*[,)]`,
-	);
+	const methods = method ?? 'GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS';
+	const head = new RegExp(`^\\s*[\\w$.]*\\(\\s*["'](?:${methods})["']\\s*,\\s*["']${escape(route)}["']\\s*[,)]`);
+	const objectHead = /^\s*[\w$.]*\.route\(\s*\{/;
+	const pathKey = new RegExp(`(?:^|[{,])\\s*path\\s*:\\s*(["'])${escape(route)}\\1\\s*(?=[,}]|$)`, 'm');
+	const methodKey = new RegExp(`(?:^|[{,])\\s*method\\s*:\\s*(["'])(?:${methods})\\1`, 'm');
 	const lines = text.split('\n');
 	/** @type {string[]} */
 	const calls = [];
 	for (let start = 0; start < lines.length; start += 1) {
-		if (!lines[start].includes(route) || !head.test(lines[start])) continue;
+		const object = objectHead.test(lines[start]);
+		if (!object && (!lines[start].includes(route) || !head.test(lines[start]))) continue;
 		let depth = 0;
 		let end = start;
 		for (; end < lines.length; end += 1) {
@@ -313,7 +319,8 @@ export function routeCall(text, name) {
 			depth += (code.match(/[([{]/g) ?? []).length - (code.match(/[)\]}]/g) ?? []).length;
 			if (depth <= 0) break;
 		}
-		calls.push(lines.slice(start, end + 1).join('\n').trimEnd());
+		const call = lines.slice(start, end + 1).join('\n').trimEnd();
+		if (!object || (pathKey.test(call) && methodKey.test(call))) calls.push(call);
 		start = end;
 	}
 	return calls.length ? calls.join('\n') : null;
