@@ -204,6 +204,13 @@ export class Threads {
   /** Each thread's summaries (`agentsOf`) with the row they were built from. */
   private readonly summaries = new Map<string, { row: DurableThread; out: AgentSummary[] }>();
   /**
+   * The summaries a drop took out of `summaries`, until the thread's are built again: a summary built the same as the one before stays that
+   * object (`keepSame`). A running thread's row changes at nearly every 2 s list read, and each change built all its jobs' summaries again:
+   * on live :5184 at 21:44Z on 12-04 the summaries, their JSON and their rows were about 460 MB of the 2,357 MB the server allocated in 120 s. They lived until the next build, so most went to the old space, and a major GC came every
+   * 25 to 40 s (`--trace-gc`, ~/work/p583-gc).
+   */
+  private readonly former = new Map<string, AgentSummary[]>();
+  /**
    * The threads whose summaries read each fact outside their own row and tree, so a change of one fact drops those alone: by `rows`
    * another thread's row (an agent's summary carries its job and comm threads' rows), by `names` another thread's name (a job names its
    * agent and its parent by their threads' names), and by `records` an agent id or a thread id the build asked the agent records about.
@@ -283,7 +290,6 @@ export class Threads {
   testSendsOf: (thread: string) => ReadonlyMap<number, { by: string; reason: string }> = () => new Map();
 
   private refreshing?: Promise<void>;
-  private cached = "";
   /** The live item lists numbered so far (`liveList`). One count for every conversation, so a watch that starts again never reuses a number. */
   private lists = 0;
   /** Thread creates in flight (`create`); a thread list read meanwhile holds back each thread it has not listed before. */
@@ -294,7 +300,6 @@ export class Threads {
     const cache = store.cache<ThreadsCache>(THREADS_CACHE, { threads: [], trees: [] });
     this.list = new Map(cache.threads.map(t => [t.id, t]));
     this.trees = new Map(cache.trees);
-    this.cached = JSON.stringify(cache);
     for (const [id, time] of store.cache<JobTimesCache>(JOB_TIMES_CACHE, { times: [] }).times) this.jobTimes.set(id, time);
     const away = store.cache<Partial<AwayChangesCache>>(AWAY_CHANGES_CACHE, {}).changes;
     this.awayChanges = new Map(Array.isArray(away) ? away.filter(([thread, set]) => typeof thread === "string" && typeof set === "object" && set !== null) : []);
@@ -392,10 +397,10 @@ export class Threads {
   private saveListCache(atStop = false): void {
     if (this.listChanged === "no" || (this.listChanged === "rows" && !atStop)) return;
     this.listChanged = "no";
-    const cache = JSON.stringify({ threads: [...this.list.values()], trees: [...this.trees] } satisfies ThreadsCache);
-    if (cache === this.cached) return;
-    this.cached = cache;
-    this.store.saveCache(THREADS_CACHE, JSON.parse(cache));
+    // The rows and trees as they are: the cache's write renders each row and writes only those that changed (kept-json.ts). Until 12-05 the
+    // whole list went into one string of about 2 MB, compared with the last one and parsed back at each job made or renamed anywhere, 80 MB in
+    // 120 s on live :5184 on 12-04, and the string lived in the old space until the next save.
+    this.store.saveCache(THREADS_CACHE, { threads: [...this.list.values()], trees: [...this.trees] } satisfies ThreadsCache);
   }
 
   /**
@@ -598,6 +603,8 @@ export class Threads {
       if (timeOnly.agents.length || timeOnly.jobs.length || timeOnly.conversations.length) this.events.times(timeOnly);
       if (hostOnly.agents.length || hostOnly.jobs.length) this.events.hostRows(hostOnly);
     }
+    // A dropped thread the compare did not build again, such as a comm thread or one that left the list, keeps no old summaries.
+    this.former.clear();
     for (const live of this.live.values()) {
       const status = this.statusOfConversation(live.thread, live.conversation);
       // A watched run on a box that went away gets no run event, so the list ends it here and starts it again when the box is back.
@@ -785,7 +792,11 @@ export class Threads {
     const held = this.jobCountsHeld;
     if (held && held.list === this.list && held.gen === this.summaryGen) return held.counts;
     const counts = new Map<string, number>();
-    for (const job of this.allSummaries({}, summary => summary.kind === "job" && summary.agent !== undefined)) counts.set(job.agent!.id, (counts.get(job.agent!.id) ?? 0) + 1);
+    // The summaries `allSummaries({})` lists, counted without its sort: this runs after each thread list read.
+    for (const thread of this.list.values()) {
+      if (thread.archived || this.isComm(thread.id)) continue;
+      for (const job of this.agentsOf(thread)) if (!job.archived && job.kind === "job" && job.agent !== undefined) counts.set(job.agent.id, (counts.get(job.agent.id) ?? 0) + 1);
+    }
     this.jobCountsHeld = { list: this.list, gen: this.summaryGen, counts };
     return counts;
   }
@@ -898,9 +909,10 @@ export class Threads {
     this.building = row.id;
     let out: AgentSummary[];
     try {
-      out = this.buildAgentsOf(row);
+      out = keepSame(this.former.get(row.id), this.buildAgentsOf(row));
     } finally {
       this.building = undefined;
+      this.former.delete(row.id);
     }
     this.summaryWork.ms += performance.now() - began;
     this.summaryWork.built += 1;
@@ -961,6 +973,8 @@ export class Threads {
 
   /** Drops one thread's summaries, which the next thread list read compares with the rows it sent. */
   private drop(thread: string): void {
+    const hit = this.summaries.get(thread);
+    if (hit) this.former.set(thread, hit.out);
     this.summaries.delete(thread);
     this.roomSigs.delete(thread);
     this.convRows.delete(thread);
@@ -978,6 +992,7 @@ export class Threads {
   }
 
   private dropAll(): void {
+    for (const [thread, hit] of this.summaries) this.former.set(thread, hit.out);
     this.summaries.clear();
     this.roomSigs.clear();
     this.convRows.clear();
@@ -1286,14 +1301,14 @@ export class Threads {
   private rowConversation(row: DurableThread, id: ConversationId): ConversationSummary | undefined {
     if (id === row.id) return this.rootConversation(row, this.agentsOf(row));
     const job = this.agentsOf(row).slice(1).find(agent => agent.id === id);
-    return job && Threads.jobConversation(job);
+    return job && Threads.jobRow(job);
   }
 
   private rowConversations(row: DurableThread): ConversationSummary[] {
     const agents = this.agentsOf(row);
     const kept = this.convRows.get(row.id);
     if (kept?.out === agents) return kept.rows;
-    const rows = [this.rootConversation(row, agents), ...agents.slice(1).map(Threads.jobConversation)];
+    const rows = [this.rootConversation(row, agents), ...agents.slice(1).map(Threads.jobRow)];
     this.convRows.set(row.id, { out: agents, rows });
     return rows;
   }
@@ -1322,6 +1337,13 @@ export class Threads {
       preview: "", unread: 0, hasNew: false, working: agent.status === "working" ? [{ id: agent.id, name: agent.name }] : [], agent: agent.id,
       ...(agent.parent ? { parent: agent.parent.id } : {}),
     };
+  }
+
+  /** A job's conversation row, the same object while its summary is (`keepSame`). */
+  private static jobRow(agent: AgentSummary): ConversationSummary {
+    let row = jobRows.get(agent);
+    if (!row) jobRows.set(agent, row = Threads.jobConversation(agent));
+    return row;
   }
 
   conversations(): ConversationSummary[] {
@@ -1749,7 +1771,45 @@ export class Threads {
   }
 }
 
-const newestFirst = (a: AgentSummary, b: AgentSummary): number => b.updatedAt - a.updatedAt;
+/**
+ * Newest first. It answers -1, 0 or 1, never the difference: two times more than 12 days apart differ by more than a small integer holds,
+ * so each such compare made a heap number, and sorting the 7,300 summaries made about 1.3 MB of them (158 MB in 120 s on live :5184 on 12-04).
+ */
+const newestFirst = (a: AgentSummary, b: AgentSummary): number => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0);
+
+/** Whether two JSON values are the same, compared in place: no JSON is written, so a summary built again costs no string. */
+export function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameJson(a[i], b[i])) return false;
+    return true;
+  }
+  let fields = 0;
+  for (const key in a) {
+    if (!sameJson((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) return false;
+    fields += 1;
+  }
+  for (const _ in b) fields -= 1;
+  return fields === 0;
+}
+
+/**
+ * `built` with each summary that holds the same as one in `before` replaced by that one, so its JSON (`jsonOf`), its conversation row
+ * (`jobConversation`) and the compare's cache stay, and the new one dies young. A tree keeps its order, so most pairs sit at the same index.
+ */
+export function keepSame(before: readonly AgentSummary[] | undefined, built: AgentSummary[]): AgentSummary[] {
+  if (!before?.length) return built;
+  let byId: Map<string, AgentSummary> | undefined;
+  for (let i = 0; i < built.length; i++) {
+    const now = built[i]!;
+    let was = before[i];
+    if (was?.id !== now.id) was = (byId ??= new Map(before.map(s => [s.id, s]))).get(now.id);
+    if (was && sameJson(was, now)) built[i] = was;
+  }
+  return built;
+}
 
 function firstSendScans(cache: FirstSendsCache | Record<string, FirstSendScan>): [string, FirstSendScan][] {
   if ("v" in cache && cache.v === FIRST_SENDS_VERSION) return Object.entries((cache as FirstSendsCache).scans);
@@ -1796,6 +1856,9 @@ function sameNodes(a: readonly TreeNode[], b: readonly TreeNode[]): boolean {
   return true;
 }
 
+/** Each job summary's conversation row (`Threads.jobRow`). */
+const jobRows = new WeakMap<AgentSummary, ConversationSummary>();
+
 /** A summary's JSON, kept with the summary object: a thread list read sends what changed and writes JSON only for the summaries it built again. */
 const jsonKept = new WeakMap<object, string>();
 export function jsonOf(value: object): string {
@@ -1815,12 +1878,17 @@ function diffThreads<T extends { id: string }>(cache: Map<string, Map<string, st
   for (const thread of threads) {
     const before = cache.get(thread);
     const next = new Map<string, string>();
+    let same = before?.size;
     for (const row of rowsOf(thread)) {
       const text = jsonOf(row);
       next.set(row.id, text);
       const was = before?.get(row.id);
-      if (was !== text) (time && onlyTimeMoved(was, text, row, time.field) ? time.rows : host && onlyHostMoved(was, text, row) ? host : changed).push(row);
+      if (was === text) continue;
+      same = undefined;
+      (time && onlyTimeMoved(was, text, row, time.field) ? time.rows : host && onlyHostMoved(was, text, row) ? host : changed).push(row);
     }
+    // A thread whose rows all read the same keeps its map, so the new one dies young instead of in the old space.
+    if (same !== undefined && same === next.size) continue;
     for (const id of before?.keys() ?? []) if (!next.has(id)) removed.push(id);
     if (next.size) cache.set(thread, next);
     else cache.delete(thread);
