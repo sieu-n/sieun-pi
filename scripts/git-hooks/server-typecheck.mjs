@@ -283,12 +283,12 @@ export function checkTip(cwd, tip, changed) {
 }
 
 /** Every refusal for the push: one typecheck of each pushed tip. */
-export function checkPush(cwd, remote, input) {
+export function checkPush(cwd, input) {
   const problems = [];
   for (const line of input.split("\n").filter(Boolean)) {
     const tip = line.split(" ")[1];
     if (!tip || /^0+$/.test(tip)) continue;
-    const changed = rangePaths(cwd, pushedCommits(cwd, remote, line));
+    const changed = rangePaths(cwd, pushedCommits(cwd, line));
     const { refusal, note } = checkTip(cwd, tip, changed);
     if (note) process.stderr.write(`${note}\n`);
     if (refusal) problems.push(refusal);
@@ -299,7 +299,7 @@ export function checkPush(cwd, remote, input) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     const cwd = git(["rev-parse", "--show-toplevel"], process.cwd()).trim();
-    const problems = checkPush(cwd, process.argv[2], readFileSync(0, "utf8"));
+    const problems = checkPush(cwd, readFileSync(0, "utf8"));
     if (problems.length > 0) {
       process.stderr.write(problems.join("\n"));
       process.exitCode = 1;

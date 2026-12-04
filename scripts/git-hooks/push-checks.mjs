@@ -47,8 +47,8 @@ export function checkHeadless(cwd, commit) {
 }
 
 /** Every refusal for the commits the push sends that the remote lacks. `emails` is the pool store's set, or null to skip that part. */
-export function checkPush(cwd, remote, input, emails = null) {
-  return pushedCommits(cwd, remote, input).flatMap((commit) => [
+export function checkPush(cwd, input, emails = null) {
+  return pushedCommits(cwd, input).flatMap((commit) => [
     checkCommit(cwd, commit),
     checkMessage(cwd, commit),
     checkHeadless(cwd, commit),
@@ -60,7 +60,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     const emails = poolEmails();
     if (emails === null) process.stderr.write(skipNote(storeDir()));
-    const problems = checkPush(process.cwd(), process.argv[2], readFileSync(0, "utf8"), emails);
+    const problems = checkPush(process.cwd(), readFileSync(0, "utf8"), emails);
     if (problems.length > 0) {
       process.stderr.write(problems.join("\n"));
       process.exitCode = 1;

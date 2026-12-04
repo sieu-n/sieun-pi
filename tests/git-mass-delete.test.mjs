@@ -92,6 +92,20 @@ test("in a small tree the 5% share binds before the 20 files", (t) => {
   r.git(["commit", "-q", "-m", "chore: drop three\n\nDeletes: 3 files on purpose"]);
 });
 
+test("a push to a URL checks only commits that no remote-tracking ref holds", (t) => {
+  const r = repo(t, 40);
+  r.git(["rm", "-q", "skills/s0/f0.md", "skills/s1/f1.md", "skills/s2/f2.md"]);
+  r.git(["commit", "-q", "--no-verify", "-m", "chore: an old cleanup with no Deletes line"]);
+  r.git(["push", "-q", "--no-verify", "origin", "main"]);
+  r.write("notes.md", "new\n");
+  r.git(["add", "notes.md"]);
+  r.git(["commit", "-q", "-m", "docs: a new note"]);
+  const target = path.join(path.dirname(r.work), "mac.git");
+  spawnSync("git", ["init", "-q", "--bare", "-b", "main", target]);
+  const result = r.run(["push", "-q", target, "main"]);
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test("the Deletes line must cover every deleted file", () => {
   assert.equal(declaredDeletes("fix: x\n\nDeletes: 326 files on purpose\n"), 326);
   assert.equal(declaredDeletes("fix: x\n# Deletes: 900 files on purpose\n"), 0);

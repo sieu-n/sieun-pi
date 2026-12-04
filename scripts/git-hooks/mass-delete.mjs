@@ -63,28 +63,32 @@ export function checkCommit(cwd, commit) {
   return reason && refusal("pre-push", `commit ${commit.slice(0, 9)}`, reason, deleted);
 }
 
-/** Every commit the push sends that the remote lacks. Input lines are `<local ref> <local sha> <remote ref> <remote sha>`. */
-export function pushedCommits(cwd, remote, input) {
+/**
+ * Every commit the push sends that the remote lacks. Input lines are `<local ref> <local sha> <remote ref> <remote sha>`.
+ * When the remote's sha is new or unknown here, every remote-tracking ref counts as known, also for a push to a URL,
+ * because `--remotes=<url>` matches no ref and walked all 6,268 commits on 12-03 (6 of 6 pushes to the Mac timed out at 600 s).
+ */
+export function pushedCommits(cwd, input) {
   const commits = [];
   for (const line of input.split("\n").filter(Boolean)) {
     const [, local, , remoteSha] = line.split(" ");
     if (ZERO.test(local)) continue;
     const known = !ZERO.test(remoteSha) && spawnSync("git", ["cat-file", "-e", `${remoteSha}^{commit}`], { cwd }).status === 0;
-    const range = known ? [local, `^${remoteSha}`] : [local, "--not", `--remotes=${remote}`];
+    const range = known ? [local, `^${remoteSha}`] : [local, "--not", "--remotes"];
     commits.push(...git(["rev-list", ...range], cwd).split("\n").filter(Boolean));
   }
   return commits;
 }
 
 /** pre-push: the delete check over every pushed commit. */
-export function checkPush(cwd, remote, input) {
-  return pushedCommits(cwd, remote, input).map((commit) => checkCommit(cwd, commit)).filter(Boolean);
+export function checkPush(cwd, input) {
+  return pushedCommits(cwd, input).map((commit) => checkCommit(cwd, commit)).filter(Boolean);
 }
 
 function main([mode, arg]) {
   const cwd = process.cwd();
   if (mode === "commit-msg") return [checkStagedCommit(cwd, readFileSync(arg, "utf8"))].filter(Boolean);
-  if (mode === "pre-push") return checkPush(cwd, arg, readFileSync(0, "utf8"));
+  if (mode === "pre-push") return checkPush(cwd, readFileSync(0, "utf8"));
   throw new Error(`unknown mode ${mode}`);
 }
 
