@@ -66,8 +66,22 @@ test("a test agent's threads name the agent whose job made it, and the test agen
   assert.deepEqual(answer.tests, { [made.thread]: "Birch Probe 101", [nested.thread]: "Birch Probe 102" });
 });
 
+test("a driver whose own environment holds no tag, started by a tagged shell as a job's bash starts it, names the shell's thread", { skip: process.platform !== "linux" && "the caller's tag is read from /proc" }, async () => {
+  const maker = (await call<AgentSummary>("POST", "/api/agents", { name: "Usage shell maker probe" })).body;
+  const script = `const r = await fetch(process.argv[1] + "/api/agents", { method: "POST", headers: { "content-type": "application/json" }, body: process.argv[2] });
+process.stdout.write(await r.text());`;
+  // env -i gives the driver an empty environment, and the `; true` keeps the tagged shell alive as its parent while it sends.
+  const { stdout } = await promisify(execFile)("sh", ["-c", 'env -i "$0" --input-type=module -e "$1" "$2" "$3"; true', process.execPath, script, s.base, JSON.stringify({ name: "Birch Probe 104", test: true })],
+    { env: { PATH: process.env.PATH ?? "", LC_PRIME_JOB: `${maker.thread}:5` } });
+  const made = JSON.parse(stdout) as AgentSummary;
+  assert.deepEqual(s.app.agents.record(made.id)?.madeBy, { thread: maker.thread, agent: maker.id }, "the read walks up to the parent that holds the tag");
+});
+
 test("a test agent made by a process with no pi-host tag has no maker, never a guess", async () => {
   const made = await createFrom({}, { name: "Birch Probe 103", test: true });
+  // The read walks up to this test's own process, which holds a tag only when a job's kernel runs the suite, and then names a thread no agent
+  // of this server holds: either way the record names no maker agent.
+  assert.equal(s.app.agents.record(made.id)?.madeBy?.agent, undefined);
   const answer = (await call<{ agents: Record<string, string>; tests: Record<string, string> }>("POST", "/api/usage/agents", { threads: [made.thread] })).body;
   assert.deepEqual(answer, { agents: {}, tests: { [made.thread]: "Birch Probe 103" } });
 });
