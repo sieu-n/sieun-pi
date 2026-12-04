@@ -87,6 +87,18 @@ test("the output of a run on a sleeping Mac has lights and promises no rerun", a
   assert.match(output.flagged[0]!.excerpt, /not measured$/);
 });
 
+test("a run on a sleeping Mac reads the pin light from the box's own checkout and carries only the walk lights", async () => {
+  const status = JSON.stringify({ Peer: { mac: { TailscaleIPs: ["100.66.173.18"], Online: false, LastSeen: "2026-12-04T19:00:00Z" } } });
+  const item = macAwayItem(status, "100.66.173.18", "5180's pin lag and the parity walk are", NOW)!;
+  const { text } = await boxPrecheck({ away: async () => item, silent: async () => undefined, ssh: async () => { throw new Error("no ssh to a Mac that is away"); } });
+  const measured = { at: Date.parse("2026-11-29T02:30:00Z"), lights: lightsOf(walk(3_600_000), 34.8) };
+  const pin = { metrics: { pin_behind_h: 7.8, commits_behind: 2 }, flagged: [{ at: NOW, kind: "pin_from_branch", excerpt: "the Mac is away" }] };
+  const output = JSON.parse(withAwayLights(text, [measured], pin)) as { lights: { value: unknown; color: string }[]; metrics: Record<string, number>; flagged: { kind: string }[] };
+  assert.deepEqual(output.lights.map(one => [one.value, one.color]), [["0, read 2026-11-29", "amber"], ["0, read 2026-11-29", "amber"], ["7.8 h", "green"]]);
+  assert.equal(output.metrics.pin_behind_h, 7.8);
+  assert.deepEqual(output.flagged.map(one => one.kind), ["host_away", "pin_from_branch"]);
+});
+
 test("the Mac's own output passes through as it is", () => {
   const text = JSON.stringify({ lights: lightsOf(walk(3_600_000), 1), metrics: { pin_behind_h: 1 } });
   assert.equal(withAwayLights(text, []), text);

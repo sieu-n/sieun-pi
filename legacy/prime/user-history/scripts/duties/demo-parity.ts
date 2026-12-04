@@ -141,7 +141,7 @@ export function walkReading(walk: ParityWalk | null, livePin: string, now: numbe
   return { metrics, n: { onboarding_problems: screens, shipped_differences: screens }, flagged };
 }
 
-async function git(...args: string[]): Promise<string> {
+export async function git(...args: string[]): Promise<string> {
   return (await run("git", ["-C", REPO, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
 }
 
@@ -162,20 +162,23 @@ async function livePin(now: number): Promise<{ pin: string; flagged: Item[] }> {
   }
 }
 
-/** How far the pin trails origin/staging on PIN_PATHS, from the Mac checkout's origin/staging, which its take-in fetches every 5 minutes. */
-async function pinLag(pin: string, now: number): Promise<{ metrics: Record<string, number>; flagged: Item[] }> {
+/**
+ * How far the pin trails origin/staging on PIN_PATHS, from REPO's origin/staging. On the Mac its take-in fetches it every 5 minutes, and on
+ * us-metal02 (`checkout` "us-metal02's") the box's own fetches do.
+ */
+export async function pinLag(pin: string, now: number, checkout = "the Mac's"): Promise<{ metrics: Record<string, number>; flagged: Item[] }> {
   const local = await git("rev-parse", "origin/staging");
   // On 12-01 from 04:29Z the Mac reached no github.com, ls-remote threw, and the helper printed no lights at all.
   const flagged: Item[] = [];
   const remote = await run("git", ["-C", REPO, "ls-remote", "origin", "refs/heads/staging"], { encoding: "utf8" }).then(({ stdout }) => stdout.split(/\s/)[0] ?? "",
     (error: unknown) => {
       flagged.push({ at: now, kind: "staging_ref_unread", excerpt: `git ls-remote of GitHub's staging failed (${error instanceof Error ? error.message.split("\n").at(-2) ?? error.message : String(error)}), ` +
-        `so the hours behind staging read the Mac's origin/staging ${local.slice(0, 10)}, which may be old` });
+        `so the hours behind staging read ${checkout} origin/staging ${local.slice(0, 10)}, which may be old` });
       return "";
     });
   if (remote && remote !== local) {
-    flagged.push({ at: now, kind: "staging_ref_behind", excerpt: `the Mac's origin/staging is ${local.slice(0, 10)} while GitHub's staging is ` +
-      `${remote.slice(0, 10)}, so the hours behind staging may read low; the Mac take-in (ai.virev.mac-take-in) fetches it` });
+    flagged.push({ at: now, kind: "staging_ref_behind", excerpt: `${checkout} origin/staging is ${local.slice(0, 10)} while GitHub's staging is ` +
+      `${remote.slice(0, 10)}, so the hours behind staging may read low` });
   }
   const missing = (await git("rev-list", "--reverse", "--format=%ct", `${pin}..origin/staging`, "--", ...PIN_PATHS))
     .split("\n").filter(line => /^\d+$/.test(line)).map(Number);
