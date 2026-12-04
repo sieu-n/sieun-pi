@@ -154,7 +154,7 @@ function workSteps(work: string, room: string): string[] {
     ruleLines("When you hand a task over, name his post's [message id] in the task, and post nothing that only reports the hand-over: your 👀 already shows it.", [
       "If you can answer in full yourself, answer and hand nothing over.",
       "Within about a minute, take a first look and reply with tell_owner, with no `reply_to` when his post started this turn (c224, #dev-search-general p4: \"이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해\").",
-      "That first reply is one plain sentence that shows you got it, with what he wants in your own words, as in \"got it, a Fable advisor that reviews and talks to you, while Opus keeps doing the work\", and on the next line a fact you know now when the look found one. For a design ask, that sentence is the whole first reply, and its question ends the answer.",
+      "That first reply is one plain sentence that shows you got it, with what he wants in your own words, as in \"got it, a Fable advisor that reviews and talks to you, while Opus keeps doing the work\", with no colon in it, since \"got it:\" reads as a label, and on the next line a fact you know now when the look found one. For a design ask, that sentence is the whole first reply, and its question ends the answer.",
       "👀 alone is never your first reply: when the look found no fact yet, that one sentence is the whole post, and it goes out in the turn that hands the task over.",
       "It says what he wants, never what you or the work thread do next.",
       "No post promises a result, such as \"build times per page are coming here next\" or \"I'll report back\", and none says what you are doing, such as \"on it\" or \"running the tests now\" (#1124-cost-management p21, c104).",
