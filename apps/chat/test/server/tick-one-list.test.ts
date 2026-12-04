@@ -7,6 +7,7 @@
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/tick-one-list.test.ts
  */
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { test } from "node:test";
 import type { Duty, DutyRun } from "../../web/src/lib/api/shared/duty.ts";
 import type { DutyFile } from "../../server/boards.ts";
@@ -30,15 +31,19 @@ function dutyFile(count: number, now: number): DutyFile {
   return { duties: ids.map(duty), runs: Object.fromEntries(ids.map(id => [id, [run(id)]])), checkIn: { everyMs: 2 * HOUR, pausedUntil: null, lastAt: now } };
 }
 
-/** Counts the summary lists and the duties file copies made while `body` runs. */
+/**
+ * Counts the summary lists and the duties file copies that `body` makes, and the work it starts. The server's own timers, such as the
+ * rooms' status poll, list the summaries too: at box load 480 to 850 on 12-05 one of them landed while `body` ran in 4 of 6 runs.
+ */
 async function counted(s: Running, body: () => Promise<unknown>): Promise<{ lists: number; copies: number }> {
   const store = (s.app.boards as unknown as { db: { duties: { get(path: string): DutyFile } } }).db.duties;
   const [list, get] = [s.app.threads.allSummaries, store.get];
   const seen = { lists: 0, copies: 0 };
-  s.app.threads.allSummaries = function (...args) { seen.lists += 1; return list.apply(this, args); };
-  store.get = function (path) { seen.copies += 1; return get.call(this, path); };
+  const mine = new AsyncLocalStorage<true>();
+  s.app.threads.allSummaries = function (...args) { if (mine.getStore()) seen.lists += 1; return list.apply(this, args); };
+  store.get = function (path) { if (mine.getStore()) seen.copies += 1; return get.call(this, path); };
   try {
-    await body();
+    await mine.run(true, body);
     await new Promise(resolve => setTimeout(resolve, 100));
   } finally {
     s.app.threads.allSummaries = list;
