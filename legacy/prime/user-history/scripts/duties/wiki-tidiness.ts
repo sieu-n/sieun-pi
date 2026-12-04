@@ -1,12 +1,12 @@
 import { realpathSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
 import { wikiContentDir } from "../../src/chat-wiki.ts";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { counted, countLight, listCuratedPages, pageHeader } from "./wiki-skill-facts.ts";
+import { LEFTOVERS_FILE, parseLeftovers, type Leftover } from "./wiki-leftovers.ts";
 
 /**
  * The Wiki tidiness duty's helper (`node --import tsx scripts/duties/wiki-tidiness.ts`), for the owner's #sw-factory-build p234 (msg mwwklmfk,
@@ -14,7 +14,7 @@ import { counted, countLight, listCuratedPages, pageHeader } from "./wiki-skill-
  * stale 쳐내고", and his "slop slop slop slop blocks of text" on a curated page (#dev-api-portal p33).
  * It prints three lights (`tidinessLights`), each with the target 0 pages because he asked to clear stale pages out every day: the headline,
  * wiki pages to archive or rewrite, then its two parts. The duty's definition is wiki-tidiness.duty.json beside this file.
- * It reads the live pages under apps/ and domains/ on disk and counts two kinds of page a reader still sees there:
+ * It reads the live pages under apps/, domains/ and projects/ on disk and counts two kinds of page a reader still sees there:
  *   retired_pages_shown: a page whose status is superseded, deprecated, archived or retired, or a one-off record (a title that carries a date,
  *     such as "Root free space 10-25", or kind incident or postmortem). `<wiki-children>` hides a retired page, but the sidebar tree
  *     (apps/wiki wiki-tree.ts `listed`) hides only a moved page's redirect stub, so every such page outside archive/ still shows there.
@@ -25,8 +25,10 @@ import { counted, countLight, listCuratedPages, pageHeader } from "./wiki-skill-
  *     counts as one-off too, under apps/, domains/ or projects/, because its writer's own Area review had a day to move it. Its flagged row
  *     names the writer. A list that is missing, does not parse or has an `at` over LEFTOVERS_MAX_AGE_MS old is a source error, so the
  *     lights read not measured: a 0 from no list is how undated studies and surveys passed before.
- * projects/ is otherwise left out, because a project page records a bounded initiative whose end state it keeps, and the lint's core rules cover only
- * apps/ and domains/. Other duties own the rest: the Wiki dream (wiki-dream.ts) counts links, dates, missing meta, unlisted pages and the
+ * A projects/ page counts as retired too when its status is superseded, deprecated, archived or retired, because the sidebar shows it outside
+ * archive/ like any other page: agent factory's first core wiki audit (12-05) found 4 such pages there that no duty counted.
+ * projects/ is otherwise left out (no dated-title, kind or wall-of-text check), because a project page records a bounded initiative whose end
+ * state it keeps, and the lint's core rules cover only apps/ and domains/. Other duties own the rest: the Wiki dream (wiki-dream.ts) counts links, dates, missing meta, unlisted pages and the
  * core-length warning past 800 words, so a long page counts here only for an error; d1 (wiki-skill-facts.ts) counts stale code facts; and
  * Agent factory's d7 (apps/chat agent-boards.ts `wikiClutter`) counts dated-path pages no curated page links, so a dated path alone is not read.
  * The headline pages_needing_fix is their sum, and a retired page is not judged for shape, so no page counts twice.
@@ -41,19 +43,12 @@ const RETIRED = new Set(["superseded", "deprecated", "archived", "retired"]);
 /** A title that names its day, such as "Root free space 10-25", "2026-10-25" or "Oct 25": a one-off record of that day. */
 const DATED_TITLE = /\b(?:20\d\d-)?(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])\b|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? \d{1,2}\b/;
 const ONE_OFF_KINDS = new Set(["incident", "postmortem"]);
-/** Agent factory's d13 list of core wiki pages that are agent leftovers, `{ at, rows: [{ path, writer, kind, why, move_to, first_seen_leftover }] }`. */
-export const LEFTOVERS_FILE = join(homedir(), ".pi/agent/chat/agents/ag_agent-factory/wiki-leftovers.json");
-/** The writer's own Area review runs daily and moves its rows first, so d3 counts a row only after a day (agent factory's proposal, 12-05). */
-export const LEFTOVER_GRACE_MS = 24 * 3_600_000;
-/** d13 rewrites the list daily; 36 h leaves 12 h for a late run, as core-wiki.ts ROUND_MAX_AGE_H does. */
-export const LEFTOVERS_MAX_AGE_MS = 36 * 3_600_000;
 const LINT_URL = new URL("../../../../../apps/wiki/src/lib/prose-lint.mjs", import.meta.url).href;
 
 export interface LintFinding { rule: string; severity: string; excerpt: string; line: number }
 export type Lint = (html: string, opts: { path: string }) => { findings: LintFinding[] };
 export type PageKind = "retired" | "one_off" | "off_shape";
 export interface PageVerdict { page: string; kinds: PageKind[]; reasons: string[]; lintErrors: number; leftover?: Leftover }
-export interface Leftover { path: string; writer: string; kind: string; why: string; moveTo: string | null; firstSeen: string }
 export interface TidyDeps {
   content: string;
   listPages: () => Promise<string[]>;
@@ -66,30 +61,7 @@ export interface TidyDeps {
 
 const clip = (text: string, max = 600): string => { const flat = text.replace(/\s+/g, " ").trim(); return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat; };
 export const inScope = (path: string): boolean => /^(?:apps|domains)\/.+\.html$/.test(path);
-const leftoverScope = (path: string): boolean => /^(?:apps|domains|projects)\/.+\.html$/.test(path);
-
-/** The rows of the leftover list over LEFTOVER_GRACE_MS old, by page path; it throws on a file that is not a fresh `{ at, rows: [...] }`. */
-export function parseLeftovers(text: string, now: number): Map<string, Leftover> {
-  const value = JSON.parse(text) as { at?: unknown; rows?: unknown } | null;
-  const rows = value?.rows;
-  if (!Array.isArray(rows)) throw new Error("no rows array");
-  const at = typeof value?.at === "string" ? Date.parse(value.at) : NaN;
-  if (!(now - at <= LEFTOVERS_MAX_AGE_MS)) throw new Error(`list written at ${String(value?.at)}, over ${LEFTOVERS_MAX_AGE_MS / 3_600_000} h ago`);
-  const out = new Map<string, Leftover>();
-  for (const row of rows as Record<string, unknown>[]) {
-    if (typeof row?.path !== "string" || typeof row.first_seen_leftover !== "string") continue;
-    if (row.verdict !== undefined && row.verdict !== "leftover") continue;
-    const seen = Date.parse(row.first_seen_leftover);
-    if (!(now - seen > LEFTOVER_GRACE_MS)) continue;
-    const moveTo = row.move_to as { where?: unknown; path?: unknown } | null | undefined;
-    out.set(row.path, {
-      path: row.path, writer: typeof row.writer === "string" && row.writer ? row.writer : "unknown",
-      kind: typeof row.kind === "string" ? row.kind : "", why: typeof row.why === "string" ? row.why : "",
-      moveTo: typeof moveTo?.path === "string" && moveTo.path ? `${typeof moveTo.where === "string" ? `${moveTo.where} ` : ""}${moveTo.path}` : null, firstSeen: row.first_seen_leftover,
-    });
-  }
-  return out;
-}
+const projectScope = (path: string): boolean => /^projects\/.+\.html$/.test(path);
 
 const leftoverReason = (row: Leftover): string =>
   `writer ${row.writer}: on agent factory's leftover list since ${row.firstSeen}${row.kind ? `, ${row.kind}` : ""}${row.why ? `, ${row.why}` : ""}${row.moveTo ? ` Its target is ${row.moveTo}.` : ""}`;
@@ -144,10 +116,13 @@ export function judgePage(path: string, html: string, lint: Lint, leftover?: Lef
   const status = String(header.status ?? "").toLowerCase();
   const title = typeof header.title === "string" ? header.title : "";
   const kinds: PageKind[] = []; const reasons: string[] = [];
-  if (!inScope(path)) return leftover ? { page: path, kinds: ["one_off"], reasons: [leftoverReason(leftover)], lintErrors: 0, leftover } : null;
   if (RETIRED.has(status)) {
     kinds.push("retired");
     reasons.push(`status ${status}${typeof header.superseded_by === "string" ? ` (superseded_by ${header.superseded_by})` : ""}, still in the sidebar outside archive/`);
+  }
+  if (!inScope(path)) {
+    if (leftover) { kinds.push("one_off"); reasons.push(leftoverReason(leftover)); }
+    return kinds.length ? { page: path, kinds, reasons, lintErrors: 0, ...leftover ? { leftover } : {} } : null;
   }
   if (DATED_TITLE.test(title) || ONE_OFF_KINDS.has(String(header.kind))) {
     kinds.push("one_off");
@@ -166,7 +141,7 @@ export function judgePage(path: string, html: string, lint: Lint, leftover?: Lef
   return kinds.length ? { page: path, kinds, reasons, lintErrors, ...leftover ? { leftover } : {} } : null;
 }
 
-/** Reads every live apps/ and domains/ page and builds the precheck output; `verdicts` keeps each flagged page with its kinds and reasons. */
+/** Reads every live apps/, domains/ and projects/ page and builds the precheck output; `verdicts` keeps each flagged page with its kinds and reasons. */
 export async function measureTidiness(deps: TidyDeps): Promise<PrecheckOutput & { lights: Light[]; info: Record<string, number>; n: Record<string, number>; verdicts: PageVerdict[] }> {
   const errors: FlaggedSlice[] = [];
   const fail = (source: string, error: unknown): undefined => {
@@ -179,7 +154,7 @@ export async function measureTidiness(deps: TidyDeps): Promise<PrecheckOutput & 
     if (leftoverText === undefined) return new Map<string, Leftover>();
     try { return parseLeftovers(leftoverText, deps.now); } catch (error) { fail("wiki-leftovers.json", error); return new Map<string, Leftover>(); }
   })();
-  const paths = (await deps.listPages().catch(error => fail("wiki pages", error)))?.filter(path => inScope(path) || (leftoverScope(path) && leftovers.has(path)));
+  const paths = (await deps.listPages().catch(error => fail("wiki pages", error)))?.filter(path => inScope(path) || projectScope(path));
   const verdicts: PageVerdict[] = [];
   let read = 0, stubs = 0, lintErrors = 0, linted = 0;
   for (const path of lint && paths ? paths : []) {
@@ -188,7 +163,7 @@ export async function measureTidiness(deps: TidyDeps): Promise<PrecheckOutput & 
     read += 1;
     if (typeof pageHeader(html).moved_to === "string") { stubs += 1; continue; }
     const verdict = (() => { try { return judgePage(path, html, lint!, leftovers.get(path)); } catch (error) { return fail(`lint ${path}`, error) ?? null; } })();
-    if (!verdict || verdict.kinds.includes("off_shape")) linted += 1;
+    if (inScope(path) && (!verdict || verdict.kinds.includes("off_shape"))) linted += 1;
     if (!verdict) continue;
     lintErrors += verdict.lintErrors;
     verdicts.push(verdict);

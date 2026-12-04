@@ -65,12 +65,38 @@ test("a retired or dated page outside archive/ and a wall of text count once eac
     assert.deepEqual([result.metrics.retired_pages_shown, result.metrics.pages_off_shape, result.metrics.pages_needing_fix], [3, 2, 5]);
     assert.equal(result.info.redirect_stubs, 1);
     // Agent factory d7 (11-26) reads n per metric, so a met run on no page never reads green.
-    assert.deepEqual(result.n, { pages_needing_fix: 8, retired_pages_shown: 8, pages_off_shape: 5, source_errors: 12 });
+    assert.deepEqual(result.n, { pages_needing_fix: 9, retired_pages_shown: 9, pages_off_shape: 5, source_errors: 13 });
     assert.deepEqual(result.lights.map(light => [light.label, light.value, light.target, light.color]), [
       ["wiki pages to archive or rewrite", "5 pages", "at most 0 pages", "red"],
       ["retired or one-off pages still in the sidebar", "3 pages", "at most 0 pages", "red"],
       ["pages that read as a wall of text", "2 pages", "at most 0 pages", "red"],
     ]);
+  } finally { done(); }
+});
+
+// c283 (12-05): agent factory's first core wiki audit found 4 projects/ pages marked superseded that d3 never read, because it skipped projects/.
+test("a projects/ page with a retired status counts as retired, while its stubs, dated titles and walls of text do not count", async () => {
+  const { root, done } = content({
+    "apps/x/index.html": tidy("X"),
+    "domains/y/index.html": tidy("Y"),
+    "projects/p/index.html": wall("Project"),
+    "projects/p/old-plan.html": tidy("Old plan", "superseded"),
+    "projects/p/dropped.html": wall("Dropped", "deprecated"),
+    "projects/p/launch-10-25/index.html": tidy("Launch 10-25"),
+    "projects/p/moved.html": `<!--wiki {"title":"Moved","status":"superseded","moved_to":"archive/projects/p/moved.html"}-->\n<h1>Moved</h1>\n<p>This page moved.</p>\n`,
+    "archive/projects/p/moved.html": tidy("Moved", "archived"),
+  });
+  try {
+    const result = await measureTidiness(deps(root));
+    assert.equal(result.metrics.source_errors, 0, JSON.stringify(result.flagged));
+    assert.deepEqual(result.verdicts.map(verdict => [verdict.page, verdict.kinds.join("+"), verdict.reasons.join("|")]), [
+      ["projects/p/dropped.html", "retired", "status deprecated, still in the sidebar outside archive/"],
+      ["projects/p/old-plan.html", "retired", "status superseded, still in the sidebar outside archive/"],
+    ]);
+    assert.deepEqual([result.metrics.retired_pages_shown, result.metrics.pages_off_shape, result.metrics.pages_needing_fix], [2, 0, 2]);
+    assert.equal(result.info.redirect_stubs, 1);
+    assert.deepEqual(result.n, { pages_needing_fix: 6, retired_pages_shown: 6, pages_off_shape: 2, source_errors: 10 });
+    assert.equal(result.flagged!.find(slice => slice.item === "projects/p/old-plan.html")!.kind, "retired_page");
   } finally { done(); }
 });
 
