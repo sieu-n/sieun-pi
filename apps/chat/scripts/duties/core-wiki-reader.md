@@ -43,6 +43,8 @@ A page is a leftover when it is one of these.
 - A duplicate of another page that says the same thing.
 - Raw data: a probe dump, transcript or measurement file that no current page cites. A data file a current page cites, such as an experiment's own run data, stays beside that page in any folder.
 
+A page whose own status is superseded, deprecated, archived or retired, or whose `superseded_by` names a page in the core, is a leftover wherever it sits, also an index or a closed project record: a built or dropped proposal, bound for the archive.
+
 Judge a page by the folder's purpose. Under apps/ and domains/, only how-it-works-now pages, live decisions, runbooks and indexes stay. Under experiments/, an experiment's record and its evidence stay, and a per-run job log, a scratch dump or a duplicate is a leftover. Under projects/, a project's plan, status and decisions stay, and a job report or a one-question answer is a leftover. A moved page's redirect stub never reaches you, because `plan` leaves stubs out. A page can mix: when most of it is current reference and one part is a leftover, such as a dated review, a job's change log or one day's numbers, call it current and set `leftover_part` to that part's heading or first words. Its owner cuts that part in place.
 
 ## Where a leftover goes
