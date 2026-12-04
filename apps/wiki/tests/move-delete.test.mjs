@@ -180,6 +180,19 @@ test('a page that linked the old path links the new one after the move, in a rev
 	}
 });
 
+test('a page moved into a session folder is linked by that folder\'s log from a page outside the session area', (t) => {
+	// On 2026-12-04 a move of domains/devops/virevai-com-dns.html into its session folder pointed domains/devops/index.html at the artifact.
+	const SESSION = 'sessions/2026/10/20/0800-dns';
+	const files = {
+		'index.html': page('Home', '<p><a href="ops/dns.html#zone">DNS</a></p>'),
+		'ops/dns.html': page('DNS', ''),
+		[`${SESSION}/index.html`]: `<!--wiki ${JSON.stringify({ title: 'DNS audit', kind: 'session', status: 'open' })}-->\n<h1>DNS audit</h1>\n`,
+	};
+	const { answers, file } = run(t, files, [['movePage', { rawPath: 'ops/dns.html', to: `${SESSION}/dns.html`, author: 'mover' }]]);
+	assert.equal(answers[0].ok, true, answers[0].message);
+	assert.ok(file('index.html').includes(`href="${SESSION}/index.html"`), file('index.html'));
+});
+
 /** A current page with a field table, `blocks` mermaid diagrams and 14 plain words per paragraph, `paras` paragraphs after each diagram. */
 function corePage(title, blocks, paras, meta = {}) {
 	const para = '<p>The worker reads one row from the queue. It writes the row to the table.</p>\n';

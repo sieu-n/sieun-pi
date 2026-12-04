@@ -24,6 +24,7 @@ import { shouldSkip } from './wiki-paths';
 import { inWriteWorker } from './write-worker';
 import { resolveLink } from './wiki-index';
 import { savedLintAnswer, STANDARD_FILE } from '../prose-lint.mjs';
+import { sessionFolderLink } from '../session-links.mjs';
 import { addedStrongTokens, strongTokenRefusal } from '../strong-tokens.mjs';
 import type { HeldRow } from '../../../scripts/dup-held.mjs';
 
@@ -1004,12 +1005,17 @@ async function relinkable(rel: string): Promise<boolean> {
  * pages read as hub orphans until the moving job fixed each link by hand.
  */
 function relinkSources(sources: string[], from: string, to: string, author: string | undefined): Promise<{ changed: string[]; failed: string[] }> {
+	// A page moved into a session or job folder past its log is linked by that folder's log from every page outside the session area,
+	// the link the session-link lint asks for. Why: on 2026-12-04 a move of domains/devops/virevai-com-dns.html into its session
+	// folder repointed domains/devops/index.html at the session's artifact, and the page API would have refused that write.
+	const log = sessionFolderLink(to)?.log ?? null;
 	return relinkPages(sources, from, to, author, async (before, rel) => {
 		const { byPath } = await getWikiIndex();
+		const dest = log !== null && !isSessionPath(rel) ? log : to;
 		return rewriteLinks(before, rel, (href) => {
 			const target = normalizeLinkTarget(href, rel);
 			if (!target || (target !== from && resolveLink(target, byPath) !== from)) return null;
-			return hrefFrom(rel, to, /[?#].*$/.exec(href.trim())?.[0] ?? '');
+			return hrefFrom(rel, dest, dest === to ? (/[?#].*$/.exec(href.trim())?.[0] ?? '') : '');
 		});
 	});
 }
