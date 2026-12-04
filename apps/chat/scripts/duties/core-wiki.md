@@ -40,11 +40,11 @@ A data file moves with its bytes as they are, and the same call repoints every c
 
 The merge also judges every file under a core folder that the wiki's index does not list, such as an image, a `.jsonl`, a `.csv` or a script. Run `node --import tsx scripts/duties/core-wiki.ts files` to judge only these again.
 
-A file is in use when a current page names its path, names a folder holding it below the folder unit, or when it sits under an experiment folder whose nearest page is current. Tracked code that names it after `content/` keeps it too, such as the wiki engine's run store `experiments/runs/`. Every other file is a leftover, and a `.pyc` always is.
+A file is in use when a current page names its path, a glob that matches it, or a folder holding it written with its closing slash. A data file under an experiment folder whose nearest page is current is that page's run data and stays, but a script there stays only when something names it. Tracked code that names a path after `content/` keeps it too, such as the wiki engine's run store `experiments/runs/`. Every other file is a leftover, and a `.pyc` always is.
 
 The rows go to the ledger's `files` list and the leftover ones to the `files` list of the leftovers file, each with its `mover` and `move_to`. They count inside the leftovers light and the no-verdict light. A file round over 36 h old reads "files not measured" in both.
 
-The wiki's move call takes only an `.html` page, and the page API writes only text files, so an image cannot move yet. Each agent's Area review shows its count with no red item until the wiki has a route that moves any file. Move nothing by hand on disk, because a curated file is read-only there.
+Each agent's Area review hands its leftover files to it, one item per folder inside the red tidy item. This job moves the files whose mover is empty, with the same move call as a page.
 
 Folder claims come from `owners/<agent>.json` in the duty folder, one per agent, with each folder its brief names. Update the file when a brief claims or drops a wiki folder.
 

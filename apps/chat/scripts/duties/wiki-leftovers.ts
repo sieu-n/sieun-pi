@@ -14,7 +14,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 export interface LeftoverRow { path: string; writer: string; mover?: string; why?: string; move_to?: { where?: string; path?: string } | null; verdict?: string }
 interface Flag { kind: string; sig: string; excerpt: string; color?: "red" }
@@ -73,6 +73,11 @@ function stepOf(row: LeftoverRow, slug: string): string {
   return fold ? `Fold what is still true into ${fold}, then ${move}.` : `${move[0]!.toUpperCase()}${move.slice(1)}.`;
 }
 
+/** The line on files, which the tidy carries when the agent has a leftover file: an image or a data file moves with the same call. */
+export const FILE_LINE =
+  ` Move each file a wiki_leftover_files item names to its move_to with the same call: it keeps its bytes and repoints every current page that names it, ` +
+  `and a 409 names a page that shows it in a form the move cannot repoint, such as a CSS url(), so fix that page and move again.`;
+
 /** The two lines on the tidy, which the review's area_review item carries only when the agent has a leftover. */
 export const TIDY_LINES = (slug: string): string =>
   ` Tidy your core wiki pages: read each wiki_leftover page, move a one-off study, survey, answer or report to your own folder agents/${slug}/ ` +
@@ -84,37 +89,59 @@ export const TIDY_LINES = (slug: string): string =>
 export const movedBy = (row: LeftoverRow, agent: { id: string; slug: string }): boolean => [agent.slug, agent.id].includes(row.mover ?? row.writer);
 
 /**
- * The review's part on leftovers: the `wiki_leftovers` count and, when it is above 0, one red `wiki_tidy` item that reaches the job's brief
- * (duty.ts `parseRed`) and one `wiki_leftover` item per page. `live` undefined means the wiki did not answer: every row counts, and the red
- * item says so. An agent with no row gets no key and no item.
+ * The review's part on leftovers: the `wiki_leftovers` count of pages and the `wiki_leftover_files` count of files and, when either is above
+ * 0, one red `wiki_tidy` item that reaches the job's brief (duty.ts `parseRed`), one `wiki_leftover` item per page and one
+ * `wiki_leftover_files` item per folder of files. `live` undefined means the wiki did not answer: every row counts, and the red item says
+ * so. `fileStands` says whether a file is still on disk. An agent with no row gets no key and no item.
  */
-export function leftoverReview(agent: { id: string; slug: string }, rows: readonly LeftoverRow[], live: Set<string> | undefined, files: readonly LeftoverFile[] = []):
-  { metrics: Record<string, number>; flagged: Flag[]; tidyLines: string } {
+export function leftoverReview(agent: { id: string; slug: string }, rows: readonly LeftoverRow[], live: Set<string> | undefined, files: readonly LeftoverFile[] = [],
+  fileStands: (path: string) => boolean = () => true): { metrics: Record<string, number>; flagged: Flag[]; tidyLines: string } {
   const mine = rows.filter(row => movedBy(row, agent));
   const standing = live ? mine.filter(row => live.has(row.path)) : mine;
-  // The wiki has no call yet that moves an image or another file the page API cannot write, so these files wait: a count and one plain item.
-  const myFiles = files.filter(file => [agent.slug, agent.id].includes(file.mover ?? ""));
-  const fileItems: Flag[] = myFiles.length ? [{
-    kind: "wiki_leftover_files", sig: `${agent.id}:wiki_leftover_files`,
-    excerpt: `${myFiles.length} ${myFiles.length === 1 ? "file" : "files"} (${Math.round(myFiles.reduce((sum, file) => sum + (file.bytes ?? 0), 0) / 1e5) / 10} MB) under core wiki folders you own that no current page names, ` +
-      `such as ${myFiles[0]!.path}: they move to the move_to of each row in the files list of ${leftoversFile()} once the wiki can move any file, which agent factory will say; leave them until then.`,
-  }] : [];
-  if (!mine.length) return { metrics: myFiles.length ? { wiki_leftover_files: myFiles.length } : {}, flagged: fileItems, tidyLines: "" };
+  const myFiles = files.filter(file => [agent.slug, agent.id].includes(file.mover ?? "") && fileStands(file.path));
+  if (!mine.length && !myFiles.length) return { metrics: {}, flagged: [], tidyLines: "" };
+  const total = standing.length + myFiles.length;
+  const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
+  const what = [standing.length ? count(standing.length, "page") : "", myFiles.length ? count(myFiles.length, "file") : ""].filter(Boolean).join(" and ");
+  const named = [standing.length ? "the wiki_leftover items" : "", myFiles.length ? "the wiki_leftover_files items" : ""].filter(Boolean).join(" and ");
+  const folders = new Map<string, LeftoverFile[]>();
+  for (const file of myFiles) {
+    const key = `${posix.dirname(file.path)}\n${file.move_to?.path ? posix.dirname(file.move_to.path) : `agents/${agent.slug}/notes`}`;
+    folders.set(key, [...folders.get(key) ?? [], file]);
+  }
   return {
-    metrics: { wiki_leftovers: standing.length, ...myFiles.length ? { wiki_leftover_files: myFiles.length } : {} },
-    tidyLines: standing.length ? TIDY_LINES(agent.slug) : "",
-    flagged: [...(standing.length ? [
+    metrics: { ...mine.length ? { wiki_leftovers: standing.length } : {}, ...myFiles.length ? { wiki_leftover_files: myFiles.length } : {} },
+    tidyLines: total ? TIDY_LINES(agent.slug) + (myFiles.length ? FILE_LINE : "") : "",
+    flagged: total ? [
       {
         kind: "wiki_tidy", color: "red" as const, sig: `${agent.id}:wiki_tidy`,
-        excerpt: `${standing.length} core wiki ${standing.length === 1 ? "page" : "pages"} you wrote or own ${standing.length === 1 ? "is a leftover" : "are leftovers"} by agent factory's audit` +
-          `${live ? "" : " (the wiki did not answer, so some may be moved already)"}: move each to agents/${agent.slug}/ as the area_review item says; the wiki_leftover items name them.`,
+        excerpt: `${what.replace(/^(\d+) /, "$1 core wiki ")} you wrote or own ${total === 1 ? "is a leftover" : "are leftovers"} by agent factory's audit` +
+          `${live || !standing.length ? "" : " (the wiki did not answer, so some may be moved already)"}: move each to agents/${agent.slug}/ as the area_review item says; ${named} name them.`,
       },
       ...standing.map((row): Flag => ({
         kind: "wiki_leftover", sig: `${agent.id}:leftover:${row.path}`,
         excerpt: `${row.path}${row.why ? `: ${row.why.replace(/\.$/, "")}` : ""} (${[agent.slug, agent.id].includes(row.writer) ? "you wrote it" : `${row.writer} wrote it in a folder you own`}). ${stepOf(row, agent.slug)}`,
       })),
-    ] : []), ...fileItems],
+      ...[...folders].map(([key, list]): Flag => {
+        const [from, to] = key.split("\n") as [string, string];
+        return {
+          kind: "wiki_leftover_files", sig: `${agent.id}:leftover_files:${from}`,
+          excerpt: `${from}/: ${count(list.length, "file")} no current page names (${Math.round(list.reduce((sum, file) => sum + (file.bytes ?? 0), 0) / 1e5) / 10} MB), such as ${posix.basename(list[0]!.path)}. ` +
+            `Move each to ${to}/ under the same name with POST /wiki/api/agent/move {path, to}; the files list of ${leftoversFile()} has each path and its move_to.`,
+        };
+      }),
+    ] : [],
   };
+}
+
+/** Whether a file still stands in the wiki's content root, read from ~/.config/sieun-pi/wiki.json; with no content root every file counts. */
+export function fileOnDisk(config = join(homedir(), ".config/sieun-pi/wiki.json")): (path: string) => boolean {
+  try {
+    const root = (JSON.parse(readFileSync(config, "utf8")) as { contentRoot?: string }).contentRoot;
+    return root && existsSync(root) ? (path: string) => existsSync(join(root, path)) : () => true;
+  } catch {
+    return () => true;
+  }
 }
 
 /** How long a leftover must have stood on an agent's list before d7 counts it as left: one Area review cycle, less a few hours of drift. */

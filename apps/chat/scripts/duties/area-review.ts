@@ -49,7 +49,8 @@
  *   wiki_leftovers, for an agent that wrote, or owns the folder of, a core wiki page agent factory's d13 marks as a leftover (a one-off study, survey, answer or
  *     report in apps/, domains/, projects/ or experiments/): how many such pages still stand there, with one red wiki_tidy item for the
  *     job's brief, one wiki_leftover item per page, and the tidy's steps added to the area_review item (wiki-leftovers.ts). It moves no
- *     light (c133). An agent with no such page gets no key and no item. The owner, c283 (#dev-api-portal p101, mx9cf0s5, 12-05): "make
+ *     light (c133). An agent with no such page gets no key and no item. wiki_leftover_files counts the files it owns there that no current
+ *     page names, with one wiki_leftover_files item per folder under the same red item. The owner, c283 (#dev-api-portal p101, mx9cf0s5, 12-05): "make
  *     sure each agent has a duty setup to tidy up (“dreaming”) their relevant wiki files".
  *
  * Usage: OUTPUT_FILE=<file> node <apps/chat>/scripts/duties/area-review.ts --agent <agent id> [--db <chat.sqlite> | --api] [--agents-dir <dir>]
@@ -77,7 +78,7 @@ import { publicEmailReview, readPublicEmails } from "./public-emails.ts";
 import { pool429Review, readPool429s } from "./pool-429s.ts";
 import { readUnjudged, unjudgedReview } from "./unjudged-commands.ts";
 import { light } from "./light.ts";
-import { type LeftoverFile, leftoverReview, livePaths, movedBy, readLeftoverFiles, readLeftovers, type LeftoverRow } from "./wiki-leftovers.ts";
+import { fileOnDisk, type LeftoverFile, leftoverReview, livePaths, movedBy, readLeftoverFiles, readLeftovers, type LeftoverRow } from "./wiki-leftovers.ts";
 import { DEFAULT_IDEAL, publicValuesOf, selfCheck, type SelfCheck } from "./memory-ideal.ts";
 import { holders, type RoleAgent } from "./role-holder.ts";
 import { liveTestsReview, readSpecRun, runWebChecks, specRunReview, startSpecRun, webCheckReview } from "./web-checks.ts";
@@ -318,7 +319,7 @@ export async function runAreaReview(options: { agent: string; db?: string; api?:
   /** The model the agent's work thread runs, or undefined when unknown; a test passes its own. */
   agentModel?: (agentId: string) => Promise<string | undefined>;
   /** d13's leftover rows and the core pages that stand now; a test passes its own. */
-  leftovers?: { rows: () => LeftoverRow[]; live: (server: string) => Promise<Set<string> | undefined>; files?: () => LeftoverFile[] } }): Promise<AreaReview & { n: number; lights: Light[] }> {
+  leftovers?: { rows: () => LeftoverRow[]; live: (server: string) => Promise<Set<string> | undefined>; files?: () => LeftoverFile[]; fileStands?: (path: string) => boolean } }): Promise<AreaReview & { n: number; lights: Light[] }> {
   const now = options.now ?? Date.now();
   // A test agent's review, in its fence, reads the chat through its API and opens no chat.sqlite (area-input.ts).
   const api = options.api ?? process.env[AREA_READS_ENV] === "api";
@@ -357,7 +358,8 @@ export async function runAreaReview(options: { agent: string; db?: string; api?:
  * that does not parse leaves the count out, with one item that names the error.
  */
 async function wikiLeftovers(agent: { id: string; slug: string }, server: string,
-  source: { rows: () => LeftoverRow[]; live: (at: string) => Promise<Set<string> | undefined>; files?: () => LeftoverFile[] } = { rows: () => readLeftovers(), live: (at: string) => livePaths(at), files: () => readLeftoverFiles() }):
+  source: { rows: () => LeftoverRow[]; live: (at: string) => Promise<Set<string> | undefined>; files?: () => LeftoverFile[]; fileStands?: (path: string) => boolean } =
+    { rows: () => readLeftovers(), live: (at: string) => livePaths(at), files: () => readLeftoverFiles(), fileStands: fileOnDisk() }):
   Promise<ReturnType<typeof leftoverReview>> {
   let rows: LeftoverRow[];
   let files: LeftoverFile[];
@@ -367,7 +369,7 @@ async function wikiLeftovers(agent: { id: string; slug: string }, server: string
   } catch (error) {
     return { metrics: {}, tidyLines: "", flagged: [{ kind: "source_error", sig: `${agent.id}:wiki_leftovers`, excerpt: `agent factory's wiki leftover rows did not read: ${String(error).slice(0, 200)}` }] };
   }
-  return leftoverReview(agent, rows, rows.length ? await source.live(server) : undefined, files);
+  return leftoverReview(agent, rows, rows.length ? await source.live(server) : undefined, files, source.fileStands);
 }
 
 /** The agent's input and every agent's record from chat.sqlite, opened read-only and closed in the same call. */

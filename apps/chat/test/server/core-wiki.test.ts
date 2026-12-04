@@ -124,7 +124,9 @@ test("an experiment page's run data stays, a .pyc never does, a file only a left
 test("refs read root paths, wiki links and srcset, and a file's no-verdict and not-measured states stay inside the lights", () => {
   const refs = refsOf("apps/a/b/page.html", '<img srcset="x.png 1x, ../y.png 2x"><a href="/wiki/raw/domains/d/z.json?v=1">z</a> <a href="wiki:apps/q/w.csv">w</a> <img src="https://h.ts.net:5184/wiki/apps/r/v.png"> <a href="/raw/apps/s/t.json">t</a> "source_refs":["apps/llm-wiki/content/domains/u/run.py"]');
   for (const path of ["apps/a/b/x.png", "apps/a/y.png", "domains/d/z.json", "apps/q/w.csv", "apps/r/v.png", "apps/s/t.json", "domains/u/run.py"]) assert.ok(refs.has(path), path);
-  const none = refsOf("apps/a/b/page.html", '<wiki-children path="arch" exclude="arch/"></wiki-children><pre>cd ../..</pre>');
+  const none = refsOf("apps/a/b/page.html", '<wiki-children path="arch" exclude="arch/"></wiki-children><pre>cd ../..</pre> every page under apps/z/shots');
+  assert.equal(judgeFiles([disk("apps/z/shots/a.png"), disk("apps/z/runs/b.json")], [src("apps/a/index.html", "Every page under apps/z/shots stays; runs are in <code>apps/z/runs/</code>.")], [], new Set(), undefined, iso(0))
+    .map(one => `${one.path} ${one.verdict}`).join(", "), "apps/z/runs/b.json current, apps/z/shots/a.png leftover", "a folder in prose names no file, one with its closing slash does");
   assert.ok(!none.has("apps/a/b/arch") && !none.has("apps/a") && !none.has("apps"), [...none].join(", "));
   const live = [page("apps/a/index.html")];
   const fresh = disk("apps/a/new.png", 1);

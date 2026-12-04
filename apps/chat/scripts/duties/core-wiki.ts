@@ -223,7 +223,7 @@ const CODE_FILE = /\.(?:py|mjs|js|ts|sh|sql|ipynb)$/i;
 const ATTR = /\b(?:href|src|data-src|poster|data)\s*=\s*["']([^"']+)["']|\bsrcset\s*=\s*["']([^"']+)["']|url\(\s*["']?([^"')\s]+)/gi;
 const TOKEN = /[A-Za-z0-9_.@%~:/+*-]+/g;
 
-/** The content paths a page's text may name: each candidate read from the page's folder and, when it starts at a core folder, from the root. */
+/** The content paths a page's text may name: each candidate read from the page's folder and, when it starts at a core folder, from the root; a folder keeps its closing slash. */
 export function refsOf(page: string, text: string): Set<string> {
   const raw = new Set<string>();
   for (const m of text.matchAll(ATTR)) {
@@ -242,9 +242,12 @@ export function refsOf(page: string, text: string): Set<string> {
     ref = ref.replace(/^.*?\bcontent\/(?=(?:apps|domains|projects|experiments)\/)/, "/").replace(/^https?:\/\/[^/]+(?=\/wiki\/)/, "").replace(/^\/(?:wiki\/)?raw\//, "/").replace(/^\/wiki\//, "/").replace(/^@code\/.*/, "");
     if (!ref || /^[a-z]+:/i.test(ref)) continue;
     const found = ref.startsWith("/") ? [ref.slice(1)] : CORE_PATH.test(ref) ? [ref, posix.join(dir, ref)] : [posix.join(dir, ref)];
+    // A folder counts only as written with its closing slash, such as `experiments/runs/email-finder/`, because prose such as "every page
+    // under domains/devops/sw-factory" names no file.
+    const folder = ref.endsWith("/");
     for (const path of found) {
       const clean = posix.normalize(path).replace(/\/+$/, "");
-      if (clean && !clean.startsWith("..") && clean !== ".") out.add(clean);
+      if (clean && !clean.startsWith("..") && clean !== ".") out.add(folder ? `${clean}/` : clean);
     }
   }
   return out;
@@ -254,7 +257,7 @@ const parentDirs = (path: string): string[] => { const parts = path.split("/"); 
 
 /** Where a leftover file goes: beside the page it belongs to, keeping its place under that page's folder, else its mover's notes, else archive/. */
 function fileMoveTo(path: string, owner: SourcePage | undefined, mover: string): { where: string; path: string } {
-  if (/\.pyc$|(?:^|\/)__pycache__\//.test(path)) return { where: "delete, a build leftover", path: "" };
+  if (/\.pyc$|(?:^|\/)__pycache__\//.test(path)) return { where: "archive, a build leftover", path: `archive/${path}` };
   const rel = owner?.to ? posix.relative(posix.dirname(owner.path), path) : "..";
   if (owner?.to && !rel.startsWith("..")) return { where: `beside ${owner.to}`, path: posix.join(posix.dirname(owner.to), rel) };
   return mover ? { where: "writer folder", path: `agents/${mover}/notes/${path.split("/").slice(2).join("/")}` } : { where: "archive", path: `archive/${path}` };
@@ -277,7 +280,7 @@ export function judgeFiles(files: readonly DiskFile[], pages: readonly SourcePag
   const claimOf = (path: string): string => [...claims].filter(claim => path.startsWith(`${claim.folder}/`) && agents.has(claim.agent)).sort((a, b) => b.folder.length - a.folder.length)[0]?.agent ?? "";
   return [...files].sort((a, b) => a.path.localeCompare(b.path)).map(file => {
     const dirs = parentDirs(file.path);
-    const naming = [...named.get(file.path) ?? [], ...dirs.filter(dir => dir.split("/").length >= 3).flatMap(dir => named.get(dir) ?? []),
+    const naming = [...named.get(file.path) ?? [], ...dirs.filter(dir => dir.split("/").length >= 3).flatMap(dir => named.get(`${dir}/`) ?? []),
       ...globs.filter(glob => glob.re.test(file.path)).flatMap(glob => glob.list)];
     // Run data is what a run wrote; a script or query stays only when something names it, since one-off scripts for other work sat there too.
     const runDir = file.path.startsWith("experiments/") && !CODE_FILE.test(file.path) ? dirs.find(dir => dir.split("/").length >= 2 && inCore.has(dir)) : undefined;
