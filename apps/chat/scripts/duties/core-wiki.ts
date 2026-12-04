@@ -268,7 +268,34 @@ function fileMoveTo(path: string, owner: SourcePage | undefined, mover: string):
  * page that names it or whose run data it is), else the agent whose brief claims the longest folder holding it, else "".
  */
 export function judgeFiles(files: readonly DiskFile[], pages: readonly SourcePage[], claims: readonly Claim[], agents: ReadonlySet<string>, old: readonly Row[] | undefined, at: string,
-  code: ReadonlyMap<string, string> = new Map()): Row[] {
+  code: ReadonlyMap<string, string> = new Map(), readCode: (path: string) => string | undefined = () => undefined): Row[] {
+  const rows = judgeOnce(files, pages, claims, agents, old, at, code, new Map());
+  // A script that an in-use script imports stays too, such as run_ablation.py's `import visual_enrichment_runs`, which a duty runs daily.
+  const imported = new Map<string, string>();
+  const verdict = new Map(rows.map(row => [row.path, row.verdict]));
+  const queue = rows.filter(row => row.verdict === "current" && CODE_FILE.test(row.path)).map(row => row.path);
+  while (queue.length) {
+    const from = queue.pop()!;
+    for (const path of importsOf(from, readCode(from) ?? "")) {
+      if (!imported.has(path) && verdict.get(path) === "leftover") { imported.set(path, from); queue.push(path); }
+    }
+  }
+  return imported.size ? judgeOnce(files, pages, claims, agents, old, at, code, imported) : rows;
+}
+
+/** The files a script imports: a Python `import x` or `from x import` from its folder or one above it, or a relative JavaScript import. */
+export function importsOf(path: string, text: string): string[] {
+  const dir = posix.dirname(path);
+  const out: string[] = [];
+  // A script often puts its parent folder on sys.path, so a Python module may sit in any folder up to the folder unit.
+  const dirs = [dir, ...parentDirs(dir + "/x")].filter((one, i, all) => all.indexOf(one) === i && one.split("/").length >= 2);
+  for (const m of text.matchAll(/^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))/gm)) for (const one of dirs) out.push(posix.join(one, `${(m[1] ?? m[2])!.split(".")[0]}.py`));
+  for (const m of text.matchAll(/(?:from|import)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g)) out.push(posix.join(dir, m[1]!));
+  return out;
+}
+
+function judgeOnce(files: readonly DiskFile[], pages: readonly SourcePage[], claims: readonly Claim[], agents: ReadonlySet<string>, old: readonly Row[] | undefined, at: string,
+  code: ReadonlyMap<string, string>, imported: ReadonlyMap<string, string>): Row[] {
   const named = new Map<string, SourcePage[]>();
   for (const page of pages) for (const ref of refsOf(page.path, page.text)) { const list = named.get(ref); if (list) list.push(page); else named.set(ref, [page]); }
   // A glob in a page, such as "the queries (`q*.sql`) are in this folder", names each file it matches within one folder.
@@ -289,13 +316,14 @@ export function judgeFiles(files: readonly DiskFile[], pages: readonly SourcePag
     const shown = naming.find(page => page.verdict === "current");
     const runPage = runPages.find(page => page.verdict === "current");
     const build = /\.pyc$|(?:^|\/)__pycache__\//.test(file.path);
-    const leftover = build || (!shown && !runPage && !codePath);
+    const importer = imported.get(file.path);
+    const leftover = build || (!shown && !runPage && !codePath && !importer);
     const owner = leftover ? naming.find(page => page.verdict === "leftover") ?? naming.find(page => page.verdict === "moved") ?? runPages[0] : undefined;
     const mover = leftover ? (owner && agents.has(owner.mover) ? owner.mover : claimOf(file.path)) : "";
     const was = before.get(file.path);
     const ext = posix.extname(file.path).slice(1).toLowerCase();
     const why = build ? "A compiled Python file is a build leftover." : shown ? `${shown.path} names it.` : runPage ? `Run data of ${runPage.path}.`
-      : codePath ? `Code reads ${codePath}: ${code.get(codePath)}.`
+      : codePath ? `Code reads ${codePath}: ${code.get(codePath)}.` : importer ? `${importer} imports it.`
       : owner ? `Only ${owner.path}, ${owner.verdict === "moved" ? `moved to ${owner.to}` : "a leftover page"}, names it.` : "No current page names it.";
     return {
       path: file.path, title: null, writer: "unknown", writer_raw: null, last_change: new Date(file.mtime).toISOString(), verdict: leftover ? "leftover" : "current",
@@ -433,7 +461,8 @@ if (isMain(import.meta.url)) {
     });
     const code = new Map<string, string>();
     for (const repo of repos) codeReads(gitGrep(repo, "content( root>)?/(apps|domains|projects|experiments)/[A-Za-z0-9_./-]*"), posix.basename(repo), code);
-    return { ...base, files: judgeFiles(nonPageFiles(walkCore(contentRoot), live), pages, claims, agents, base.files, at, code), files_at: at };
+    const readCode = (path: string): string | undefined => { try { return readFileSync(join(contentRoot, path), "utf8"); } catch { return undefined; } };
+    return { ...base, files: judgeFiles(nonPageFiles(walkCore(contentRoot), live), pages, claims, agents, base.files, at, code, readCode), files_at: at };
   };
   if (mode === "plan") {
     const live = await livePages(server);

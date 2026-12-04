@@ -117,6 +117,11 @@ test("an experiment page's run data stays, a .pyc never does, a file only a left
   assert.deepEqual([rows.get("experiments/orphan/data.csv")!.verdict, rows.get("experiments/orphan/data.csv")!.move_to!.path], ["leftover", "archive/experiments/orphan/data.csv"]);
   const globbed = judgeFiles([disk("projects/p/data/q1.sql"), disk("projects/p/data/other.sql")], [src("projects/p/data/claims.txt", "The queries (`q*.sql`) are in this folder.")], [], new Set(), undefined, iso(0));
   assert.deepEqual(globbed.map(one => [one.path, one.verdict]), [["projects/p/data/other.sql", "leftover"], ["projects/p/data/q1.sql", "current"]], "a glob in a current text names the files it matches");
+  const chained = judgeFiles([disk("experiments/x/sub/run_ablation.py"), disk("experiments/x/helpers.py"), disk("experiments/x/stray.py"), disk("experiments/top.py")],
+    [src("experiments/x/sub/index.html", "Run <code>run_ablation.py</code>.")], [], new Set(), undefined, iso(0),
+    new Map(), path => path.endsWith("run_ablation.py") ? "import json\nimport top\nfrom helpers import load\n" : "");
+  assert.deepEqual(chained.map(one => [one.path, one.verdict]), [["experiments/top.py", "leftover"], ["experiments/x/helpers.py", "current"], ["experiments/x/stray.py", "leftover"],
+    ["experiments/x/sub/run_ablation.py", "current"]], "a script an in-use script imports from its folder or one above, up to the folder unit, stays");
   const out = leftoversOf(ledger([], 0, [...rows.values()]));
   assert.equal(out.files.length, 4, "the leftovers file lists leftover files apart from page rows");
 });
