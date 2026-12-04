@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -751,6 +752,34 @@ class BoxBrowserTests(Base):
                 await ab.open_tab(self.url + "?inside", keep=True)
             return [t["targetId"] for t in await ab.tabs("box")]
         self.assertEqual(self.call(running_before()), ["box-1"])
+
+    def test_a_box_runner_lives_while_its_kernel_pings_and_exits_with_its_chrome_once_the_pings_stop(self):
+        """12-05: two box runners of Mac jobs ran 56 and 48 h after both jobs were removed, because tailscaled on us-metal02 still held
+        their ssh sessions open, so stdin never closed. The kernel pings every BOX_PING_S and the runner exits after BOX_SILENT_MS without one."""
+        if not os.path.exists(os.path.expanduser("~/.local/opt/xvfb/usr/bin/Xvfb-localxkb")) and not shutil.which("Xvfb"):
+            self.skipTest("no Xvfb on this host")
+        self.fake()
+        with patch.dict(os.environ, {"BOX_SILENT_MS": "8000"}), patch.object(ab, "BOX_PING_S", 1):
+            self.call(ab.open_tab(self.url))
+            runner = ab._box.proc
+            kids = [int(p) for p in subprocess.run(["ps", "-o", "pid=", "--ppid", str(runner.pid)], capture_output=True, text=True).stdout.split()]
+            time.sleep(12)
+            self.assertIsNone(runner.poll(), "a runner whose kernel pinged every second exited")
+            ab.BOX_PING_S = 3600
+            # measured: on 2026-12-05 on us-metal02 at a load average near 480, the runner exited 8 to 18 s after the last ping.
+            runner.wait(timeout=40)
+        def running(pid):
+            try:
+                with open(f"/proc/{pid}/stat") as fh:
+                    return fh.read().rsplit(")", 1)[1].split()[0] != "Z"
+            except FileNotFoundError:
+                return False
+        for _ in range(50):
+            if not [p for p in kids if running(p)]:
+                break
+            time.sleep(0.1)
+        self.assertEqual([p for p in kids if running(p)], [])
+        self.assertIn("box Chrome had stopped", self.call(ab.run("return 1")))
 
     def test_the_box_browser_is_headful_on_its_own_display_and_leaves_nothing_when_killed(self):
         if not os.path.exists(os.path.expanduser("~/.local/opt/xvfb/usr/bin/Xvfb-localxkb")) and not shutil.which("Xvfb"):

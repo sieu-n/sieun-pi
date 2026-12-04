@@ -1,7 +1,8 @@
 // Headful Chrome on this host, on its own Xvfb display, with the Aside REPL's globals, so pages that need none of the owner's
 // logins render here instead of in his Aside window. aside_browser starts one runner per kernel and talks JSON lines on
-// stdin/stdout: {"id", "code"} in, {"id", "out"} or {"id", "error"} out. The runner exits when stdin closes, and its display,
-// browser and profile go with it. A kernel on the owner's Mac starts it here over ssh with BOX_LOOPBACK_VIA set (loopback.mjs).
+// stdin/stdout: {"id", "code"} in, {"id", "out"} or {"id", "error"} out, and a {"ping"} line from the kernel every minute. The
+// runner exits when stdin closes or stays silent for SILENT_MS, and its display, browser and profile go with it. A kernel on the
+// owner's Mac starts it here over ssh with BOX_LOOPBACK_VIA set (loopback.mjs).
 import { createInterface } from "node:readline";
 import { Buffer } from "node:buffer";
 import fs from "node:fs";
@@ -44,14 +45,38 @@ process.env.TMPDIR = profileRoot;
 const cleanup = () => fs.rmSync(profileRoot, { recursive: true, force: true });
 pruneShared();
 
+// The runner exits as soon as stdin closes, even while a command still runs or Chrome still starts. On 2026-11-03 a box started
+// from a Mac kernel stayed up 2.9 h with its Chrome, Xvfb and 13 processes after that kernel and its ssh end were gone: no process
+// held the write end of its stdin, but the loop sat in an await that never returned and never read the end.
+// A closed stdin is not the only end. The kernel pings every 60 s (aside_browser BOX_PING_S), and the runner also exits after
+// SILENT_MS with no line. On 12-05 two runners that Mac jobs had started ran 56 and 48 h after both jobs were removed, because
+// tailscaled here still held each ssh session open after the Mac's end was gone, so their stdin never closed.
+const SILENT_MS = Number(process.env.BOX_SILENT_MS) || 300_000;
+let screen = null;
+let loopback = null;
+let closing = false;
+const shutdown = (code) => { closing = true; screen?.close(); loopback?.close(); cleanup(); process.exit(code); };
+const rl = createInterface({ input: process.stdin });
+const input = rl[Symbol.asyncIterator]();
+let heard = Date.now();
+rl.on("line", () => { heard = Date.now(); });
+rl.on("close", () => shutdown(0));
+// The second look runs after the loop has read stdin, so a runner that got no CPU for a while counts the lines that wait in the pipe.
+const silent = () => Date.now() - heard > SILENT_MS;
+setInterval(() => silent() && setImmediate(() => {
+  if (!silent()) return;
+  process.stderr.write(`aside-box: no line on stdin for ${Math.round((Date.now() - heard) / 1000)} s, so the kernel is gone; exiting\n`);
+  shutdown(0);
+}), Math.min(SILENT_MS / 5, 10_000));
+
 // Agents never run a headless browser (owner c177, 10-27: "NEVER put it back in"), so a host with no Xvfb gets an error, not a headless Chrome.
 if (!hasDisplayServer()) {
   process.stderr.write("aside-box: no Xvfb on this host, and the box browser never runs headless (c177); install Xvfb as deploy/linux/README.md (Tools, steps 3 and 4) says\n");
   cleanup();
   process.exit(1);
 }
-const screen = await startDisplay();
-const loopback = process.env.BOX_LOOPBACK_VIA ? await startLoopbackTunnel(process.env.BOX_LOOPBACK_VIA) : null;
+screen = await startDisplay();
+loopback = process.env.BOX_LOOPBACK_VIA ? await startLoopbackTunnel(process.env.BOX_LOOPBACK_VIA) : null;
 refuseInNode();
 const proxy = { args: [...CHROME_ARGS, ...(loopback?.args ?? [])], ...(loopback ? { proxy: loopback.proxy } : {}) };
 const chrome = process.env.BOX_CHROME || (fs.existsSync("/usr/bin/google-chrome") ? "/usr/bin/google-chrome" : chromium.executablePath());
@@ -63,7 +88,6 @@ const env = { ...process.env, DISPLAY: screen.display };
 const browser = await chromium.launch(process.platform === "linux" && process.arch === "x64"
   ? { headless: false, executablePath: new URL("./no-netlink-chromium.py", import.meta.url).pathname, env: { ...env, BOX_CHROMIUM: chrome }, ...proxy }
   : { headless: false, executablePath: chrome, env, ...proxy });
-let closing = false;
 browser.on("disconnected", () => { screen.close(); loopback?.close(); cleanup(); if (!closing) process.exit(1); });
 const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 // A walk that makes its own context, as a clean second user through page.context().browser().newContext(), gets the disk
@@ -163,15 +187,11 @@ async function run(code) {
   return lines.join("\n");
 }
 
-// The runner exits as soon as stdin closes, even while a command still runs. On 2026-11-03 a box started from a Mac
-// kernel stayed up 2.9 h with its Chrome, Xvfb and 13 processes after that kernel and its ssh end were gone: no process
-// held the write end of its stdin, but the loop sat in an await that never returned and never read the end. Chrome
-// exits on its own when this process's debugging pipe closes.
-const rl = createInterface({ input: process.stdin });
-rl.on("close", () => { closing = true; screen.close(); loopback?.close(); cleanup(); process.exit(0); });
-for await (const line of rl) {
+// Chrome exits on its own when this process's debugging pipe closes, so the shutdown above leaves no browser.
+for await (const line of input) {
   let msg;
   try { msg = JSON.parse(line); } catch { continue; }
+  if (typeof msg?.code !== "string") continue;
   try {
     process.stdout.write(JSON.stringify({ id: msg.id, out: await run(msg.code) }) + "\n");
   } catch (e) {

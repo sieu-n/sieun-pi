@@ -87,3 +87,62 @@ test("a runner in another pid namespace keeps its Chrome profile when a runner s
     s.done();
   }
 });
+
+const XVFB = path.join(os.homedir(), ".local/opt/xvfb/usr/bin/Xvfb-localxkb");
+const hasXvfb = process.platform === "linux" && (fs.existsSync(XVFB) || (process.env.PATH || "").split(":").some((d) => d && fs.existsSync(path.join(d, "Xvfb"))));
+
+const descendants = (root) => {
+  const kids = new Map();
+  for (const line of spawnSync("ps", ["-eo", "pid=,ppid="], { encoding: "utf8" }).stdout.trim().split("\n")) {
+    const [pid, ppid] = line.trim().split(/\s+/).map(Number);
+    kids.set(ppid, [...(kids.get(ppid) ?? []), pid]);
+  }
+  const all = [];
+  for (let at = [root]; at.length; at = at.flatMap((p) => kids.get(p) ?? [])) all.push(...at);
+  return all.slice(1);
+};
+const running = (pid) => { try { return fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(")").pop().trim()[0] !== "Z"; } catch { return false; } };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// 12-05: two runners that Mac jobs started over tailscale ssh ran 56 and 48 h with Xvfb and Chrome after both jobs were removed,
+// because tailscaled still held each ssh session, so stdin stayed open with nobody writing to it.
+test("a runner whose stdin stays open but silent exits with its Xvfb and Chrome, and pings keep it up", { skip: !hasXvfb }, async () => {
+  const s = scratch();
+  const box = spawn(process.execPath, [BOX], { env: { ...process.env, TMPDIR: s.tmp, BOX_SILENT_MS: "10000" }, stdio: ["pipe", "pipe", "pipe"] });
+  let out = "";
+  let err = "";
+  box.stdout.on("data", (d) => { out += d; });
+  box.stderr.on("data", (d) => { err += d; });
+  const exited = new Promise((r) => box.on("exit", (code) => r(code)));
+  box.stdin.on("error", () => {});
+  try {
+    box.stdin.write(JSON.stringify({ id: 1, code: "await openTab('about:blank'); console.log(tabs.length)" }) + "\n");
+    for (let i = 0; i < 60 && !out.includes("\n"); i++) {
+      box.stdin.write('{"ping":1}\n');
+      await wait(1000);
+    }
+    assert.equal(out, '{"id":1,"out":"1"}\n', err);
+    const kids = descendants(box.pid);
+    const names = spawnSync("ps", ["-o", "args=", "-p", kids.join(",")], { encoding: "utf8" }).stdout;
+    assert.match(names, /Xvfb/);
+    assert.match(names, /chrome/);
+
+    for (let i = 0; i < 15; i++) {
+      box.stdin.write('{"ping":1}\n');
+      await wait(1000);
+    }
+    assert.equal(box.exitCode, null, `a runner pinged every second for 15 s exited: ${err}`);
+    assert.equal(out.trim().split("\n").length, 1, "a ping got a reply");
+
+    const code = await Promise.race([exited, wait(30_000).then(() => "still running")]);
+    assert.equal(code, 0, err);
+    assert.match(err, /no line on stdin for \d+ s/);
+    for (let i = 0; i < 50 && kids.some(running); i++) await wait(100);
+    assert.deepEqual(kids.filter(running), []);
+    assert.deepEqual(fs.readdirSync(s.tmp).filter((n) => n.startsWith("aside-box-")), []);
+  } finally {
+    box.kill("SIGKILL");
+    box.stdin.destroy();
+    s.done();
+  }
+});

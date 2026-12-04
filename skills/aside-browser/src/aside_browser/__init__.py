@@ -991,7 +991,8 @@ def _box_record_path(key: str | None = None) -> str:
 
 
 class _BoxRunner:
-    """One `node box.mjs` per kernel, here or on _box_host() over ssh. It exits, and its tabs close, when the kernel's end of stdin closes.
+    """One `node box.mjs` per kernel, here or on _box_host() over ssh. It exits, and its tabs close, when the kernel's end of stdin closes
+    or sends no line for 5 min, so a thread pings it each BOX_PING_S while it runs.
 
     Its pid sits in _box_record_path(), because a finished job's kernel stays alive with its box tabs open, and the close that sieun-rules'
     aside-tabs.ts starts at the turn end runs in another process (stop_box()).
@@ -1001,6 +1002,7 @@ class _BoxRunner:
         self.proc: subprocess.Popen[str] | None = None
         self.log = ""
         self.lock = threading.Lock()
+        self.write_lock = threading.Lock()
         self.next = 0
         self.stopped = False
 
@@ -1055,7 +1057,23 @@ class _BoxRunner:
         finally:
             os.close(fd)
         self._write_record(self.proc)
+        threading.Thread(target=self._ping, args=(self.proc,), daemon=True).start()
         return self.proc
+
+    def _write(self, proc: subprocess.Popen[str], line: str) -> None:
+        assert proc.stdin
+        with self.write_lock:
+            proc.stdin.write(line + "\n")
+            proc.stdin.flush()
+
+    def _ping(self, proc: subprocess.Popen[str]) -> None:
+        """Tell the runner every BOX_PING_S that this kernel lives, also while a long call runs; it exits after 5 min with no line."""
+        while proc.poll() is None:
+            time.sleep(BOX_PING_S)
+            try:
+                self._write(proc, '{"ping":1}')
+            except (OSError, ValueError):
+                return
 
     def call(self, code: str, timeout: float = 120) -> str:
         with self.lock:
@@ -1064,8 +1082,7 @@ class _BoxRunner:
             proc = self.proc if self.running() else self._start()
             self.next += 1
             assert proc.stdin and proc.stdout
-            proc.stdin.write(json.dumps({"id": self.next, "code": code}) + "\n")
-            proc.stdin.flush()
+            self._write(proc, json.dumps({"id": self.next, "code": code}))
             while True:
                 ready, _, _ = select.select([proc.stdout], [], [], timeout)
                 line = proc.stdout.readline() if ready else ""
@@ -1086,6 +1103,10 @@ class _BoxRunner:
 # measured: on 2026-11-03 on us-metal02 a runner with one staging.virev.ai tab exited 0.16 to 0.28 s after its stdin closed (3 runs),
 # so a runner still up after 5 s counts as hung and gets a kill.
 BOX_STOP_S = 5
+# The runner exits after 5 min with no line on stdin (box.mjs SILENT_MS), because on 12-05 tailscaled on us-metal02 still held the ssh
+# sessions of two Mac jobs' runners 48 and 56 h after the Mac's end was gone, and their stdin never closed. A ping each minute keeps a
+# live kernel's runner up through a long call or a quiet stretch.
+BOX_PING_S = 60
 _BOX_GONE = (
     "[aside-browser] This kernel's box Chrome had stopped, after a turn end, a walk(), close_own_tabs() or a crash, so this call ran in"
     " a new one with no tab and no cookies. Open the page again with open_tab()."

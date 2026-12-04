@@ -30,7 +30,7 @@ So the owner picked this split on 2026-10-27 (msg mvqbc3ep): his Aside on the Ma
 
 ## Tests
 
-From the sieun-pi repository root, `uv run python -m unittest discover -s skills/aside-browser/tests -v` runs the offline tests with a fake MCP server, plus five box tests when the runner is installed. They serve a page on 127.0.0.1 and drive it, check that a second `open_tab()` replaces the first unless `keep=True`, check that a turn-end close from another process and `walk()` stop the box Chrome, and check that Chrome runs headful on its own Xvfb display and that a SIGKILL of the runner leaves no Xvfb or Chrome behind. One more test runs the Mac's path, a runner over ssh and a page through `ssh -D`, with localhost as both hosts when `ssh localhost` works.
+From the sieun-pi repository root, `uv run python -m unittest discover -s skills/aside-browser/tests -v` runs the offline tests with a fake MCP server, plus six box tests when the runner is installed. They serve a page on 127.0.0.1 and drive it, check that a second `open_tab()` replaces the first unless `keep=True`, check that a turn-end close from another process and `walk()` stop the box Chrome, and check that Chrome runs headful on its own Xvfb display that a SIGKILL of the runner leaves no Xvfb or Chrome behind, and that a runner whose kernel stops its pings exits with its Xvfb and Chrome. One more test runs the Mac's path, a runner over ssh and a page through `ssh -D`, with localhost as both hosts when `ssh localhost` works.
 
 Each box test file runs on its own with `node --test --test-force-exit --test-isolation=none <file>`.
 
