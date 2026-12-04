@@ -246,7 +246,7 @@ export function archivePaths(repo, sha) {
   // fence-net.ts writes a test agent's egress log by fence-log.ts's path, and server/agents.ts and the relay's op remove it there.
   const egressLog = "packages/pi-host/src/durable/fence-log.ts";
   const egressFiles = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${egressLog}`], { env: gitEnv }).status === 0 ? [egressLog] : [];
-  // fence-net.ts takes its unit options from unit-bind.ts since 8dd388bc4; without it every release failed its type check on 12-04.
+  // fence-net.ts binds a fenced agent's units to the test run's service with unit-bind.ts (8dd388bc4); a commit from before it holds no such file.
   const unitBind = "packages/pi-host/src/durable/unit-bind.ts";
   const unitBindFiles = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${unitBind}`], { env: gitEnv }).status === 0 ? [unitBind] : [];
   const paths = ["apps/chat", "config/allowed-models.ts", "packages/pi-host/src/durable/index-db.ts", "deploy/linux/sieun-pi-apps-chat.service", ...socket, ...skillLists, ...cacheShape,
