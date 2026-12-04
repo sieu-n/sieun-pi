@@ -142,9 +142,13 @@ class ReplTest(unittest.TestCase):
         # `import rlm` is the pre-ready boot path: the event loop stack must load
         # after the ready event, not during package import, and serving must keep
         # it resident.
-        env = {**os.environ, "PYTHONPATH": SRC + os.pathsep + os.environ.get("PYTHONPATH", "")}
-        code = "import rlm, sys; assert 'asyncio' not in sys.modules and 'secrets' not in sys.modules"
-        subprocess.run([sys.executable, "-c", code], env=env, check=True, timeout=30)
+        # -I keeps the caller's PYTHONPATH out: a pi-host job puts a sitecustomize
+        # there that imports asyncio in every child Python.
+        code = (
+            f"import sys; sys.path.insert(0, {SRC!r}); import rlm; "
+            "assert 'asyncio' not in sys.modules and 'secrets' not in sys.modules"
+        )
+        subprocess.run([sys.executable, "-I", "-c", code], check=True, timeout=30)
         events = self.repl.execute("serving", "import sys\n'asyncio' in sys.modules")
         self.assertEqual(one(events, "result")["text"], "True")
 
@@ -1363,13 +1367,20 @@ class ReplTest(unittest.TestCase):
         )
         self.repl.execute("reused-cell-id", setup)
 
-        self.repl.send(
-            {
-                "type": "execute",
-                "id": "reused-cell-id",
-                "code": "reuse_gate.set()\nawait asyncio.sleep(0.2)",
-            }
+        # The second cell stays open until the old cell's notice is on the wire,
+        # with a 10 s bound, so a slow spawn cannot end the cell first. A notice
+        # captured by the reused id never leaves before the cell ends.
+        wait_for_notice = "\n".join(
+            [
+                "reuse_gate.set()",
+                "from rlm import repl as reuse_repl",
+                "for _ in range(1000):",
+                "    if reuse_repl._pending_host:",
+                "        break",
+                "    await asyncio.sleep(0.01)",
+            ]
         )
+        self.repl.send({"type": "execute", "id": "reused-cell-id", "code": wait_for_notice})
         request = None
         while True:
             event = self.repl.read_event()
