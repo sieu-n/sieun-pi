@@ -77,6 +77,16 @@ process.stdout.write(await r.text());`;
   assert.deepEqual(s.app.agents.record(made.id)?.madeBy, { thread: maker.thread, agent: maker.id }, "the read walks up to the parent that holds the tag");
 });
 
+test("a test agent a duty helper made names the agent whose duty it is, and a thread tag wins over DUTY_AGENT", { skip: process.platform !== "linux" && "the caller's tag is read from /proc" }, async () => {
+  // d11's helper (fence-places.ts) runs in its own unit with DUTY_AGENT and no thread tag: on 12-05 its probe agent read as one of no maker.
+  const maker = (await call<AgentSummary>("POST", "/api/agents", { name: "Usage duty maker probe" })).body;
+  const other = (await call<AgentSummary>("POST", "/api/agents", { name: "Usage duty other probe" })).body;
+  const made = await createFrom({ DUTY_AGENT: maker.id }, { name: "Birch Probe 105", test: true });
+  assert.deepEqual(s.app.agents.record(made.id)?.madeBy, { thread: maker.thread, agent: maker.id }, "the duty's agent and its work thread");
+  const tagged = await createFrom({ DUTY_AGENT: maker.id, PI_HOST_THREAD: other.thread }, { name: "Birch Probe 106", test: true });
+  assert.deepEqual(s.app.agents.record(tagged.id)?.madeBy, { thread: other.thread, agent: other.id }, "the thread tag is read first");
+});
+
 test("a test agent made by a process with no pi-host tag has no maker, never a guess", async () => {
   const made = await createFrom({}, { name: "Birch Probe 103", test: true });
   // The read walks up to this test's own process, which holds a tag only when a job's kernel runs the suite, and then names a thread no agent

@@ -17,6 +17,7 @@ import { removeEgressLog } from "../../../packages/pi-host/src/durable/fence-log
 import { ownFolder } from "../../../packages/pi-host/src/durable/own-ledger.ts";
 import { freeSlug, isGroupRoom, isUntitled, type AgentRecord, type AgentRole, type AgentStore, type RoomId, type TakenOver } from "./agent-store.ts";
 import type { Overlay } from "../../../packages/pi-host/src/durable/fence.ts";
+import type { Caller } from "./caller-thread.ts";
 import { DEFAULT_MODEL, DEFAULT_THINKING, type Config } from "./config.ts";
 import type { LinkState } from "./host/relay-host.ts";
 import { statusOf, type CreateOptions, type DurableThread, type Host, type TreeNode } from "./host/types.ts";
@@ -340,10 +341,15 @@ export class Agents {
     return at?.test ? undefined : at;
   }
 
-  /** Keeps who made the test agent `record`: `thread`, the pi-host thread whose process sent its create, and the agent that thread belongs to. */
-  madeBySet(record: AgentRecord, thread: string): void {
-    const agent = (this.store.agentOf(thread) ?? this.store.agentByWorkThread(thread))?.id;
-    record.madeBy = { thread, ...(agent ? { agent } : {}) };
+  /**
+   * Keeps who made the test agent `record`: the pi-host thread whose process sent its create and the agent that thread belongs to, or for a
+   * duty helper's create the agent whose duty it is and that agent's work thread.
+   */
+  madeBySet(record: AgentRecord, caller: Caller): void {
+    const maker = "thread" in caller ? this.store.agentOf(caller.thread) ?? this.store.agentByWorkThread(caller.thread) : this.record(caller.agent);
+    const thread = "thread" in caller ? caller.thread : maker?.workThread;
+    if (!thread) return;
+    record.madeBy = { thread, ...(maker ? { agent: maker.id } : {}) };
     this.store.saveAgents([record.workThread]);
   }
 

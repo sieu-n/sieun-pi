@@ -17,16 +17,23 @@ const run = promisify(execFile);
 /** The tags that name a pi-host thread, in the order they are read: each value's thread id is the text before its first `:` or `@`. */
 const TAGS = ["PI_HOST_THREAD", "LC_PRIME_JOB", "LC_PRIME_SESSION"] as const;
 
+/**
+ * Who sent a request: a pi-host thread, or the agent whose duty helper runs it. A duty helper runs in its own unit with no thread tag and
+ * with DUTY_AGENT (duty-run.ts `launchHelper`); on 12-05 the test agent d11's fence probe made read as one of no known maker.
+ */
+export type Caller = { thread: string } | { agent: string };
+
 const LOOPBACK = /^(?:127\.|::1$|::ffff:127\.)/;
 
-/** The thread a process environment names, from the first tag it holds. */
-export function threadOfEnv(environ: string): string | undefined {
+/** The caller a process environment names: the thread of the first tag it holds, else the agent in DUTY_AGENT. */
+export function callerOfEnv(environ: string): Caller | undefined {
   const env = new Map(environ.split("\0").map(pair => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)] as const));
   for (const tag of TAGS) {
     const thread = env.get(tag)?.split(/[:@]/)[0]?.trim();
-    if (thread) return thread;
+    if (thread) return { thread };
   }
-  return undefined;
+  const agent = env.get("DUTY_AGENT")?.trim();
+  return agent ? { agent } : undefined;
 }
 
 /** The pid `ss` names as the holder of the local end `port` of a TCP connection to `serverPort`. */
@@ -37,13 +44,13 @@ async function peerPid(port: number, serverPort: number): Promise<number | undef
   return pid ? Number(pid) : undefined;
 }
 
-/** The thread `pid` or its nearest parent names, stopping at pid 1 or a process that is gone. */
-async function threadOfProcess(pid: number): Promise<string | undefined> {
+/** The caller `pid` or its nearest parent names, stopping at pid 1 or a process that is gone. */
+async function callerOfProcess(pid: number): Promise<Caller | undefined> {
   const seen = new Set<number>();
   for (let at = pid; at > 1 && !seen.has(at); ) {
     seen.add(at);
-    const thread = threadOfEnv(await readFile(`/proc/${at}/environ`, "utf8").catch(() => ""));
-    if (thread) return thread;
+    const caller = callerOfEnv(await readFile(`/proc/${at}/environ`, "utf8").catch(() => ""));
+    if (caller) return caller;
     const stat = await readFile(`/proc/${at}/stat`, "utf8").catch(() => "");
     // The fields after the command name, which sits in parentheses and may hold spaces: state, then the parent pid.
     at = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
@@ -51,12 +58,12 @@ async function threadOfProcess(pid: number): Promise<string | undefined> {
   return undefined;
 }
 
-/** The pi-host thread that sent the request on `socket`, or undefined for a caller off this box, on another OS or with no tag. */
-export async function callerThread(socket: { remoteAddress?: string; remotePort?: number; localPort?: number }): Promise<string | undefined> {
+/** The pi-host thread or duty agent that sent the request on `socket`, or undefined for a caller off this box, on another OS or with no tag. */
+export async function callerThread(socket: { remoteAddress?: string; remotePort?: number; localPort?: number }): Promise<Caller | undefined> {
   if (process.platform !== "linux" || !socket.remotePort || !socket.localPort || !LOOPBACK.test(socket.remoteAddress ?? "")) return undefined;
   try {
     const pid = await peerPid(socket.remotePort, socket.localPort);
-    return pid === undefined ? undefined : await threadOfProcess(pid);
+    return pid === undefined ? undefined : await callerOfProcess(pid);
   } catch {
     return undefined;
   }

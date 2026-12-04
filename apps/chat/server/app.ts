@@ -23,6 +23,7 @@ import { COPY_STATE_FILE, FolderCopies } from "./folder-copy.ts";
 import { BoxPrivateTools } from "./box-private-tools.ts";
 import { AgentStore, type AgentRecord, type MemberChange, type RoomDelivery, type RoomId, type RoomPost, type WakeOn } from "./agent-store.ts";
 import { Agents, isGroupRoomId, isRoomId } from "./agents.ts";
+import type { Caller } from "./caller-thread.ts";
 import { Boards } from "./boards.ts";
 import { AREA_REVIEW_NAME, areaReviewDuty } from "./common-duties.ts";
 import { MIN_BYTES } from "./compress.ts";
@@ -2061,7 +2062,7 @@ export class App {
   async createAgent(input: {
     name?: string; brief?: string; model?: string; thinkingLevel?: string; cwd?: string; kind?: "chat" | "job"; parent?: string; test?: boolean; host?: string;
     overlays?: unknown; corrections?: unknown; refuseHosts?: unknown; rulesAt?: unknown; harnessGlobal?: unknown;
-  }, owner = false, caller?: Promise<string | undefined>): Promise<AgentSummary> {
+  }, owner = false, caller?: Promise<Caller | undefined>): Promise<AgentSummary> {
     const box = input.host ?? this.config.box;
     const overlays = this.overlaysOf(input, box);
     const corrections = this.correctionsOf(input, box);
@@ -2101,7 +2102,7 @@ export class App {
     // `refWritten`). On 11-23 that wait was two pi-host round trips of the create, and a thread list read that answered meanwhile held the
     // event loop before the answer went out.
     if (!record) return this.threads.agent(created.id)!;
-    // `caller`, the thread whose process sent the create (caller-thread.ts), read while the thread was made, is a test agent's maker.
+    // `caller`, the thread or duty agent whose process sent the create (caller-thread.ts), read while the thread was made, is a test agent's maker.
     const maker = record.test ? await caller : undefined;
     if (maker) this.agents.madeBySet(record, maker);
     // The model of an agent the owner made in his Create agent dialog is his choice, as a later change from his page is (`patch`).
