@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DREAM_GROWTH_P90, isSettledStatus, NEAR_READ_CAP, PAGE_READ_CAP } from "../../../../../apps/wiki/scripts/read-cap.mjs";
 import { wikiContentDir } from "../../src/chat-wiki.ts";
 import type { DutyRunRecord, FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
+import { LEFTOVERS_FILE, parseLeftovers } from "./wiki-leftovers.ts";
 
 /**
  * The Wiki dream duty's precheck (`node --import tsx scripts/duties/wiki-dream.ts`). It is a thin adapter with no model call:
@@ -58,6 +59,8 @@ export interface DreamDeps {
   repos: { wiki: string; pi: string };
   /** `agentDir` is Prime's agent folder, which holds the clean-room indexes under browser-chat and the session transcripts. */
   files: { corrections: string; harness: string; ledger: string; agentDir: string; claims?: string;
+    /** Agent factory's leftover list (LEFTOVERS_FILE); left out, no page is a leftover. */
+    leftovers?: string;
     /** The duty chat's board (`boards/<chat id>.json`) and the check-in record that dates its steps; left out, no board step fixes a class. */
     board?: string; checkIns?: string };
   /** The page revisions the wiki recorded since an ISO time (wiki.db `revisions`); left out, the precheck reads no page churn and follows no near-cap page. */
@@ -810,6 +813,10 @@ export async function measureDream(deps: DreamDeps, lastRuns: readonly DutyRunRe
     fail("claims", error);
     return new Set<string>();
   }) : new Set<string>();
+  // A page on agent factory's leftover list (c283) is a study, survey, answer or job report that its folder's agent moves out of the core
+  // wiki, so no stale_vs_code writer stamps it as checked: in 47 of the list's first 68 rows a dream or tidy writer had re-dated such a page.
+  const leftovers = deps.files.leftovers ? await deps.readText(deps.files.leftovers).then(text => new Set(parseLeftovers(text, now, 0).keys()))
+    .catch(error => { fail("wiki-leftovers.json", error); return new Set<string>(); }) : new Set<string>();
   const corrections = await readJson(deps.files.corrections).then(value => freshCorrections(value, since)).catch(error => fail("corrections.json", error));
   const harness = await readJson(deps.files.harness)
     .then(async value => harnessSignal(value, ledger ?? {}, since, await trialWrites(harnessMemories(value), deps.files.agentDir)))
@@ -840,7 +847,8 @@ export async function measureDream(deps: DreamDeps, lastRuns: readonly DutyRunRe
   const nearCap = deps.pageSizes ? await deps.pageSizes().then(nearReadCap).catch(error => fail("page sizes", error)) : [];
   const pagesRetouched = pageRows ? pageChurn(pageRows) : undefined;
 
-  const listed = health && (() => { try { return parseStale(health.stale); } catch (error) { return fail("wiki-health.mjs stale", error); } })();
+  const allListed = health && (() => { try { return parseStale(health.stale); } catch (error) { return fail("wiki-health.mjs stale", error); } })();
+  const listed = allListed?.filter(page => !leftovers.has(page.path));
   const undated = listed?.some(page => page.staleRefs.some(ref => ref.since === undefined && !Number.isFinite(Date.parse(ref.modified))));
   const deletions = (name: "auto-sns-agent" | "sieun-pi", repo: string): Promise<Map<string, number>> =>
     deps.exec("git", deletionArgs(repo, now), { cwd: repo, timeoutMs: GIT_TIMEOUT_MS })
@@ -901,6 +909,7 @@ export async function measureDream(deps: DreamDeps, lastRuns: readonly DutyRunRe
     open_session_logs: health?.facts.open_session_logs ?? UNMEASURED, open_classes: classes?.open.length ?? UNMEASURED,
     recurred_7d: classes?.recurred.length ?? UNMEASURED, dream_commits_7d: commits.filter(commit => !isRevert(commit.subject)).length,
     pages_waiting: stalePages ? waiting.size : UNMEASURED,
+    stale_leftovers: allListed && listed ? allListed.length - listed.length : UNMEASURED,
   };
 
   const slices: FlaggedSlice[] = [...errors];
@@ -947,7 +956,7 @@ export async function measureDream(deps: DreamDeps, lastRuns: readonly DutyRunRe
   for (const page of staleOrder) slices.push({ kind: "stale_vs_code", item: page.path, excerpt: clip(staleExcerpt(page, now)), sig: page.verified_at ?? page.last_verified });
   for (const page of nearCap ?? []) slices.push({ kind: "near_read_cap", item: page.path, excerpt: readCapExcerpt(page, capFollowed.get(page.path)) });
   for (const item of health?.items ?? []) {
-    if (item.kind === "signal" || (item.kind === "stale_vs_code" && stalePages)) continue;
+    if (item.kind === "signal" || (item.kind === "stale_vs_code" && (stalePages || leftovers.has(item.path)))) continue;
     const born = item.kind === "hub_orphan" ? orphanFollowed.get(item.path) : undefined;
     slices.push({ kind: item.kind, item: item.path, excerpt: `${clip(`${item.excerpt ?? item.path}${item.target ? ` -> ${item.target}` : ""}`)}${born ? countsAt("created", born) : ""}` });
   }
@@ -1024,6 +1033,7 @@ async function main(): Promise<void> {
       board: join(chatDir, "boards", `${basename(dirname(ledger))}.json`),
       checkIns: join(chatDir, "check-ins.json"),
       claims: process.env.WIKI_DREAM_CLAIMS || join(dirname(process.env.LAST_RUNS_FILE || "."), "wiki-dream-claims.json"),
+      leftovers: process.env.WIKI_LEFTOVERS || LEFTOVERS_FILE,
     },
     revisions: sinceIso => readRevisions(join(wikiContentDir(), ".wiki/wiki.db"), sinceIso),
     treeOf: session => sessionTree(join(home, ".prime/agent"), session),

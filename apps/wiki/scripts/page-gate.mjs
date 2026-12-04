@@ -30,6 +30,11 @@
  *      another write. A stale line guards no data, money, auth, outside send or vendor limit (owner rule c98).
  *  10. In the page API only, a write of a curated page or the home page whose meta leaves out `updated` gets one (updatedFill):
  *      the old value when only the meta changed, and the UTC time of the write when the body changed. The answer says so.
+ *  11. In the page API only (pageWriteReasons), a new page under apps/ or domains/, written or moved there, may not hold a date in
+ *      its path (datedPathReason), such as 2026-12-05, 2026/12/05 or 10-19 in a folder or file name. A core page is named for its
+ *      subject, and a dated record goes to a session or agents/ folder. Why: on 2026-11-09 and 2026-11-10 two wiki dream splits of
+ *      pages near the read cap made 10 children such as domains/devops/ci-time/changes-since-10-19-promote.html, which kept the
+ *      dated name of their parent, and agent factory's core wiki audit of 2026-12-05 (c283) counted dated children among 68 leftovers.
  * Rules 3 to 6, 8 and 9 judge only what the write adds, because 265 of 296 curated pages had no `last_verified` on 2026-10-19
  * and a rule on the whole page would refuse every edit to them.
  *
@@ -284,9 +289,24 @@ function landedLineReasons(root, page, old, html, staging = 'origin/staging', ma
 }
 
 
+/** A date in a path: YYYY-MM or YYYY-MM-DD, YYYY/MM or YYYY/MM/DD, or MM-DD, each between separators or path ends. */
+const DATED_PATH =
+	/(?<=^|[/_.-])(?:20\d\d[-/](?:0[1-9]|1[0-2])(?:[-/](?:0[1-9]|[12]\d|3[01]))?|(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))(?=$|[/_.-])/;
+
+/** Rule 11: why a new page at the content path `page` under apps/ or domains/ is refused for a date in its path, or null. */
+export function datedPathReason(page) {
+	if (!/^(?:apps|domains)\//.test(page)) return null;
+	const date = DATED_PATH.exec(page)?.[0];
+	if (!date) return null;
+	return (
+		`its path ${page} holds the date ${date}; a new page under apps/ or domains/ is named for its subject with no date, ` +
+		`so name it for what it covers, and put a dated record such as a study, run or job report in your session or agents/ folder`
+	);
+}
+
 /**
  * Why the page API (src/lib/server/wiki-write.ts) refuses one write of the curated page `page` (a content path), from
- * rules 3, 4 and 8, as one reason each; empty when the write passes. `before` is the page on disk, or null for a new page.
+ * rules 3, 4, 8 and 11, as one reason each; empty when the write passes. `before` is the page on disk, or null for a new page.
  * A repo path or `path::name` definition the write adds must be in the repo at `root` at HEAD (lackingRefs); a wiki
  * page path still resolves on disk. Most page writes come through the API, and on 2026-10-19 it took the pages behind
  * 37 of the 47 stale_vs_code items with no check.
@@ -299,6 +319,8 @@ export function pageWriteReasons(root, page, before, after) {
 	if (page === HOME || !isCuratedPath(`${CONTENT}${page}`)) return [];
 	const old = before ?? undefined;
 	const reasons = [];
+	const dated = old === undefined ? datedPathReason(page) : null;
+	if (dated) reasons.push(dated);
 	const unverified = unverifiedReason(page, old, after);
 	if (unverified) reasons.push(unverified);
 	reasons.push(...landedLineReasons(root, page, old, after));

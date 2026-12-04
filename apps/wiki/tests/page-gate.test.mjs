@@ -263,6 +263,29 @@ test('the page API refuses a ref to a file or definition only the checkout holds
 	assert.deepEqual(pageWriteReasons(f.repo, CAMPAIGNS, before, v81), [], 'the write passes once the code commit lands');
 });
 
+// 2026-11-09 and 2026-11-10: two wiki dream splits of pages near the read cap made 10 children that kept their parent's dated name,
+// such as domains/devops/ci-time/changes-since-10-19-promote.html, and agent factory's core wiki audit of 2026-12-05 (c283) found
+// them among 68 leftovers. Rule 11 refuses a new apps/ or domains/ page whose path holds a date and names the path.
+test('the page API refuses a new apps/ or domains/ page whose path holds a date, and passes an edit, an undated path and experiments/', (t) => {
+	const f = codeRepo();
+	t.after(() => rmSync(f.repo, { recursive: true, force: true }));
+	const page = html({ title: 'Promote', description: 'd', last_verified: '2026-12-05T00:00Z' }, '<p>Promote runs the land.</p>');
+	for (const [dated, date] of [
+		['domains/devops/ci-time/changes-since-10-19-promote.html', '10-19'],
+		['domains/devops/queue-waits-2026-10-15.html', '2026-10-15'],
+		['apps/search/runs/2026/12/05/notes.html', '2026/12/05'],
+		['domains/devops/node-security-release-2026-10/index.html', '2026-10'],
+	]) {
+		const [reason, ...rest] = pageWriteReasons(f.repo, dated, null, page);
+		assert.deepEqual(rest, [], dated);
+		assert.equal(reason, `its path ${dated} holds the date ${date}; a new page under apps/ or domains/ is named for its subject with no date, so name it for what it covers, and put a dated record such as a study, run or job report in your session or agents/ folder`);
+	}
+	assert.deepEqual(pageWriteReasons(f.repo, 'domains/devops/ci-time/changes-since-10-19-promote.html', page, page), [], 'an edit of a dated page that exists passes');
+	assert.deepEqual(pageWriteReasons(f.repo, 'domains/devops/ci-time/promote.html', null, page), [], 'a path named for its subject passes');
+	assert.deepEqual(pageWriteReasons(f.repo, 'apps/crawler-v3/v3-10-workers.html', null, page), [], 'a version number is no date');
+	assert.deepEqual(pageWriteReasons(f.repo, 'experiments/2026-12-05-split-names/index.html', null, page), [], 'an experiment keeps its dated folder');
+});
+
 // 2026-11-05: the page API took the superseded domains/devops/production-runbook.html v74 with a source_ref on a README
 // heading only an uncommitted edit held, because the gate skipped history pages, and the precheck counted the page at once.
 test('the page API refuses a source_ref HEAD lacks on a superseded or experiment page, and keeps their <code> paths history', (t) => {
