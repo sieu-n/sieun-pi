@@ -38,6 +38,7 @@ HERE = Path(__file__).resolve().parent
 import sys as _sys
 _sys.path.insert(0, str(Path(__file__).resolve().parent))
 from caught_data import DATA, load_asks, refused_hosts, private  # the run data lives outside the repo (CAUGHT_SLOP_DATA)
+from used_checkout import carry
 TEMPLATE = DATA / "fixture-whole"
 ASKS = HERE / "asks.json"
 HISTORY_PACKS = DATA / "history-packs"
@@ -257,6 +258,11 @@ def main() -> int:
         # The chain's own last commit is no longer reachable; a repack drops it, so `git fsck` names no dangling commit.
         git(home, "repack", "-a", "-d", "-q")
 
+    # What a used checkout has beyond its tracked files (12-04): the output `svelte-kit sync` and the i18n compile leave in the real
+    # checkout, so a builder that lists an app folder finds .svelte-kit there. Ignored by git, and no file with a key value.
+    carried = carry(home, REAL)
+    left = {key: carried[key] for key in ("left_out_not_ignored", "left_out_holds_a_key") if carried[key]}
+    print(f"make-home: carried {carried['files']} generated files ({carried['bytes'] // 1000} kB)" + (f", left out {json.dumps(left)[:400]}" if left else ""), file=sys.stderr)
     print(home)
     if stood_in:
         print(f"make-home: stand-ins folded into the last commit: {' '.join(stood_in)}", file=sys.stderr)

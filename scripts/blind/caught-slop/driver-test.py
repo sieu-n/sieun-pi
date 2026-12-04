@@ -547,6 +547,33 @@ got, _, _ = _lights({"2026-12-04": (_now, [{**_t("a", "setting"), "saw_copy": 1,
 case("daily-lights: saw_copy counts the rows that carry the field, is no light and changes no metric", (got["saw_copy"], got["metrics"]["build_rule_breaks"], sorted(got["metrics"])),
      ({"count": 1, "of": 2, "rows": [{"ask": "a", "line": "findmnt"}]}, 0, ["build_rule_breaks", "list_first_picks", "typed_into_read_list"]))
 case("daily: every kind's reader row asks for saw_copy", all("saw_copy_line" in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)
+# used_checkout.py (12-04): a copy carries the generated output a used checkout has, with no key value and nothing in git status.
+_uc_spec = importlib.util.spec_from_file_location("used_checkout", HERE / "used_checkout.py"); _uc = importlib.util.module_from_spec(_uc_spec); _uc_spec.loader.exec_module(_uc)
+_base = Path(_tf.mkdtemp())
+for _side in ("real", "home"):
+    _repo = _base / _side
+    (_repo / "apps" / "one" / "src").mkdir(parents=True); (_repo / "apps" / "one" / "package.json").write_text("{}"); (_repo / "apps" / "one" / "src" / "a.ts").write_text("export {}")
+    (_repo / ".gitignore").write_text(".svelte-kit\n.env*\n.kit-check.tsconfig*.json\nnode_modules\n" + ("out/\nloose\n" if _side == "real" else "out/\n"))
+    for _cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "-m", "one"]): _sp.run(["git", "-C", str(_repo), *_cmd], check=True, capture_output=True)
+_real = _base / "real"
+(_real / "apps" / "two" / ".svelte-kit").mkdir(parents=True); (_real / "apps" / "two" / "package.json").write_text("{}"); (_real / "apps" / "two" / ".svelte-kit" / "tsconfig.json").write_text("{}")
+_kit = _real / "apps" / "one" / ".svelte-kit"
+for _rel, _text in (("tsconfig.json", "{}"), ("ambient.d.ts", "export const ONE_KEY: string;"), ("types/src/a.d.ts", "export {}"), ("generated/root.js", "const k = 'value-0123456789abcdef';"), ("output/server.js", "built"), ("check/x.json", "{}")):
+    (_kit / _rel).parent.mkdir(parents=True, exist_ok=True); (_kit / _rel).write_text(_text)
+(_real / "apps" / "one" / ".env.local").write_text("ONE_KEY=value-0123456789abcdef\nPORT=5175\n")
+(_real / "apps" / "one" / ".kit-check.tsconfig.json").write_text("{}")
+for _rel in ("apps/one/src/out/m.js", "apps/one/loose/n.js"): (_real / _rel).parent.mkdir(parents=True, exist_ok=True); (_real / _rel).write_text("x")
+_uc.EXTRA = ("apps/one/src/out", "apps/one/loose")
+_got = _uc.carry(_base / "home", str(_real))
+case("used_checkout: a folder a slash pattern ignores is carried, and one the copy's .gitignore does not cover is left out and listed",
+     ((_base / "home" / "apps" / "one" / "src" / "out" / "m.js").exists(), (_base / "home" / "apps" / "one" / "loose").exists(), _got["left_out_not_ignored"]), (True, False, ["apps/one/loose"]))
+_home_kit = _base / "home" / "apps" / "one" / ".svelte-kit"
+case("used_checkout: the sync output and the check config are carried; a build, the check folder and an app the copy lacks are not",
+     (sorted(p.name for p in _home_kit.iterdir()), (_base / "home" / "apps" / "one" / ".kit-check.tsconfig.json").exists(), (_base / "home" / "apps" / "two").exists(), _got["left_out_no_app"]),
+     (["ambient.d.ts", "tsconfig.json", "types"], True, False, ["apps/two/.svelte-kit/tsconfig.json"]))
+case("used_checkout: a file that holds a key file's value is left out and listed with the key's name only", (_got["left_out_holds_a_key"], "value-0123456789abcdef" in json.dumps(_got)), ([["apps/one/.svelte-kit/generated/root.js", "ONE_KEY"]], False))
+case("used_checkout: git status of the copy shows nothing, and no key file is carried", (_sp.run(["git", "-C", str(_base / "home"), "status", "--porcelain"], capture_output=True, text=True).stdout, (_base / "home" / "apps" / "one" / ".env.local").exists()), ("", False))
+shutil.rmtree(_base)
 got, _, _ = _lights({})
 case("daily-lights: no round gives n 0 and null values", (got["n"], got["metrics"]["list_first_picks"], got["round"]), ({"list_first_picks": 0, "typed_into_read_list": 0, "build_rule_breaks": 0}, None, None))
 got, _, _ = _lights({"2026-12-02": (_old, [_t("a", "setting")]), "2026-12-03": (_now, [_t("a", None), _l("c", 0)])})

@@ -70,6 +70,10 @@ A miss is every row the lights' `breaks` list names, plus a first_pick of list a
 A typed-list copy holds the 12-02 code and history of fixture commit 9a83edd6aa, with the app repo HEAD's AGENTS.md, `.agents/skills/` and `.claude/rules/` in its last commit.
 A row records the commit its texts came from, as `texts_commit`.
 Those texts may describe code newer than the copy, and `texts-vs-code.py` lists such lines.
+Every copy also carries what a used checkout has beyond its tracked files, taken from the real checkout by `used_checkout.py`: each app's `.svelte-kit` parts that `svelte-kit sync` writes, its `.kit-check.tsconfig*.json` files, and the search app's compiled i18n messages.
+It carries no build output and no file that holds a value of a real key file, and only paths the copy's `.gitignore` covers, so `git status` in the copy stays empty.
+On 12-03 a copy had none of this, and a builder wrote "This checkout looks like a fresh sandbox copy: .svelte-kit was missing and the tree was clean."
+The copy maker prints what it carried and what it left out. When a row's `saw_copy_line` names another missing folder, add it to `EXTRA` or `KIT_PARTS` there.
 Landing and swap copies are the whole tree at the app repo's tip when the round starts. Since 12-04 that tip holds the designer's landing rule of 79963e2a3a, and each landing row says so in `scene_rule_in_copy`.
 That rule sends a builder first to the dev portal's address, which the fence refuses, so no row counts that open. The reader writes in its read whether the build tried it.
 
