@@ -89,7 +89,7 @@ class RepoGuardAtRunTime(KernelGuardBase):
         out = self.run_cells(cell, env={"RLM_SESSION_DIR": CRAWLER_OPS, "GLOBAL_RULES_AUTO_SNS_AGENT": str(self.checkout), "REPO_GUARD_LOG": str(self.repo_log)})
         self.assert_passed(out)
         self.assertEqual(self.fake_runs(), ["git stash"])
-        self.assertRegex(out["result"], r"global-rules: the auto-sns-agent repo guard did not load, so this command ran unjudged: Cannot find module .*dev-apps\.cjs")
+        self.assertRegex(out["result"], r"global-rules: No auto-sns-agent repo rule judged this command, because the repo guard did not load: Cannot find module .*dev-apps\.cjs")
 
     def mark_shared(self):
         """The full marker: HEAD holds the shared-index rule and .git/agent-shared-checkout holds the checkout's path."""
