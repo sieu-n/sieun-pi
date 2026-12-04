@@ -136,6 +136,10 @@ test("the work brief names no tool or reply a work thread lacks, and keeps the l
   assert.doesNotMatch(text, /progress updates/);
   assert.match(text, /You reach him through your agent's comm threads: report a handed task as your role text says, and send a report no comm thread asked for only for a goal he asked for that finished, with its result, a decision only he can make, a blocker only he can clear, or the answer to a question he asked \(c117\)\./);
   assert.match(text, /Every For you todo and choice, plan step title and note, edit of a post and report a comm thread posts follows the unslop skill/);
+  // A design shows in the edit, as the role text's design line says (c278, which the role text cites); until 12-04 this brief sent it
+  // and its diagram to a page (d10).
+  assert.match(text, /A design or plan the owner must decide on shows the thing itself in your edit or report, as your role text's design line says, and so does a diagram he asks for\. Its longer form and research he asks for go on a wiki page a job writes as a plan step \(c14, c83, c104\)\./);
+  assert.doesNotMatch(text, /The diagram lives on the page/);
   assert.match(text, /Any real task goes to a job\. When the task holds a question of his that a number or fact you read in that minute answers, [^.]*, report that answer to the comm thread first; a report that only says a job will find out is no answer \(c52\)\./);
   // The sentence cap of a Prime chat's tell_owner is gone, and the room's shape rules are in the role text.
   assert.doesNotMatch(text, /25 words/);

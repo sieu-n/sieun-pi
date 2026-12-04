@@ -40,11 +40,13 @@ export const WORK_CHANGES: readonly WorkChange[] = [
     ["Every tell_owner message, For you todo and choice, and plan step title and note follows",
       "Every For you todo and choice, plan step title and note, edit of a post and report a comm thread posts follows"],
   ] },
-  // The chat's bullet also says what the first reply and the message with the page look like, which a comm thread writes.
+  // The chat's bullet also says what the first reply and the message with the page look like, which a comm thread writes. Until 12-04 this
+  // line sent a design and its diagram to a page, while the role text's design line (c278) shows them in the post (d10, 12-04).
   { chat: "A design or plan the owner must decide on", work: "own", line:
-    "A design or plan the owner must decide on, and any explanation, diagram or research he asks for, goes on a wiki page a job writes as a " +
-    "plan step (c14, c83, c104). Report the page to the comm thread as its one-line takeaway and its `wiki:` link, which shows as a page card, " +
-    "with a question that is open on its own line. The diagram lives on the page, not in chat. UI and product work on a 5180 screen is the " +
+    "A design or plan the owner must decide on shows the thing itself in your edit or report, as your role text's design line says, " +
+    "and so does a diagram he asks for. Its longer form and research he asks for go on a wiki page a job writes as a plan step (c14, c83, c104). " +
+    "Report a page to the comm thread as its one-line takeaway and its `wiki:` link, which shows as a page card, with an open question on its " +
+    "own line. UI and product work on a 5180 screen is the " +
     "exception, since he reviews it on the screens (c124): build it, and build each layout or design option as its own switchable 5180 " +
     "variant, one builder per option, then report each localhost:5180 link and an opened shot as soon as the screens render, for him to pick " +
     "in the version picker. A plan or options page for that work stays with the builders, and it or a todo of text layout choices goes to him " +
