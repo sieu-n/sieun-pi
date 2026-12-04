@@ -222,7 +222,7 @@ test("a refine run alone puts no update before an agent's next input", () => {
   assert.ok(update!.text.endsWith(HARNESS_DIGEST_DELTA_SUFFIX));
 });
 
-test("a job's digest shows 10 entries in full and the next 30 as title and 200 characters, with no refinement log or call contract, a comm root's drops only those two, and a work thread's keeps all of it", () => {
+test("a job's digest shows 10 entries in full and the next 30 as title and 200 characters, with no refinement log or call contract, and a comm or work root's drops only those two", () => {
   const local = join(dir, "job-digest", "harness");
   const minute = (n: number) => new Date(Date.parse("2026-11-29T00:00:00.000Z") + n * 60_000).toISOString();
   const entry = (id: string, title: string, content: string, n: number, scope: "local" | "global" = "local") => ({
@@ -247,8 +247,7 @@ test("a job's digest shows 10 entries in full and the next 30 as title and 200 c
   assert.equal(listed(whole).length, 40);
   assert.ok(listed(whole).filter(line => line.includes("note_")).every(line => /late fact \d+ sits past the cut\.$/.test(line)), "a work or comm thread reads every listed entry in full");
   assert.match(whole, /^- \+6 more; find them with `rlm\.harness\.search\("<topic words>", "memory"\)`$/m);
-  assert.match(whole, /^Call contract: /m);
-  assert.match(whole, /\nrecent refinements: 1\n- \[refine_1\] Add one memory/);
+  assert.doesNotMatch(whole, /recent refinements|refine_1|Call contract: /, "a work root reads no refinement log and no second copy of the call contract");
 
   const job = digest(true);
   assert.match(job, /^## Agent test agent's memory \(46 entries; the 40 that best match this task, the first 10 in full and the next 30 cut at 200 characters\)$/m);
@@ -268,11 +267,9 @@ test("a job's digest shows 10 entries in full and the next 30 as title and 200 c
   const dropped = whole.split("\n").filter(line => !job.split("\n").includes(line));
   assert.ok(dropped.every(line => /^## Agent|^- \[agent:|^- \+6 more|^Call contract: |^recent refinements: 1$|^- \[refine_1\] /.test(line)), dropped.join("\n"));
 
-  // A comm root reads the 40 entries in full as a work thread does, without the refinement log and the call contract.
+  // A comm root reads the same digest as a work root: the 40 entries in full, without the refinement log and the call contract.
   const comm = digest(false, true);
-  assert.deepEqual(listed(comm), listed(whole));
-  assert.doesNotMatch(comm, /recent refinements|refine_1|Call contract: /);
-  assert.deepEqual(whole.split("\n").filter(line => !comm.split("\n").includes(line)).filter(line => !/^Call contract: |^recent refinements: 1$|^- \[refine_1\] /.test(line)), []);
+  assert.equal(comm, whole);
   const commRoot = nextDelivery({ state, flags, recent: [], agent: "test agent", memoryDir: local, comm: true, input: ["hello"], delivered: [], after: 0, now: Date.parse(minute(60)) });
   assert.equal(commRoot?.text, digestPrefix("test agent") + comm + HARNESS_DIGEST_SUFFIX);
 
@@ -295,6 +292,30 @@ test("a job's digest shows 10 entries in full and the next 30 as title and 200 c
   const plain = formatDigest(mergedHarnessState(s.agentDir, s.local), flags, undefined, undefined, true).split("\n");
   assert.ok(prime.some(line => line.startsWith("Call contract: ")) && prime.some(line => line.startsWith("- [refine_")));
   assert.deepEqual(plain, prime.slice(0, prime.findIndex(line => /^recent refinements: \d+$/.test(line)) - 1).filter((line, index, all) => !line.startsWith("Call contract: ") && !all[index - 1]?.startsWith("Call contract: ")));
+});
+
+test("an agent's thread ranks no global prompt entry whose title cites a correction id, and a Prime chat ranks all of them", () => {
+  const local = join(dir, "cited-prompts", "harness");
+  const entry = (id: string, kind: "memory" | "prompt", title: string, scope: "local" | "global") => ({
+    id, kind, title, content: `${title} holds.`, path: "policy", scope, reference: {}, arguments: {}, metadata: {}, source: "test",
+    created_at: "2026-12-04T00:00:00.000Z", updated_at: "2026-12-04T00:00:00.000Z", version: 1,
+  });
+  putMemory(local, [entry("own_note", "memory", "The agent's own note", "local")]);
+  const prompts = {
+    cited: entry("cited", "prompt", "Never copy the repo to run a test or check (policy/tests, c193, v1)", "global"),
+    two_cited: entry("two_cited", "prompt", "Owner replies: one dry, plain answer sentence (c18+c104)", "global"),
+    plain: entry("plain", "prompt", "Search session logs with rg from bash", "global"),
+    sha: entry("sha", "prompt", "The vendored copy differs from cc6abc7c5 when the digest code changed", "global"),
+  };
+  const memoryCited = entry("memory_cited", "memory", "Every limit is a soft cap (c98)", "global");
+  const state = { schema: 1, entries: { prompt: prompts, memory: { memory_cited: memoryCited }, skill: {}, subagent: {} }, refinements: [] };
+  const flags = digestFlags(PRIME_TOOLS, [{ name: "refine" }]);
+  const ids = (text: string) => (text.match(/^- \[global:[^\]]+\]/gm) ?? []).map(line => line.slice(10, -1)).sort();
+  for (const [job, comm] of [[false, false], [false, true], [true, false]]) {
+    const agent = formatDigest(state, flags, "test agent", { dir: local, query: [] }, job, comm);
+    assert.deepEqual(ids(agent), ["memory_cited", "plain", "sha"], `job ${job}, comm ${comm}: a memory entry and a prompt entry that cite no id stay`);
+  }
+  assert.deepEqual(ids(formatDigest(state, flags)), ["cited", "memory_cited", "plain", "sha", "two_cited"]);
 });
 
 test("the digest and its update are Prime's own bytes for the same global and local entries", () => {
