@@ -43,6 +43,9 @@ test("the brief opens with Prime's lines and the owner's words, and names the bo
   assert.ok(brief.includes('httpx.post("http://h/api/threads/W1/job-steer", json={"job": job_name, "text": text, "from": "check-in vent 07:00"}'));
   assert.ok(brief.includes(CHECK_IN_REPORT));
   assert.ok(brief.includes("`[check-in]` note"));
+  assert.ok(brief.includes("When nothing needs the agent, send nothing."));
+  // pi-host's rootJobGuideline says this once for every duty and check-in job (d10 12-04).
+  assert.ok(!brief.includes("final answer stays in this job"));
 });
 
 test("the precheck asks for a target, a push step and each stuck step, and an owned goal or a held step is not due", () => {
