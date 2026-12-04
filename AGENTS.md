@@ -2,7 +2,7 @@
 
 This repository owns the custom Prime Agent setup. Runtime credentials, account stores, logs, session history and learned memories stay outside Git.
 
-Use the root build, check and apply commands. Do not change the live setup from a worker. Only the coordinating session applies it after isolated-profile verification.
+Use the root commands `npm run check` and `npm run build:all`. A new box gets its profile from `sieun-pi plan` and `sieun-pi apply` (`scripts/cli.mjs`), as `docs/install.md` shows.
 
 The pool runs from an installed copy, not from this checkout. A change under `packages/pi-pool` or `legacy/prime/pi-pool-extension` is live only after you commit it and run `/usr/bin/python3 -B packages/pi-pool/install.py`; `install.py rollback` undoes the last install. Never edit files under `~/.config/pi-pool` or `~/.local/share/pi-pool`.
 
