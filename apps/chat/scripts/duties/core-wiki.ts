@@ -38,11 +38,23 @@ export interface Row {
   path: string; title: string | null; writer: string; writer_raw: string | null; last_change: string | null;
   verdict: Verdict; kind: string; why: string; move_to: { where: string; path: string } | null; cause_hint: string | null;
   read_at: string; first_seen_leftover: string | null; told_at: string | null;
+  /** The agent that moves the page: the writer when it is a sw factory agent, else the agent that owns the folder, else "unassigned". */
+  mover: string;
 }
 export interface Ledger { at: string; pages: number; round?: { at: string; dir: string; planned: number; read: number; missing: string[] }; rows: Row[] }
 export interface LivePage { path: string; title: string | null; updated: number | undefined; stub: boolean }
 
 const ms = (iso: string | null | undefined): number => (iso ? Date.parse(iso) : NaN);
+
+/**
+ * Who moves a leftover. Many core pages were written by a Prime chat, an old session stamped "agent" or straight to disk, and none of those
+ * runs a tidy, so such a page goes to the agent that owns its folder in `<dir>/audit/folder-owners.json` (the longest matching prefix).
+ */
+export function moverOf(path: string, writer: string, agents: ReadonlySet<string>, owners: Readonly<Record<string, string>>): string {
+  if (agents.has(writer)) return writer;
+  const prefix = Object.keys(owners).filter(folder => path.startsWith(`${folder}/`)).sort((a, b) => b.length - a.length)[0];
+  return prefix ? owners[prefix]! : "unassigned";
+}
 
 /** "api-portal (6fad56ba-...:283916)" is api-portal; a bare name such as "wiki-dream" stays; no author is unknown. */
 export const writerSlug = (author: string | null | undefined): string => author?.trim().split(/\s+\(/)[0]?.trim() || "unknown";
@@ -76,7 +88,7 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
   const metrics = { leftovers: leftovers.length, leftovers_not_tidied: old.length, pages_without_verdict: unread.length };
   const n = { leftovers: pages.length, leftovers_not_tidied: leftovers.length || pages.length, pages_without_verdict: pages.length };
   const byWriter = new Map<string, number>();
-  for (const row of leftovers) byWriter.set(row.writer, (byWriter.get(row.writer) ?? 0) + 1);
+  for (const row of leftovers) byWriter.set(row.mover ?? row.writer, (byWriter.get(row.mover ?? row.writer) ?? 0) + 1);
   const writers = [...byWriter].sort((a, b) => b[1] - a[1]).map(([writer, count]) => `${writer} ${count}`).join(", ");
   const first = light(labels[0]!, metrics.leftovers, "<=", 0, "", n.leftovers);
   return {
@@ -87,7 +99,7 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
     ],
     metrics, n,
     flagged: [
-      ...leftovers.map(row => ({ kind: "leftover", item: row.path, excerpt: `${row.writer}: ${row.kind}, ${row.why} Move to ${row.move_to?.where ?? "?"} ${row.move_to?.path ?? ""}`.trim() })),
+      ...leftovers.map(row => ({ kind: "leftover", item: row.path, excerpt: `${row.mover ?? row.writer}: ${row.kind}, ${row.why} Move to ${row.move_to?.where ?? "?"} ${row.move_to?.path ?? ""}`.trim() })),
       ...unread.slice(0, 50).map(page => ({ kind: "no_verdict", item: page.path, excerpt: byPath.has(page.path) ? "changed or older than the full pass since its last read" : "never read" })),
     ],
     info: { round_at: ledger!.round?.at ?? ledger!.at, round_age_h: Math.round(age * 10) / 10, live_pages: pages.length, stubs: live!.length - pages.length },
@@ -136,7 +148,8 @@ export interface ReadRow { path: string; title?: string | null; writer?: string;
  * The ledger after a round: each row a reader wrote replaces the old one, a row whose page left the core wiki (moved, archived, deleted)
  * drops out, and a leftover keeps the day it was first seen and first listed for its writer. `missing` names planned paths no reader wrote.
  */
-export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], planned: readonly string[], live: readonly LivePage[], at: string, dir: string): Ledger {
+export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], planned: readonly string[], live: readonly LivePage[], at: string, dir: string,
+  agents: ReadonlySet<string> = new Set(), owners: Readonly<Record<string, string>> = {}): Ledger {
   const pages = seen(live);
   const livePaths = new Set(pages.map(page => page.path));
   const rows = new Map((old?.rows ?? []).map(row => [row.path, row]));
@@ -147,23 +160,25 @@ export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], pl
     const before = rows.get(one.path);
     const leftover = one.verdict === "leftover";
     const wasLeftover = before?.verdict === "leftover";
+    const writer = writerSlug(one.writer_raw ?? one.writer ?? before?.writer_raw);
     rows.set(one.path, {
       path: one.path, title: one.title ?? before?.title ?? null,
-      writer: writerSlug(one.writer_raw ?? one.writer ?? before?.writer_raw), writer_raw: one.writer_raw ?? one.writer ?? before?.writer_raw ?? null,
+      writer, writer_raw: one.writer_raw ?? one.writer ?? before?.writer_raw ?? null,
       last_change: one.last_change ?? before?.last_change ?? null, verdict: one.verdict, kind: one.kind ?? "", why: one.why ?? "",
       move_to: leftover ? one.move_to ?? null : null, cause_hint: leftover ? one.cause_hint ?? null : null, read_at: at,
       first_seen_leftover: leftover ? (wasLeftover ? before!.first_seen_leftover : at) : null,
       told_at: leftover ? (wasLeftover ? before!.told_at ?? at : at) : null,
+      mover: moverOf(one.path, writer, agents, owners),
     });
   }
   const kept = [...rows.values()].filter(row => livePaths.has(row.path)).sort((a, b) => a.path.localeCompare(b.path));
   return { at, pages: pages.length, round: { at, dir, planned: planned.length, read: got.size, missing: planned.filter(path => !got.has(path)) }, rows: kept };
 }
 
-/** Leftovers per writer, for the post to the owner and each agent's tidy. */
-export const byWriter = (ledger: Ledger): Record<string, { leftovers: number; pages: number }> => {
-  const out: Record<string, { leftovers: number; pages: number }> = {};
-  for (const row of ledger.rows) { const one = (out[row.writer] ??= { leftovers: 0, pages: 0 }); one.pages += 1; if (row.verdict === "leftover") one.leftovers += 1; }
+/** Leftovers per writer and per mover, for the post to the owner and each agent's tidy. */
+export const byAgent = (ledger: Ledger, key: "writer" | "mover"): Record<string, { leftovers: number; files: number }> => {
+  const out: Record<string, { leftovers: number; files: number }> = {};
+  for (const row of ledger.rows) { const one = (out[row[key]] ??= { leftovers: 0, files: 0 }); one.files += 1; if (row.verdict === "leftover") one.leftovers += 1; }
   return out;
 };
 
@@ -231,10 +246,13 @@ if (isMain(import.meta.url)) {
     if (!plan) { process.stderr.write(`core-wiki: no plan.json in ${roundArg}\n`); process.exit(2); }
     const rowsDir = join(roundArg, "rows");
     const read = readdirSync(rowsDir).filter(name => name.endsWith(".json")).flatMap(name => readJson<{ rows?: ReadRow[] }>(join(rowsDir, name))?.rows ?? []);
-    const next = mergeRound(ledger, read, plan.planned, await livePages(server), new Date().toISOString(), roundArg);
+    const roster = await getJson(`${server}/api/agents`) as { agents?: { id: string }[] };
+    const agents = new Set((roster.agents ?? []).map(agent => agent.id.replace(/^ag_/, "")));
+    const owners = readJson<Record<string, string>>(join(dir, "audit", "folder-owners.json")) ?? {};
+    const next = mergeRound(ledger, read, plan.planned, await livePages(server), new Date().toISOString(), roundArg, agents, owners);
     writeAtomic(join(roundArg, "rows.json"), next);
     writeAtomic(ledgerFile, next);
-    writeAtomic(join(dir, "audit", "by-agent.json"), { at: next.at, writers: byWriter(next) });
+    writeAtomic(join(dir, "audit", "by-agent.json"), { at: next.at, writers: byAgent(next, "writer"), movers: byAgent(next, "mover") });
     writeAtomic(leftoversFile, { at: next.at, rows: next.rows.filter(row => row.verdict === "leftover") });
     process.stdout.write(`${next.rows.length} rows, ${next.rows.filter(row => row.verdict === "leftover").length} leftovers, ${next.round!.missing.length} planned paths with no row\n`);
     if (next.round!.missing.length) process.stdout.write(`${next.round!.missing.join("\n")}\n`);

@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chunkPaths, coreLights, FULL_PASS_DAYS, type Ledger, type LivePage, mergeRound, planPaths, type Row, writerSlug } from "../../scripts/duties/core-wiki.ts";
+import { chunkPaths, coreLights, FULL_PASS_DAYS, type Ledger, type LivePage, mergeRound, moverOf, planPaths, type Row, writerSlug } from "../../scripts/duties/core-wiki.ts";
 
 const now = Date.parse("2026-12-06T00:00:00Z");
 const iso = (hoursAgo: number) => new Date(now - hoursAgo * 3_600_000).toISOString();
@@ -13,7 +13,7 @@ const page = (path: string, updatedHoursAgo = 100, stub = false): LivePage => ({
 const row = (path: string, verdict: Row["verdict"], readHoursAgo = 10, extra: Partial<Row> = {}): Row => ({
   path, title: path, writer: "api-portal", writer_raw: "api-portal (t:1)", last_change: null, verdict, kind: verdict === "leftover" ? "survey" : "current reference",
   why: "w.", move_to: verdict === "leftover" ? { where: "writer folder", path: "agents/api-portal/notes/x.html" } : null, cause_hint: null,
-  read_at: iso(readHoursAgo), first_seen_leftover: verdict === "leftover" ? iso(readHoursAgo) : null, told_at: verdict === "leftover" ? iso(readHoursAgo) : null, ...extra,
+  read_at: iso(readHoursAgo), first_seen_leftover: verdict === "leftover" ? iso(readHoursAgo) : null, told_at: verdict === "leftover" ? iso(readHoursAgo) : null, mover: "api-portal", ...extra,
 });
 const ledger = (rows: Row[], hoursAgo = 10): Ledger => ({ at: iso(hoursAgo), pages: rows.length, round: { at: iso(hoursAgo), dir: "r", planned: rows.length, read: rows.length, missing: [] }, rows });
 
@@ -67,8 +67,9 @@ test("merge keeps a leftover's first-seen and told days, drops pages that left t
     { path: "apps/a/s.html", verdict: "leftover", writer: "api-portal (t:9)", kind: "survey", why: "w.", move_to: { where: "writer folder", path: "agents/api-portal/notes/s.html" } },
     { path: "apps/a/n.html", verdict: "leftover", writer: "unknown", kind: "job report", why: "w." },
     { path: "apps/a/bad.html", verdict: "maybe" },
-  ], ["apps/a/s.html", "apps/a/n.html", "apps/a/q.html"], [page("apps/a/s.html"), page("apps/a/n.html"), page("apps/a/q.html")], at, "r2");
-  assert.deepEqual(next.rows.map(one => [one.path, one.writer, one.first_seen_leftover, one.told_at]), [["apps/a/n.html", "unknown", at, at], ["apps/a/s.html", "api-portal", iso(30), iso(30)]]);
+  ], ["apps/a/s.html", "apps/a/n.html", "apps/a/q.html"], [page("apps/a/s.html"), page("apps/a/n.html"), page("apps/a/q.html")], at, "r2", new Set(["api-portal"]), { apps: "crawler-guy", "apps/a": "search-product-misc" });
+  assert.deepEqual(next.rows.map(one => [one.path, one.writer, one.mover, one.first_seen_leftover, one.told_at]), [["apps/a/n.html", "unknown", "search-product-misc", at, at], ["apps/a/s.html", "api-portal", "api-portal", iso(30), iso(30)]]);
+  assert.equal(moverOf("projects/x/a.html", "prime", new Set(["api-portal"]), { apps: "crawler-guy" }), "unassigned");
   assert.deepEqual(next.round!.missing, ["apps/a/q.html"]);
   assert.equal(writerSlug("wiki-dream"), "wiki-dream");
   assert.equal(writerSlug(null), "unknown");
