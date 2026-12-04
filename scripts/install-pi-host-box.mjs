@@ -13,7 +13,8 @@
  * 2. It boots the release on a temp socket with temp session, data and durable dirs, and asks `durable_threads` there. When the box runs
  *    pi-host-relay, it also starts the release's relay with the node of the relay's unit or plist, on 127.0.0.1 scratch ports in front of that
  *    temp socket, and asks `/v1/health`. It then has the release build a prompt for each thread kind (`promptBootCheck`). Any of the three
- *    failing leaves `current` and both services as they were.
+ *    failing leaves `current` and both services as they were. The first two wait while the staged process moves (`waitWhileMoving`), so a
+ *    loaded box waits longer and a stuck or exited one fails early.
  * 3. It writes the unit or plist, points `current` at the release and restarts the service a few seconds later from a detached process, so
  *    a pi-host thread that runs this command can still answer before its host restarts. Durable threads resume after the restart.
  * 4. On Linux it starts the release's tests in a unit of their own, pi-host-tests-<sha7>-<time>: the pi-host test files that reach a file
@@ -34,7 +35,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createConnection, createServer } from "node:net";
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -270,6 +271,63 @@ function request(socket, command, timeoutMs) {
   });
 }
 
+/** The CPU seconds of `ps -o cputime=`, such as `0:01.50` or `1:02:03.25` on macOS. */
+export const psCpuSeconds = text => text.trim().split(":").reduce((sum, part) => sum * 60 + Number(part), 0);
+
+/**
+ * The CPU seconds `pid` has used over all its threads, or undefined once it is gone. Linux reads utime and stime from /proc in USER_HZ, which
+ * is 100 on every Linux ABI; macOS has no /proc and asks ps.
+ */
+export function cpuSeconds(pid, platform = process.platform) {
+  if (platform === "linux") {
+    const stat = readText(`/proc/${pid}/stat`);
+    if (stat === undefined) return undefined;
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return (Number(fields[11]) + Number(fields[12])) / 100;
+  }
+  const out = spawnSync("ps", ["-o", "cputime=", "-p", String(pid)], { encoding: "utf8" }).stdout?.trim();
+  return out ? psCpuSeconds(out) : undefined;
+}
+
+const sizeOf = path => { try { return statSync(path).size; } catch { return 0; } };
+const tailOf = path => (readText(path) ?? "").slice(-3000);
+
+/** No CPU time and no log line for this long means stuck: the boot that failed at load 430 on 12-05 logged loop stalls every few seconds. */
+export const STALL_MS = 60_000;
+/** Outer bound for a child that keeps moving, sized for load 500: at load 430 on 12-05 a 3 s test of the release took 243 s, and a boot takes 2 to 15 s at rest. */
+export const OUTER_MS = 20 * 60_000;
+
+/**
+ * Calls `probe` every 250 ms until it returns, while `child` runs and moves, so a slow box waits and a stuck child fails. A probe that throws
+ * means not yet, and its message is the last state the failure names. Throws when the child exits, when its CPU time and its log stop growing
+ * for `stallMs`, or after `outerMs`, naming the wall and CPU seconds waited and the log's tail.
+ */
+export async function waitWhileMoving({ child, log, name, where, probe, stallMs = STALL_MS, outerMs = OUTER_MS, platform = process.platform }) {
+  const started = Date.now();
+  const cpuAtStart = cpuSeconds(child.pid, platform) ?? 0;
+  let cpu = cpuAtStart;
+  let size = sizeOf(log);
+  let movedAt = started;
+  let last = "no answer";
+  const exited = new Promise(done => { if (child.exitCode !== null || child.signalCode !== null) done(); else child.once("exit", done); });
+  const spent = () => `waited ${((Date.now() - started) / 1000).toFixed(1)} s wall, ${(cpu - cpuAtStart).toFixed(2)} s of its CPU`;
+  for (;;) {
+    if (child.exitCode !== null || child.signalCode !== null) throw new Error(`${name} exited ${child.exitCode ?? child.signalCode} during the boot check: ${last}; ${spent()}\n${tailOf(log)}`);
+    let answer;
+    try { answer = await Promise.race([probe(), exited.then(() => undefined)]); } catch (error) { last = error.message; }
+    if (answer !== undefined) return answer;
+    const nowCpu = cpuSeconds(child.pid, platform);
+    const nowSize = sizeOf(log);
+    if ((nowCpu !== undefined && nowCpu > cpu) || nowSize > size) movedAt = Date.now();
+    cpu = nowCpu ?? cpu;
+    size = nowSize;
+    if (child.exitCode !== null || child.signalCode !== null) continue;
+    if (Date.now() - movedAt > stallMs) throw new Error(`${name} did not answer ${where}: it used no CPU and wrote no log for ${stallMs / 1000} s; last: ${last}; ${spent()}\n${tailOf(log)}`);
+    if (Date.now() - started > outerMs) throw new Error(`${name} did not answer ${where} within the ${outerMs / 1000} s bound: ${last}; ${spent()}\n${tailOf(log)}`);
+    await Promise.race([new Promise(done => setTimeout(done, 250)), exited]);
+  }
+}
+
 /** The node binary pi-host-relay runs with on this box, read from its unit or plist; undefined when the box runs no relay. */
 export function relayNode(home = homedir(), platform = process.platform) {
   const file = platform === "darwin" ? join(home, "Library/LaunchAgents/com.sieun.pi-host-relay.plist") : join(home, ".config/systemd/user/pi-host-relay.service");
@@ -304,22 +362,13 @@ export async function relayBootCheck(release, node, piHostSocket, dir) {
   const child = spawn(node, [join(release, "components/prime-relay/agents/main.ts"), config], { cwd: release, env, stdio: ["ignore", fd, fd] });
   const started = Date.now();
   try {
-    let last = "no answer";
-    // Plain node linked main.ts's whole graph in 1.8 s on us-metal02 on 11-23; a relay that loads at all listens well inside this.
-    while (Date.now() - started < 60_000) {
-      if (child.exitCode !== null || child.signalCode !== null) throw new Error(`pi-host-relay exited ${child.exitCode ?? child.signalCode} during the boot check:\n${readFileSync(log, "utf8").slice(-3000)}`);
-      try {
-        const health = await fetch(`http://127.0.0.1:${port}/v1/health`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5_000) });
-        const body = await health.json();
-        if (health.ok && body.daemon === "answering") {
-          await fetch(`http://127.0.0.1:${chatProxyPort}/`, { signal: AbortSignal.timeout(5_000) });
-          return { ms: Date.now() - started };
-        }
-        last = `/v1/health answered ${health.status} ${JSON.stringify(body)}`;
-      } catch (error) { last = error.message; }
-      await new Promise(done => setTimeout(done, 250));
-    }
-    throw new Error(`pi-host-relay did not answer /v1/health on 127.0.0.1:${port} within 60 s: ${last}\n${readFileSync(log, "utf8").slice(-3000)}`);
+    return await waitWhileMoving({ child, log, name: "pi-host-relay", where: `/v1/health on 127.0.0.1:${port}`, probe: async () => {
+      const health = await fetch(`http://127.0.0.1:${port}/v1/health`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5_000) });
+      const body = await health.json();
+      if (!health.ok || body.daemon !== "answering") throw new Error(`/v1/health answered ${health.status} ${JSON.stringify(body)}`);
+      await fetch(`http://127.0.0.1:${chatProxyPort}/`, { signal: AbortSignal.timeout(5_000) });
+      return { ms: Date.now() - started };
+    } });
   } finally {
     child.kill("SIGTERM");
     await new Promise(done => { if (child.exitCode !== null || child.signalCode !== null) done(); else { child.once("exit", done); setTimeout(() => { child.kill("SIGKILL"); done(); }, 15_000); } });
@@ -341,24 +390,16 @@ async function bootCheck(release, node, home, chatUrl, relay) {
   const child = spawn(node, args, { cwd: join(release, "packages"), env: { ...env, ...serviceEnv(home, node, chatUrl), PI_HOST_RLM: "0" }, stdio: ["ignore", fd, fd] });
   const started = Date.now();
   try {
-    let lastError;
-    while (Date.now() - started < 120_000) {
-      if (child.exitCode !== null) throw new Error(`pi-host exited ${child.exitCode} during the boot check:\n${readFileSync(log, "utf8").slice(-3000)}`);
-      if (existsSync(socket)) {
-        let answered;
-        try {
-          const { response } = await request(socket, { type: "durable_threads" }, 30_000);
-          if (!response.success) throw new Error(`durable_threads failed: ${response.error}`);
-          answered = { ms: Date.now() - started, threads: response.data.threads.length };
-        } catch (error) { lastError = error; }
-        if (answered) return relay ? { ...answered, relay: await relayBootCheck(release, relay, socket, dir) } : answered;
-      }
-      await new Promise(done => setTimeout(done, 250));
-    }
-    throw new Error(`pi-host did not answer on ${socket} within 120 s: ${lastError?.message ?? "no socket"}\n${readFileSync(log, "utf8").slice(-3000)}`);
+    const answered = await waitWhileMoving({ child, log, name: "pi-host", where: `on ${socket}`, probe: async () => {
+      if (!existsSync(socket)) throw new Error("no socket");
+      const { response } = await request(socket, { type: "durable_threads" }, 30_000);
+      if (!response.success) throw new Error(`durable_threads failed: ${response.error}`);
+      return { ms: Date.now() - started, threads: response.data.threads.length };
+    } });
+    return relay ? { ...answered, relay: await relayBootCheck(release, relay, socket, dir) } : answered;
   } finally {
     child.kill("SIGTERM");
-    await new Promise(done => { if (child.exitCode !== null) done(); else { child.once("exit", done); setTimeout(() => { child.kill("SIGKILL"); done(); }, 15_000); } });
+    await new Promise(done => { if (child.exitCode !== null || child.signalCode !== null) done(); else { child.once("exit", done); setTimeout(() => { child.kill("SIGKILL"); done(); }, 15_000); } });
     closeSync(fd);
     rmSync(dir, { recursive: true, force: true });
   }
