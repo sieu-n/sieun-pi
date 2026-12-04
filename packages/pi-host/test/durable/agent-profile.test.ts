@@ -538,7 +538,9 @@ test("a design he asks for shows in the post: a proposed row of values that were
   for (const room of ["dm_vent", "ch_1a2b3c4d"]) {
     const text = commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM);
     assert.ok(text.includes("\n- When he asks you to propose a design, the answer shows the design in the post at any length (\"elaborate..? slop slop\", c278): the table with one example row marked as proposed and built of values you read, a real example of each concept, what action saves a row and a ```mermaid diagram. A row you show as saved comes from a real read.\n"), "the design line, whole and on its own line");
-    assert.ok(text.includes("This replaces c104's line that an explanation goes on a wiki page. A diagram or explanation he asks for goes in the post, and so does a design, as the design line above says (c278)."));
+    assert.ok(text.includes("one short sentence beside it. A diagram or explanation he asks for goes in the post, and so does a design, as the design line above says (c278)."));
+    // c104 in the ledger says this itself since 12-04, so a line that claims to replace part of it would contradict it (d10, 12-04).
+    assert.doesNotMatch(text, /replaces c104/);
     assert.doesNotMatch(text, /only a design or plan he must decide on goes on a page/);
     // In p530's blind after arm all 3 first replies still added a fact and a pick, as the hand-over line asked, so that line says it too.
     assert.ok(text.includes("a fact you know now when the look found one. For a design ask, that sentence is the whole first reply, and its question ends the answer."));
