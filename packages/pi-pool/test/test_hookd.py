@@ -388,8 +388,11 @@ class Hookd(unittest.TestCase):
                 with open(f"/proc/{pid}/status") as f:
                     mask = next(line.split()[1] for line in f if line.startswith("SigCgt:"))
             except FileNotFoundError:
-                mask = subprocess.run(["ps", "-o", "sigcatch=", "-p", str(pid)], capture_output=True, text=True,
-                                      timeout=WAIT).stdout.strip() or "0"
+                done = subprocess.run(["ps", "-o", "sigcatch=", "-p", str(pid)], capture_output=True, text=True, timeout=WAIT)
+                # macOS ps has no caught-signal keyword (it answers "keyword not found"), so the 12-04 Mac install failed here.
+                if done.returncode != 0 and "keyword" in done.stderr:
+                    self.skipTest("ps shows no caught-signal mask on this system")
+                mask = done.stdout.strip() or "0"
             if int(mask, 16) & (1 << (signal.SIGTERM - 1)):
                 return
             self.assertLess(time.monotonic(), deadline, "the client never set its SIGTERM handler")

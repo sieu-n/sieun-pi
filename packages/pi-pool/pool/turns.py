@@ -577,8 +577,11 @@ def run_remote_wake(dest, tree):
     """`pi-pool wake-slot --each <tree>` on the machine at `dest`, whose turn queue and Prime hold the tree's sessions: their
     {session: woke}, else {tree: what went wrong}."""
     import shlex
-    script = ('PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" /usr/bin/python3 -B "$HOME/.config/pi-pool/bin/pi-pool" '
-              "wake-slot --each " + shlex.quote(tree))
+    # Prime installs its launcher in ~/.local/share/prime-agent/bin, which no ssh command's PATH holds. Until 12-04 every wake on the
+    # Mac answered "no prime-agent" (478 since 11-26): d2's probe 01a24199 was booked into claude-virev19's 15:14Z cell at 15:08:53Z,
+    # its wake found no prime-agent, and it slept until it asked again at 15:20:14Z.
+    script = ('PATH="$HOME/.local/share/prime-agent/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" /usr/bin/python3 -B '
+              '"$HOME/.config/pi-pool/bin/pi-pool" wake-slot --each ' + shlex.quote(tree))
     try:
         done = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", dest, script], capture_output=True, text=True,
                               timeout=WAKE_LEASE_SEC)

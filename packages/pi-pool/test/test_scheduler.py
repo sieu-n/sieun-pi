@@ -1,6 +1,6 @@
 """The admission scheduler (sched.decide, rules R1-R7 in pool/sched.py and the README).
 Each test names the rule it guards; it fails when that rule is taken out."""
-import collections, contextlib, dataclasses, io, json, math, os, tempfile, time, unittest, unittest.mock
+import collections, contextlib, dataclasses, io, json, math, os, subprocess, tempfile, time, unittest, unittest.mock
 
 from fixture_isolation import isolate_test_module
 from test_core import CFG, KEY, NOW, account, vend, vend_record
@@ -1624,6 +1624,27 @@ class BookOnRead(unittest.TestCase):
         self.assertEqual(sent, [("mac", "mac-tree")], "the Mac tree's wake runs on the Mac")
         self.assertEqual(asked, ["here"], "only this machine's tree is woken here")
         self.assertEqual(tried[0], ("mac-tree", {"mac-sub": "park"}))
+
+    def test_a_wake_over_ssh_finds_prime_in_its_install_folder(self):
+        """12-04 on the Mac: an ssh command's PATH holds no ~/.local/share/prime-agent/bin, so every wake there answered "no
+        prime-agent" (478 since 11-26). d2's probe 01a24199 was booked into a 15:14Z cell at 15:08:53Z and slept until 15:20:14Z."""
+        with tempfile.TemporaryDirectory() as home:
+            stub = os.path.join(home, ".config", "pi-pool", "bin", "pi-pool")
+            prime = os.path.join(home, ".local", "share", "prime-agent", "bin", "prime-agent")
+            for path, body in ((stub, "import json, shutil, sys\nwoke = 'timer' if shutil.which('prime-agent') else 'no prime-agent'\n"
+                                      "print(json.dumps({'tried': [{'tree': sys.argv[-1], 'woke': {'sub': woke}}]}))\n"),
+                               (prime, "#!/bin/sh\nexit 0\n")):
+                os.makedirs(os.path.dirname(path))
+                with open(path, "w") as f:
+                    f.write(body)
+                os.chmod(path, 0o755)
+            real = subprocess.run
+
+            def ssh(cmd, **kw):
+                self.assertEqual(cmd[0], "ssh")
+                return real(["/bin/sh", "-c", cmd[-1]], env={"HOME": home, "PATH": "/usr/bin:/bin"}, **kw)
+            with unittest.mock.patch.object(turns_mod.subprocess, "run", ssh):
+                self.assertEqual(turns_mod.run_remote_wake("mac", "tree-a"), {"sub": "timer"})
 
     def test_a_tree_woken_with_each_does_not_stop_the_wake_of_the_trees_after_it(self):
         turns = {"working": {}, "queued": {}, "owner": {}, "lead": [], "kept": {}}
