@@ -144,7 +144,7 @@ export function nextDelivery(input: {
   memoryDir?: string;
   /** The root of an agent's job thread, whose full digest is a job's (`formatDigest`). */
   job?: boolean;
-  /** The root of an agent's comm thread, whose digest goes without the refinement log and the call contract (`formatDigest`). */
+  /** The root of an agent's comm thread, whose digest goes without the refinement log, the call contract and the refine line (`formatDigest`). */
   comm?: boolean;
   /** Whether the request this input starts finds the cache gone (`cache-shape.ts` coldAt). */
   cold?: boolean;
@@ -398,6 +398,16 @@ function jobLines(lines: readonly string[]): string[] {
   return kept.filter((line, index) => !line.startsWith("Call contract: ") && !(line === "" && kept[index - 1]?.startsWith("Call contract: ")));
 }
 
+/**
+ * Prime's line on when to call `refine.run()`, which a comm root goes without, with the blank line after it: in the 14 days to 12-05 the 94
+ * comm threads ran 0 `refine.run(` cells in 7,914 requests, and role step 18 has a comm thread save a lesson with `rlm.harness` (d10,
+ * ~/work/d10-261205/room-comm-crawler-guy.md).
+ */
+const REFINE_WHEN = /^When to call `await refine\.run\(\)`: /;
+function commLines(lines: readonly string[]): string[] {
+  return lines.filter((line, index) => !REFINE_WHEN.test(line) && !(line === "" && REFINE_WHEN.test(lines[index - 1] ?? "")));
+}
+
 /** The agent's memory store (`memory.sqlite` in its harness folder) and the texts its block ranks entries by. */
 export type AgentMemory = { dir: string; query: MemoryQuery };
 
@@ -417,8 +427,8 @@ const CITES_CORRECTION = /\bc\d+\b/;
  * entries that cite a correction id (`CITES_CORRECTION`); `rlm.harness.search` still finds them.
  *
  * A job (`job`: a child conversation, or the root of an agent's job thread) gets the shorter digest of `jobLines` and `JOB_FULL_ENTRIES`.
- * The root of a comm thread (`comm`) and the root of a work thread get `jobLines` with every agent entry in full. A Prime chat (no
- * `agent`) keeps the whole digest.
+ * The root of a comm thread (`comm`) and the root of a work thread get `jobLines` with every agent entry in full, and a comm root also
+ * goes without the refine line (`commLines`). A Prime chat (no `agent`) keeps the whole digest.
  */
 export function formatDigest(state: HarnessState, options: Parameters<typeof formatHarnessStateForPrompt>[1] & {}, agent?: string, memory?: AgentMemory, job = false, comm = false): string {
   const prime = (from: HarnessState): string[] => {
@@ -426,7 +436,7 @@ export function formatDigest(state: HarnessState, options: Parameters<typeof for
     // A comm root drops both parts too: 91 comm threads ran 0 refine.run or rlm.spawn cells in 6,772 requests to 12-02 (~/work/d10-261202b/comm-digest-use.py).
     // So does a work root: work roots named a refinement id in 0 tool calls of 53,792 requests to 12-04, and their base prompt holds the
     // call contract as "RLM-native call contract:" (d10, ~/work/d10-261204/work-vent.md finding 4).
-    return job || comm || agent ? jobLines(lines) : lines;
+    return comm ? commLines(jobLines(lines)) : job || agent ? jobLines(lines) : lines;
   };
   if (!agent) return prime(state).join("\n").trim();
   const own: HarnessEntry[] = [];

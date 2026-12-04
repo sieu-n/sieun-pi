@@ -222,7 +222,7 @@ test("a refine run alone puts no update before an agent's next input", () => {
   assert.ok(update!.text.endsWith(HARNESS_DIGEST_DELTA_SUFFIX));
 });
 
-test("a job's digest shows 10 entries in full and the next 30 as title and 200 characters, with no refinement log or call contract, and a comm or work root's drops only those two", () => {
+test("a job's digest shows 10 entries in full and the next 30 as title and 200 characters, with no refinement log or call contract, a work root's drops only those two, and a comm root's also the refine line", () => {
   const local = join(dir, "job-digest", "harness");
   const minute = (n: number) => new Date(Date.parse("2026-11-29T00:00:00.000Z") + n * 60_000).toISOString();
   const entry = (id: string, title: string, content: string, n: number, scope: "local" | "global" = "local") => ({
@@ -267,9 +267,11 @@ test("a job's digest shows 10 entries in full and the next 30 as title and 200 c
   const dropped = whole.split("\n").filter(line => !job.split("\n").includes(line));
   assert.ok(dropped.every(line => /^## Agent|^- \[agent:|^- \+6 more|^Call contract: |^recent refinements: 1$|^- \[refine_1\] /.test(line)), dropped.join("\n"));
 
-  // A comm root reads the same digest as a work root: the 40 entries in full, without the refinement log and the call contract.
+  // A comm root reads a work root's digest without the refine line: the 40 entries in full, without the refinement log and the call contract.
   const comm = digest(false, true);
-  assert.equal(comm, whole);
+  assert.match(whole, /^When to call `await refine\.run\(\)`: .*\n\n/m);
+  assert.equal(comm, whole.replace(/^When to call `await refine\.run\(\)`: .*\n\n/m, ""));
+  assert.doesNotMatch(comm, /When to call|\n\n\n/);
   const commRoot = nextDelivery({ state, flags, recent: [], agent: "test agent", memoryDir: local, comm: true, input: ["hello"], delivered: [], after: 0, now: Date.parse(minute(60)) });
   assert.equal(commRoot?.text, digestPrefix("test agent") + comm + HARNESS_DIGEST_SUFFIX);
 
