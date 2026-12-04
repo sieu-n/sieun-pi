@@ -2,7 +2,7 @@
 // through GeoNode, 64 on staging for 16.2 MB and 68 on prod for 14.6 MB. The run now asks for the stored answer first.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildRequest, jobRequest, probe, storedFirst, unstored, type Operation, type ProbeRequest } from "../scripts/duties/portal-parity.ts";
+import { buildRequest, jobRequest, probe, storedFirst, storedOnly, unstored, type Operation, type ProbeRequest } from "../scripts/duties/portal-parity.ts";
 
 const liveRead: Operation = { parameters: [
   { name: "handle", in: "query", required: true, example: "nike" },
@@ -41,4 +41,15 @@ test("a 404 not_cached goes out once more without the stored input, and any othe
   sent.length = 0;
   await storedFirst(send, unstored(request), "docs example");
   assert.deepEqual(sent, ["?handle=nike"]);
+});
+
+// 12-04: other readers refresh page 1 live through the day, so the stored page 1's cursor is new each run and its page 2 never stored;
+// 12 page 2 reads went live on prod for 8.67 MB.
+test("a page 2 that finds nothing stored reads as not reached, and any other page 2 answer stays as it is", () => {
+  const missed = storedOnly({ op: "GET /v1/x page 2", verdict: "portal", status: 404, ms: 260, code: "not_cached", note: "page 2 with its own cursor" });
+  assert.equal(missed.verdict, "unprobed");
+  assert.equal(missed.status, 0);
+  assert.equal(missed.ms, 0);
+  const broken = { op: "GET /v1/x page 2", verdict: "portal" as const, status: 500, ms: 300, code: "internal", note: "page 2 with its own cursor" };
+  assert.equal(storedOnly(broken), broken);
 });

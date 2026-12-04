@@ -509,6 +509,17 @@ export async function storedFirst<A extends ProbeResult>(send: (request: ProbeRe
 }
 
 /**
+ * A page 2 answer of 404 not_cached as a page the run did not reach, which leaves page 1's verdict. Page 2 is read stored only, because
+ * other readers refresh page 1 live through the day (Crawler guy's endpoint-health and platform-parity duties, 12-03), so the cursor of
+ * the stored page 1 is new each day and its page 2 is never stored: at 12-04 00:00Z the page 2 reads that fell back to a live read were
+ * 12 of 36 live reads and 8.67 of 13.92 MB on prod, and 10 of 36 and 3.69 of 6.18 MB on staging.
+ */
+export function storedOnly<A extends ProbeResult>(answer: A): A {
+  if (answer.status !== 404 || answer.code !== NOT_CACHED) return answer;
+  return { ...answer, verdict: "unprobed", status: 0, ms: 0, note: `${answer.note}: nothing stored for this cursor, so page 2 is not read live` };
+}
+
+/**
  * The portal's code for the crawler's 503 fleet_exhausted: every logged-in reader the crawler may spend on the read is busy
  * (apps/api-portal/src/lib/server/gateway.ts), so the fix is in the crawler's reader fleet, not the portal.
  */
@@ -1119,8 +1130,9 @@ async function probeEnv(target: ProbeTarget, routes: readonly Route[]): Promise<
     }
     return result;
   };
-  const call = async (org: Org, op: string, request: ProbeRequest, note: string): Promise<Answer> => {
-    const result = await storedFirst((sent, said) => againOnRetry(() => once(org, op, sent, said)), request, note);
+  const call = async (org: Org, op: string, request: ProbeRequest, note: string, orLive = true): Promise<Answer> => {
+    const send = (sent: ProbeRequest, said: string) => againOnRetry(() => once(org, op, sent, said));
+    const result = orLive ? await storedFirst(send, request, note) : storedOnly(await send(request, note));
     if (!target.spend) return result;
     const costUsd = money((result.body as { meta?: { cost?: unknown } } | null)?.meta?.cost);
     target.spend.usd += costUsd;
@@ -1210,7 +1222,7 @@ async function probeEnv(target: ProbeTarget, routes: readonly Route[]): Promise<
     const gap = answer.verdict === "ok" && answer.status === 200 ? bodyGap(operation, answer.body) : null;
     const result = gap ? { ...answer, verdict: "portal" as const, code: "body_shape", note: `${answer.note}: ${gap}` } : answer;
     const next = result.verdict === "ok" ? nextPage(operation, result.body) : null;
-    if (next) pageTwoRuns.push(call(org, `${op} page 2`, pageTwoRequest(request, next), `page 2 with its own ${next.param}`)
+    if (next) pageTwoRuns.push(call(org, `${op} page 2`, pageTwoRequest(request, next), `page 2 with its own ${next.param}`, false)
       .then(second => { pageTwo.set(op, second); }));
     return result;
   }));
@@ -1251,7 +1263,7 @@ async function probeEnv(target: ProbeTarget, routes: readonly Route[]): Promise<
     const fedRequest = { ...request, query: { ...request.query, ...Object.fromEntries(Object.entries(values).filter(([name]) => documented.has(name))) } };
     const result = await call(org, op, fedRequest, `${chain.what} from this run's ${chain.from} answer`);
     const next = result.verdict === "ok" ? nextPage(operation, result.body) : null;
-    if (next) pageTwo.set(op, await call(org, `${op} page 2`, pageTwoRequest(fedRequest, next), `page 2 with its own ${next.param}`));
+    if (next) pageTwo.set(op, await call(org, `${op} page 2`, pageTwoRequest(fedRequest, next), `page 2 with its own ${next.param}`, false));
     return result;
   }));
   const mediaUrl = firstMediaUrl([...phase1, ...fed].filter(result => result.verdict === "ok").map(result => result.body));
