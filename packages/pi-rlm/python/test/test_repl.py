@@ -162,7 +162,14 @@ class ReplTest(unittest.TestCase):
             os.mkfifo(park)
             with open(os.path.join(tmp, "asyncio.py"), "w") as fake_asyncio:
                 fake_asyncio.write(f"import os\nos.read(os.open({park!r}, os.O_RDONLY), 1)\n")
-            repl = ReplProcess(env={"PYTHONPATH": tmp + os.pathsep + SRC})
+            # A runner started as a background job of a non-interactive sh has
+            # SIGINT at SIG_IGN, and a kernel that inherits it keeps ignoring the
+            # Ctrl-C, so spawn it with the default disposition.
+            previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+            try:
+                repl = ReplProcess(env={"PYTHONPATH": tmp + os.pathsep + SRC})
+            finally:
+                signal.signal(signal.SIGINT, previous)
             self.addCleanup(repl.close)
             self.assertEqual(repl.ready()[0]["event"], "ready")
             with open(park, "wb"):
@@ -1056,6 +1063,7 @@ class ReplTest(unittest.TestCase):
                 "await asyncio.sleep(0.05)"
             ),
         }
+        mime = "application/vnd.prime-agent.bash-activity+json"
         for label, snippet in snippets.items():
             with self.subTest(label=label):
                 command = f"printf {label}"
@@ -1066,9 +1074,29 @@ class ReplTest(unittest.TestCase):
                 events += self.repl.execute(
                     f"as-completed-{label}-probe", "await asyncio.sleep(0.05)"
                 )
+                # The notifier sends its notice (or decides on none) only after printf is
+                # reaped, which took over a second at load 400; its last act is the
+                # activity event with active False, so read until that event. It waits
+                # for the host's reply, so answer a notice that came inside the cells first.
+                for event in events:
+                    if event.get("event") == "host_request":
+                        reply_ok(self.repl, event)
+                activity = next(
+                    event["data"][mime]["id"]
+                    for event in events
+                    if event.get("data", {}).get(mime, {}).get("active") is True
+                )
+                seen = self._activity_until(
+                    events,
+                    activity,
+                    lambda item: item.get("active") is False and "detached" not in item,
+                    60,
+                )
+                self.assertTrue(
+                    any(item.get("active") is False and "detached" not in item for item in seen),
+                    f"no final activity event for {command!r} in 60 s",
+                )
                 requests = [event for event in events if event.get("event") == "host_request"]
-                for request in requests:
-                    reply_ok(self.repl, request)
                 self.assertEqual(len(requests), 1)
                 self.assertEqual(requests[0]["data"]["type"], "bash.completed")
                 self.assertEqual(requests[0]["data"]["command"], command)
@@ -1105,15 +1133,21 @@ class ReplTest(unittest.TestCase):
         # reached 18 GB and macOS swap 31 of 32 GB before the kernel was stopped.
         events = self.repl.execute(
             "awaited-release",
-            "from rlm import bash\nimport asyncio, gc, weakref\n"
+            "from rlm import bash\nimport asyncio, gc, time, weakref\n"
             "refs = []\n"
             "for _ in range(5):\n"
             "    handle = bash('printf released')\n"
             "    refs.append(weakref.ref(handle))\n"
             "    assert (await handle).output == 'released'\n"
             "    del handle\n"
-            "await asyncio.sleep(0.05)\n"
+            # A handle stays referenced after its await until the shell exits and the
+            # reaper thread hands back to the loop, which took longer than a fixed 50 ms
+            # at box load 400; poll the release itself, bounded well inside the cell.
+            "deadline = time.monotonic() + 20\n"
             "gc.collect()\n"
+            "while any(ref() is not None for ref in refs) and time.monotonic() < deadline:\n"
+            "    await asyncio.sleep(0.01)\n"
+            "    gc.collect()\n"
             "sum(ref() is not None for ref in refs)",
         )
         self.assertEqual(one(events, "result")["text"], "0")
@@ -2343,6 +2377,13 @@ class RestoreApplyShieldTest(unittest.TestCase):
 
         from rlm.repl import _restore_state
 
+        # Own the SIGINT handler instead of inheriting it: a runner started as a
+        # background job of a non-interactive sh (`pytest ... &`) inherits SIG_IGN,
+        # Python then never installs default_int_handler, and raise_signal below
+        # raised nothing, so the test failed on how it was launched.
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
+
         real_loads = dill.loads
         calls = {"n": 0}
 
@@ -2448,7 +2489,11 @@ class RestoreApplyShieldTest(unittest.TestCase):
     def test_handler_restored_and_no_interrupt_bleed(self):
         from rlm.repl import _restore_state
 
-        original = signal.getsignal(signal.SIGINT)
+        # Set the raising handler here: a pytest started with `&` from a non-interactive sh
+        # inherits SIGINT as SIG_IGN, and then the last raise_signal below proves nothing.
+        original = signal.default_int_handler
+        previous = signal.signal(signal.SIGINT, original)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
         with tempfile.TemporaryDirectory() as tmp:
             path = self._write_snapshot(tmp, {"a": 1, "b": 2})
             ns = self.SigintOnNthSet(fire_on=1)
@@ -2952,6 +2997,13 @@ def _alive(pid: int) -> bool:
     return raw[raw.rindex(b")") + 2 :].split()[0] != b"Z"
 
 
+def _sigkill_sent(pid: int) -> bool:
+    """True once SIGKILL is pending on pid, before the process has had a CPU to die on."""
+    with open(f"/proc/{pid}/status") as f:
+        masks = [int(line.split()[1], 16) for line in f if line.startswith(("SigPnd:", "ShdPnd:"))]
+    return any(mask & (1 << (signal.SIGKILL - 1)) for mask in masks)
+
+
 @unittest.skipUnless(sys.platform.startswith("linux") and _member_cgroup(os.getpid()) is not None, "needs Linux cgroup v2")
 class DetachedHandoffTest(unittest.TestCase):
     MIME = "application/vnd.prime-agent.bash-activity+json"
@@ -2984,13 +3036,19 @@ class DetachedHandoffTest(unittest.TestCase):
         )
         leader, service = (int(part) for part in one(events, "result")["text"].strip("()").split(","))
         self.addCleanup(self.kill_pids, [service, leader])
-        deadline = time.monotonic() + 10
+        # The kernel reports the group detached only after a scan of every /proc
+        # entry, run off the loop with backoff. At load 560 on us-metal02 one scan
+        # took 4.9 s, so wait for the event itself under a bound no scan reaches.
+        started = time.monotonic()
+        deadline = started + 120
         detached = any(event.get("data", {}).get(self.MIME, {}).get("detached") for event in events)
-        while not detached and time.monotonic() < deadline:
-            event = repl.read_event(timeout=max(0.01, deadline - time.monotonic()))
+        while not detached:
+            try:
+                event = repl.read_event(timeout=max(0.01, deadline - time.monotonic()))
+            except TimeoutError:
+                self.fail(f"no detached bash activity for the service group in {time.monotonic() - started:.0f} s")
             self.events.append(event)
             detached = bool(event.get("data", {}).get(self.MIME, {}).get("detached"))
-        self.assertTrue(detached)
         return leader, service
 
     @staticmethod
@@ -3201,8 +3259,10 @@ class DetachedHandoffTest(unittest.TestCase):
         os.chmod(path, 0)
         self.addCleanup(os.chmod, path, 0o600)
         repl.shutdown()
-        time.sleep(0.3)
+        # The kernel sends its group SIGKILL before it answers the shutdown, and
+        # Linux marks SIGKILL pending at once, so this holds with no wait.
         self.assertTrue(_alive(service))
+        self.assertFalse(_sigkill_sent(service))
         self.assertTrue(self.latest(leader)["active"])
 
 
