@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { docsIsScalar, probeRows, proxyStopped, rowUptime, uptimeMetrics } from "../scripts/duties/portal-uptime.ts";
+import { STOPPED_QUERY, UPTIME_QUERY, docsIsScalar, proxyStopped, readProm, rowUptime, uptimeLights, uptimeMetrics } from "../scripts/duties/portal-uptime.ts";
 
 const UP = [{ labels: { target: "crawler_health" }, value: 1 }, { labels: { target: "crawler_schema" }, value: 1 }, { labels: { target: "portal_openapi" }, value: 1 }, { labels: { target: "portal_auth" }, value: 1 }];
 const ANSWERS = { up: UP, uptime: UP, age: UP.map(series => ({ ...series, value: 60 })), p90: [{ labels: { target: "portal_openapi" }, value: 400 }], lastDown: [] };
@@ -83,16 +83,17 @@ test("a Convex outage that stops the probe cron reads as skipped rounds and a st
 });
 
 // 12-03 d5 row duties-overlap: d1 sent its own unknown-key call while the Convex probe's portal_auth target sent the same call every minute.
-test("the key check is the Convex portal_auth row: a failed newest row counts down and lowers the 24 h uptime", () => {
+test("the key check is the Convex portal_auth target: a failing api_probe_up counts down and its failed minutes lower the 24 h uptime", () => {
   const minute = 60_000;
   const now = 24 * 60 * minute;
   const rows = ["crawler_health", "crawler_schema", "portal_openapi", "portal_auth"].flatMap(target =>
-    Array.from({ length: 24 * 60 + 1 }, (_, index) => ({ target, ok: !(target === "portal_auth" && index < 3), createdAt: now - index * minute, ...target === "portal_auth" && index < 3 ? { errorClass: "auth_unavailable" } : {} })));
+    Array.from({ length: 24 * 60 }, (_, index) => ({ target, ok: !(target === "portal_auth" && index < 3), createdAt: now - index * minute })));
   const read = rowUptime(rows, now);
-  assert.equal(read.rowUp.find(series => series.labels.target === "portal_auth")?.value, 0);
-  const output = uptimeMetrics({ ...ANSWERS, up: read.rowUp, uptime: read.uptime, lastDown: read.lastDown }, now);
+  const up = UP.map(series => series.labels.target === "portal_auth" ? { ...series, value: 0 } : series);
+  const output = uptimeMetrics({ ...ANSWERS, up, uptime: read.uptime, lastDown: read.lastDown }, now);
   assert.equal(output.metrics.probes_down_now, 1);
   assert.ok(output.metrics.probe_uptime_24h_pct! < 100);
+  assert.equal(output.lastEventAt?.probe_uptime_24h_pct, now);
   assert.match(output.flagged!.find(row => row.kind === "down")!.excerpt, /portal_auth fails now/);
 });
 
@@ -101,39 +102,79 @@ test("d1 sends no request the Convex probe already sends: its only api.virev.ai 
   assert.deepEqual([...new Set(source.match(/https:\/\/api\.virev\.ai[\w/.?=&%-]*\w/g))], ["https://api.virev.ai/docs"]);
 });
 
-// 12-03 (d5 health-probes-in-convex): prod Convex kept the probe history as 59,477 rows; the history is now the probe's result lines in otel.otel_logs.
-test("the probe read takes the 24 h of result lines ch-ro prints and judges them as rows", async () => {
-  const minute = 60_000;
-  const now = 24 * 60 * minute;
-  const line = (target: string, ok: boolean, at: number, errorClass = "") => JSON.stringify({ createdAt: at, target, ok, errorClass });
-  const stdout = ["crawler_health", "crawler_schema", "portal_openapi", "portal_auth"].flatMap(target =>
-    Array.from({ length: 24 * 60 }, (_, index) => line(target, !(target === "portal_auth" && index === 7), now - index * minute, target === "portal_auth" && index === 7 ? "auth_unavailable" : "")))
-    .concat(line("portal_instagram_profile", false, now, "proxy_provider_down")).join("\n") + "\n";
-  const asked: string[] = [];
-  const rows = await probeRows(now, async sql => { asked.push(sql); return stdout; });
-  assert.equal(asked.length, 1);
-  assert.ok(asked[0]!.includes(String(now - 24 * 60 * minute)) && asked[0]!.includes(String(now)));
-  const read = rowUptime(rows, now);
-  assert.deepEqual(read.uptime.filter(series => series.value < 1).map(series => series.labels.target), ["portal_auth"]);
-  assert.deepEqual(read.lastDown.map(series => [series.labels.target, series.value]), [["portal_auth", (now - 7 * minute) / 1000]]);
-  assert.deepEqual(proxyStopped(rows), ["portal_instagram_profile"]);
-  assert.equal(rows.find(row => row.target === "crawler_health")!.errorClass, undefined);
+/** A Grafana ds/query stand-in for the prod Prometheus: UPTIME_QUERY answers one point per target per minute from `minuteValue`, every
+ *  other range query answers no series, STOPPED_QUERY answers `errorInfo`, and the instant probe queries answer the ANSWERS values. */
+const promFake = (minuteValue: (target: string, at: number) => number | undefined, errorInfo: { target: string; error: string }[] = []) =>
+  async (query: Record<string, unknown>, span?: { from: number; to: number }) => {
+    const frame = (labels: Record<string, string>, points: [number, number][]) =>
+      ({ schema: { fields: [{ name: "Time" }, { name: "Value", labels }] }, data: { values: [points.map(point => point[0]), points.map(point => point[1])] } });
+    if (query.range) {
+      if (query.expr !== UPTIME_QUERY || !span) return [];
+      return TARGET_NAMES.map(target => {
+        const points: [number, number][] = [];
+        for (let at = Math.floor(span.from / 60_000) * 60_000; at <= span.to; at += 60_000) {
+          const value = minuteValue(target, at);
+          if (value !== undefined) points.push([at, value]);
+        }
+        return frame({ target }, points);
+      });
+    }
+    if (query.expr === STOPPED_QUERY) return errorInfo.map(({ target, error }) => frame({ target, error }, [[0, 1]]));
+    const expr = String(query.expr);
+    const instant = expr.startsWith("quantile_over_time") ? ANSWERS.p90 : expr.startsWith("api_probe_age_seconds") ? ANSWERS.age : UP;
+    return instant.map(series => frame(series.labels, [[0, series.value]]));
+  };
+const TARGET_NAMES = ["crawler_health", "crawler_schema", "portal_openapi", "portal_auth"];
+const NOW = 1_796_400_030_000;
+
+// 12-04: prod Convex wrote no '[healthProbe] result' line because the commit that logs them was not promoted, and d1's uptime light read
+// "not measured" while Prometheus held all 1,440 passing scrapes of each of the four targets.
+test("a full day of passing Prometheus minutes reads 100% uptime over 5,760 rounds, never not measured", async () => {
+  const { answers, stopped } = await readProm(promFake(() => 1), NOW);
+  assert.deepEqual(stopped, []);
+  const output = uptimeMetrics(answers, NOW);
+  assert.equal(output.metrics.probe_uptime_24h_pct, 100);
+  assert.equal(output.n.probe_uptime_24h_pct, 5760);
+  assert.equal(output.flagged!.some(row => row.excerpt.includes("api_probe")), false);
+  const light = uptimeLights(output)[0]!;
+  assert.equal(light.value, "100%");
+  assert.equal(light.color, "green");
 });
 
-test("a result line without a target fails the read instead of reading as a down round", async () => {
-  await assert.rejects(probeRows(1, async () => JSON.stringify({ createdAt: 1, target: "", ok: false, errorClass: "" })), /without target/);
+// On 10-29 the docker move on us-metal01 stopped the crawler and the estate Prometheus from 02:55 to 05:01Z; avg_over_time skipped the gap and read 99.92%.
+test("minutes with no scrape and failed minutes both lower the uptime, per target, and the newest one is the light's event time", async () => {
+  const holeEnd = NOW - 60 * 60_000;
+  const { answers } = await readProm(promFake((target, at) => {
+    if (target.startsWith("crawler") && at > holeEnd - 127 * 60_000 && at <= holeEnd) return undefined;
+    return target === "portal_auth" && at > NOW - 3 * 60_000 ? 0 : 1;
+  }), NOW);
+  const uptime = answers.uptime as { labels: Record<string, string>; value: number }[];
+  assert.deepEqual(uptime.map(series => [series.labels.target, Math.round(series.value * 1440)]), [["crawler_health", 1313], ["crawler_schema", 1313], ["portal_openapi", 1440], ["portal_auth", 1437]]);
+  const output = uptimeMetrics(answers, NOW);
+  assert.ok(output.metrics.probe_uptime_24h_pct! < 100);
+  assert.deepEqual(output.flagged!.filter(row => row.kind === "uptime").map(row => row.excerpt.split(" ")[3]), ["crawler_health", "crawler_schema", "portal_auth"]);
+  assert.equal(output.lastEventAt?.probe_uptime_24h_pct, Math.floor(NOW / 60_000) * 60_000);
+});
+
+test("a failed range read leaves the uptime not measured with its error, and the instant reads still count", async () => {
+  const fake = promFake(() => 1);
+  const { answers } = await readProm(async (query, span) => { if (query.range) throw new Error("Grafana HTTP 502: bad gateway"); return fake(query, span); }, NOW);
+  const output = uptimeMetrics(answers, NOW);
+  assert.equal(output.metrics.probe_uptime_24h_pct, -1);
+  assert.equal(output.metrics.probes_down_now, 0);
+  assert.equal(uptimeLights(output)[0]!.value, "not measured");
+  assert.ok(output.flagged!.some(row => row.kind === "source_error" && row.excerpt.includes("HTTP 502")));
 });
 
 // 11-23: portal_instagram_profile failed every round with 503 proxy_provider_down while the owner stopped crawling (c230), and probes_down_now read 1.
-test("a target the owner stopped for the lapsed proxy is flagged proxy_stopped and not counted down", () => {
-  const rows = [
-    { target: "portal_instagram_profile", ok: false, errorClass: "proxy_provider_down", createdAt: 2 },
-    { target: "portal_auth", ok: false, errorClass: "upstream_error", createdAt: 2 },
-    { target: "crawler_health", ok: false, errorClass: "proxy_provider_down", createdAt: 1 },
-    { target: "crawler_health", ok: true, createdAt: 2 },
+test("a target the owner stopped for the lapsed proxy is flagged proxy_stopped and not counted down", async () => {
+  const errorInfo = [
+    { labels: { target: "portal_instagram_profile", error: "proxy_provider_down" }, value: 1 },
+    { labels: { target: "portal_auth", error: "upstream_error" }, value: 1 },
   ];
-  const stopped = proxyStopped(rows);
+  const stopped = proxyStopped(errorInfo);
   assert.deepEqual(stopped, ["portal_instagram_profile"]);
+  assert.deepEqual((await readProm(promFake(() => 1, [{ target: "portal_live_tiktok", error: "proxy_provider_down" }]), NOW)).stopped, ["portal_live_tiktok"]);
   const up = [...UP, { labels: { target: "portal_instagram_profile" }, value: 0 }];
   const output = uptimeMetrics({ ...ANSWERS, up }, 0, {}, undefined, undefined, stopped);
   assert.equal(output.metrics.probes_down_now, 0);

@@ -90,7 +90,7 @@ test("the env files are compared at main and at dev/sieun", () => {
 
 // On 10-29 the docker move on us-metal01 stopped the crawler and the estate Prometheus together from 02:55 to 05:01Z. The prod Convex
 // probe rows held 127 failed rounds per crawler target, and avg_over_time(api_probe_up[24h]) read 99.92% because it skips a gap.
-test("the 24 h uptime counts every Convex probe row, so an outage with no Prometheus scrape still lowers it (10-29 docker move)", () => {
+test("the 24 h uptime judges every minute of the day, so 127 failed minutes lower it (10-29 docker move)", () => {
   const now = 1_793_251_200_000;
   const rows = [];
   for (let minute = 1; minute <= 1440; minute++) {
@@ -108,7 +108,7 @@ test("the 24 h uptime counts every Convex probe row, so an outage with no Promet
   assert.equal(output.lastEventAt?.probe_uptime_24h_pct, now - 61 * 60_000 + 1);
 });
 
-test("a target with no probe row in 24 h has no uptime series, so the duty flags it missing", () => {
+test("a target with no probe minute in 24 h has no uptime series, so the duty flags it missing", () => {
   const { uptime } = rowUptime([{ target: "portal_openapi", ok: true, createdAt: 5 }], 10);
   assert.deepEqual(uptime.map(series => series.labels.target), ["portal_openapi"]);
   const output = uptimeMetrics({ ...ANSWERS, uptime }, 0);

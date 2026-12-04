@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
-import { GRAFANA as GRAFANA_VENT, SOURCE_DEADLINE_MS, grafanaClient, readGrafanaAuth } from "./estate-reads.ts";
+import { type DsQuery, PROM, SOURCE_DEADLINE_MS, grafanaClient, promInstant, promRange, readGrafanaAuth } from "./estate-reads.ts";
 import { BoxBrowser } from "./box-browser.ts";
 import { type DocsSendRead, docsSend, docsSendVerdict } from "./portal-docs-send.ts";
 import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
@@ -14,14 +14,14 @@ import { type Refusal, type SearchProbe, readRefusals, refusalVerdict, searchVer
 
 /**
  * The api portal vp chat's "Portal stays up" precheck (`node --import tsx scripts/duties/portal-uptime.ts`). No model call.
- * It reads the prod api probe gauges from Prometheus through prod Vent to Grafana's ds/query on obs.virev.ai (uid estate_prometheus, estate-reads.ts GRAFANA), the way
+ * It reads the prod api probe gauges from Prometheus through prod Vent to Grafana's ds/query on obs.virev.ai (uid estate_prometheus, estate-reads.ts PROM.prod), the way
  * auto-sns-agent scripts/duties/crawler/crawler-pipeline.mjs does. The Convex cron "api health probe" (apps/virev-demo/convex/apiPortal/healthProbe.ts)
  * probes crawler /health, crawler /health/schema and the portal's /openapi.json every minute (every 5 min before auto-sns-agent 2e687fa79) and its
  * live reads, portal_instagram_profile every 5th minute and the other networks every 15th (p243, 2026-11-27). The uptime, skipped rounds and row
  * age read only TARGETS, so the minutes a live read skips never count as down or stale. Prometheus scrapes the result every 60 s
  * from job api-portal-health with the label env="production" (labels checked on 2026-10-12: env, instance, job, target).
- * The 24 h uptime and its newest failed round come from the probe's own result lines instead, which convex-prod's log stream writes to
- * ClickHouse otel.otel_logs (probeRows), so a gap in the Prometheus scrapes cannot hide a failed round.
+ * The 24 h uptime and its newest failed round come from the same Prometheus, one point per target per minute (UPTIME_QUERY), and a minute
+ * with no scrape counts as a failed round (rowUptime), so a gap in the scrapes cannot hide an outage.
  * The run makes no GET of its own that the Convex probe already makes: portal_openapi reads /openapi.json and portal_auth sends the
  * unknown-key call (auto-sns-agent convex/apiPortal/healthProbe.ts). A stopped Convex stops that cron too, and then the row age and the
  * skipped rounds turn red, so a second direct view of those two URLs adds nothing.
@@ -53,8 +53,6 @@ import { type Refusal, type SearchProbe, readRefusals, refusalVerdict, searchVer
  */
 
 const REPO = process.env.LLM_WIKI_REPO || join(homedir(), "Documents/Github/auto-sns-agent");
-const GRAFANA = `${GRAFANA_VENT}/api/ds/query`;
-const PROM_UID = "estate_prometheus";
 export const PUBLIC_DOCS = "https://api.virev.ai/docs";
 /**
  * What the server-rendered /docs holds when it is the Scalar reference (p110): the stylesheet chunk of ApiDocsExplorer, which bundles
@@ -98,27 +96,14 @@ export const UNMEASURED_PCT = -1;
 export const TARGETS = ["crawler_health", "crawler_schema", "portal_openapi", "portal_auth"] as const;
 const SEL = 'env="production",job="api-portal-health"';
 /**
- * The 24 h uptime and the newest failed round come from the probe's result lines, not from Prometheus. On 10-29 the docker move on
- * us-metal01 stopped the crawler and the estate Prometheus beside it from 02:55 to 05:01Z, the probe's own record held 127 failed rounds per
- * crawler target, and avg_over_time(api_probe_up[24h]) still read 99.92% because it skips a gap with no scrapes. Each probe call logs one
- * `[healthProbe] result {json}` line (auto-sns-agent convex/apiPortal/healthProbe.ts resultLine), and the Convex log stream writes it to
- * otel.otel_logs. measured: the stream held a runProbes run in 10,077 of the 10,080 minutes from 11-26 to 12-02 (read 12-03 02:50Z).
- */
-export const PROBE_LINE = "[healthProbe] result";
-/** Bytes ch-ro may print. measured: prod ran recordProbe 9,003 times in the 24 h to 12-03 03:00Z, so a day is about 9,000 JSONEachRow lines of
- *  about 90 bytes, 0.8 MB, near execFile's 1 MiB default. */
-const PROBE_OUTPUT_BYTES = 16 * 1024 * 1024;
-/**
- * The crawler's answer when the owner stopped every crawl because the paid proxy lapsed (owner rule c230, 2026-11-20). A target whose newest
- * row failed with it is a read the owner stopped, not an outage, so probes_down_now does not count it. measured: every
+ * The crawler's answer when the owner stopped every crawl because the paid proxy lapsed (owner rule c230, 2026-11-20). A target whose last
+ * probe failed with it is a read the owner stopped, not an outage, so probes_down_now does not count it. measured: every
  * portal_instagram_profile row on prod on 2026-11-23 06:59Z failed with HTTP 503 and this class.
  */
 export const PROXY_STOPPED = "proxy_provider_down";
-/** The targets whose newest row failed with PROXY_STOPPED. */
-export function proxyStopped(rows: readonly ProbeRow[]): string[] {
-  const newest = new Map<string, ProbeRow>();
-  for (const row of rows) if ((newest.get(row.target)?.createdAt ?? -1) < row.createdAt) newest.set(row.target, row);
-  return [...newest.values()].filter(row => !row.ok && row.errorClass === PROXY_STOPPED).map(row => row.target).sort();
+/** The targets whose last probe failed with PROXY_STOPPED, from api_probe_error_info (STOPPED_QUERY), which Convex exports for a failed target only. */
+export function proxyStopped(errorInfo: readonly Series[]): string[] {
+  return [...new Set(errorInfo.filter(series => series.labels.error === PROXY_STOPPED && series.labels.target).map(series => series.labels.target!))].sort();
 }
 const DAY_MS = 24 * 3_600_000;
 /** The PromQL per measure. `age` adds the time since the last scrape, so a scrape that stopped still ages the probe. */
@@ -128,24 +113,38 @@ export const QUERIES = {
   p90: `quantile_over_time(0.9, api_probe_latency_ms{${SEL},target="portal_openapi"}[24h])`,
 } as const;
 export type QueryName = keyof typeof QUERIES;
-/** Every measure: the Prometheus queries plus the four read from the Convex probe rows. */
-export type Measure = QueryName | "uptime" | "lastDown" | "rowUp" | "rowAge";
+/**
+ * One point per TARGETS target per minute over the 24 h, 0 when any scrape in that minute failed. measured: on 12-04 each of the four
+ * targets had 1,441 points one minute apart over 24 h with this query, and on 11-08 a range read of portal_openapi showed its 6 missed
+ * scrapes as missing points, which rowUptime counts as failed rounds. A minute the estate Prometheus itself missed counts as failed too.
+ */
+export const UPTIME_QUERY = `min by (target) (min_over_time(api_probe_up{${SEL},target=~"${TARGETS.join("|")}"}[1m]))`;
+/** The targets whose last probe failed with the lapsed-proxy answer. */
+export const STOPPED_QUERY = `api_probe_error_info{${SEL},error="${PROXY_STOPPED}"}`;
+/** Every measure: the Prometheus instant queries plus the three rowUptime reads from UPTIME_QUERY's minute points. */
+export type Measure = QueryName | "uptime" | "lastDown" | "rowAge";
 /** What each measure reads, for a flagged row that says which source gave no answer. */
 export const SOURCES: Record<Measure, string> = {
   ...QUERIES,
-  uptime: `the convex-prod '${PROBE_LINE}' lines of the last 24 h in otel.otel_logs (passing lines over all lines, per target)`,
-  lastDown: `the newest failed convex-prod '${PROBE_LINE}' line or skipped round of the last 24 h in otel.otel_logs`,
-  rowUp: `the newest convex-prod '${PROBE_LINE}' line per target in otel.otel_logs`,
-  rowAge: `the age of the newest convex-prod '${PROBE_LINE}' line per target in otel.otel_logs`,
+  uptime: `${UPTIME_QUERY} over the last 24 h, one point a minute (passing minutes over 1,440, per target)`,
+  lastDown: `the newest failed or missing minute of ${UPTIME_QUERY} in the last 24 h`,
+  rowAge: `the age of the newest minute of ${UPTIME_QUERY}`,
 };
 
-/** One Prometheus series from an instant query: its labels and its value; an uptime series from the Convex rows adds the probe rounds it judged. */
+/** One Prometheus series from an instant query: its labels and its value; an uptime series from the minute rows adds the probe rounds it judged. */
 export interface Series { labels: Record<string, string>; value: number; rounds?: number }
 /** The answer to each measure, or the error text when its source gave none. */
-export type Answers = Record<Exclude<Measure, "rowUp" | "rowAge">, Series[] | { error: string }> & Partial<Record<"rowUp" | "rowAge", Series[] | { error: string }>>;
+export type Answers = Record<Exclude<Measure, "rowAge">, Series[] | { error: string }> & Partial<Record<"rowAge", Series[] | { error: string }>>;
 
-/** One probe result line, the fields the uptime needs; createdAt is the line's time. */
-export interface ProbeRow { target: string; ok: boolean; createdAt: number; errorClass?: string }
+/** One probe round of one target, the fields the uptime needs: a minute point of UPTIME_QUERY, createdAt its time. */
+export interface ProbeRow { target: string; ok: boolean; createdAt: number }
+
+/** UPTIME_QUERY's range answer as rows, one per minute point; a point that is not a number is left out, so its minute counts as skipped. */
+export function minuteRows(series: readonly { labels: Record<string, string>; points: readonly [number, number][] }[]): ProbeRow[] {
+  return series.flatMap(({ labels, points }) => labels.target
+    ? points.filter(([at, value]) => Number.isFinite(at) && Number.isFinite(value)).map(([at, value]) => ({ target: labels.target!, ok: value >= 1, createdAt: at }))
+    : []);
+}
 
 const MINUTE_MS = 60_000;
 /**
@@ -156,15 +155,14 @@ export const skippedRounds = (gapMs: number): number => Math.max(0, Math.round(g
 
 /**
  * Per target, over the 24 h before `now`: the share of probe rounds that passed (uptime), the unix second of the newest failed or skipped
- * round (lastDown, no series when none), the newest row's verdict (rowUp, 1 or 0) and the seconds since it (rowAge). A round the cron skipped
- * counts as failed, because the cron runs on Convex and stops when Convex does: from 18:11Z on 11-03 Convex disabled the team, every key check on
- * api.virev.ai answered 503 auth_unavailable, the cron wrote no row, and a share of the rows that exist still read 100% at 23:24Z.
+ * round (lastDown, no series when none) and the seconds since the newest row (rowAge). A round with no row
+ * counts as failed, because the scrape reads Convex and stops when Convex does: from 18:11Z on 11-03 Convex disabled the team, every key check
+ * on api.virev.ai answered 503 auth_unavailable, the cron wrote no row, and a share of the rows that exist still read 100% at 23:24Z.
  * A target with no row in the window has no series, so the duty flags it as missing.
  */
-export function rowUptime(rows: readonly ProbeRow[], now: number): { uptime: Series[]; lastDown: Series[]; rowUp: Series[]; rowAge: Series[] } {
+export function rowUptime(rows: readonly ProbeRow[], now: number): { uptime: Series[]; lastDown: Series[]; rowAge: Series[] } {
   const uptime: Series[] = [];
   const lastDown: Series[] = [];
-  const rowUp: Series[] = [];
   const rowAge: Series[] = [];
   for (const target of TARGETS) {
     const mine = rows.filter(row => row.target === target && row.createdAt > now - DAY_MS && row.createdAt <= now).sort((a, b) => a.createdAt - b.createdAt);
@@ -182,10 +180,9 @@ export function rowUptime(rows: readonly ProbeRow[], now: number): { uptime: Ser
     const passed = mine.filter(row => row.ok).length;
     uptime.push({ labels: { target }, value: passed / (mine.length + skipped), rounds: mine.length + skipped });
     if (lastBad) lastDown.push({ labels: { target }, value: lastBad / 1000 });
-    rowUp.push({ labels: { target }, value: newest.ok ? 1 : 0 });
     rowAge.push({ labels: { target }, value: (now - newest.createdAt) / 1000 });
   }
-  return { uptime, lastDown, rowUp, rowAge };
+  return { uptime, lastDown, rowAge };
 }
 /**
  * Sources for the targets in portal-uptime.duty.json (the JSON cannot hold comments):
@@ -194,7 +191,7 @@ export function rowUptime(rows: readonly ProbeRow[], now: number): { uptime: Ser
  * - probe_age_min <= 15: the rule api-portal-probe-stale fires when api_probe_age_seconds is over 900 s (TARGETS are probed every 60 s; the rule allows the 15-minute network reads 1200 s).
  * - env_keys_staging_only <= 0: a key the staging blob has and the prod blob lacks is a prod setting that is missing, so none is allowed.
  * source_errors goes to the run detail: a query with no answer already fails the metric that needed it.
- * probe_uptime_24h_pct gives `lastEventAt`, the epoch ms of the newest minute with a failed probe round it counts (QUERIES.lastDown, to the
+ * probe_uptime_24h_pct gives `lastEventAt`, the epoch ms of the newest minute with a failed probe round it counts (rowUptime's lastDown, to the
  * minute), and none when it reads 100 or was not read. On 10-23 d9 asked for it because the 24 h share stayed red 44 runs in a row after the
  * 10-22 pg_wal cutovers were fixed, so a share no new failure lowered now reads quiet and a fresh failure reads live, as d4's counts do.
  * The note's portal_openapi_p90_ms <= 2000 is printed for the job but not scored, because no measurement or incident backs 2000 ms
@@ -204,20 +201,6 @@ export function rowUptime(rows: readonly ProbeRow[], now: number): { uptime: Ser
 const PROBE_TIMEOUT_MS = 15_000;
 /** api-portal-probe-stale's 900 s, in minutes. */
 const STALE_MIN = 15;
-
-/** The series in a Grafana ds/query instant result: one frame per series, the value in the last cell of the second field. */
-export function framesToSeries(frames: unknown): Series[] {
-  if (!Array.isArray(frames)) return [];
-  const out: Series[] = [];
-  for (const frame of frames as { schema?: { fields?: { labels?: Record<string, string> }[] }; data?: { values?: unknown[][] } }[]) {
-    const fields = frame.schema?.fields ?? [];
-    const values = frame.data?.values?.[1];
-    if (fields.length < 2 || !Array.isArray(values) || !values.length) continue;
-    const value = Number(values.at(-1));
-    if (Number.isFinite(value)) out.push({ labels: fields[1]!.labels ?? {}, value });
-  }
-  return out;
-}
 
 const round = (value: number, places = 1) => Math.round(value * 10 ** places) / 10 ** places;
 
@@ -254,7 +237,7 @@ export function uptimeMetrics(answers: Answers, at: number, env: EnvFiles = {}, 
   const flagged: FlaggedSlice[] = [];
   let sourceErrors = 0;
   /** The series of one measure, or undefined after flagging why there are none. */
-  const read = (name: Exclude<Measure, "rowUp" | "rowAge">, needTargets: readonly string[]): Series[] | undefined => {
+  const read = (name: Exclude<Measure, "rowAge">, needTargets: readonly string[]): Series[] | undefined => {
     const answer = answers[name];
     if ("error" in answer) { sourceErrors++; flagged.push({ at, kind: "source_error", excerpt: `no answer from ${SOURCES[name]}: ${answer.error}`.slice(0, 300) }); return undefined; }
     const missing = needTargets.filter(target => !answer.some(series => series.labels.target === target));
@@ -267,16 +250,11 @@ export function uptimeMetrics(answers: Answers, at: number, env: EnvFiles = {}, 
   };
   const metrics: Record<string, number> = {};
 
-  /** The series of a Convex row measure when it has every target, with no flag: the uptime read already flags a missing row source. */
-  const rowSeries = (name: "rowUp" | "rowAge"): Series[] | undefined => {
-    const answer = answers[name];
-    return answer && !("error" in answer) && TARGETS.every(target => answer.some(series => series.labels.target === target)) ? answer : undefined;
-  };
-  const rowAge = rowSeries("rowAge");
-  const rowsFresh = rowAge !== undefined && rowAge.every(series => series.value <= STALE_MIN * 60);
-  // The Prometheus scrape reads the same Convex rows through an http action, so with no scrape the newest fresh rows stand in for it.
-  const up = read("up", TARGETS) ?? (rowsFresh ? rowSeries("rowUp") : undefined);
-  const offline = docs?.status === 0 && Object.values(answers).every(answer => "error" in answer && !answer.error.startsWith("HTTP "));
+  /** The minute rows' age per target when it has every target, with no flag: the uptime read already flags a missing range answer. */
+  const rowAge = ((answer = answers.rowAge) => answer && !("error" in answer) && TARGETS.every(target => answer.some(series => series.labels.target === target)) ? answer : undefined)();
+  const up = read("up", TARGETS);
+  // An answer with an HTTP status reached Grafana; only fetch and network errors on every source mean this box is offline.
+  const offline = docs?.status === 0 && Object.values(answers).every(answer => "error" in answer && !/HTTP \d/.test(answer.error));
   const docsRead = !offline && docs !== undefined ? docsVerdict(docs, at) : { down: 0 };
   if (docsRead.flag) flagged.push(docsRead.flag);
   if (docsRead.sourceError) sourceErrors++;
@@ -308,7 +286,7 @@ export function uptimeMetrics(answers: Answers, at: number, env: EnvFiles = {}, 
   }
 
   const age = read("age", TARGETS);
-  // The stalest of the two views: the newest Convex row shows a stopped cron, the Prometheus age a stopped scrape.
+  // The stalest of the two views: api_probe_age_seconds shows a stopped cron, the newest scraped minute a scrape that stopped over 5 min ago.
   const ages = [age, rowAge].filter(series => series !== undefined).map(series => Math.min(...series.map(item => item.value)));
   metrics.probe_age_min = ages.length ? round(Math.max(...ages) / 60) : UNMEASURED;
   if (ages.length && metrics.probe_age_min > STALE_MIN) flagged.push({ at, kind: "stale", excerpt: `the newest prod api probe is ${metrics.probe_age_min} min old; the Convex cron runs every minute` });
@@ -362,19 +340,6 @@ export function errorText(error: unknown): string {
   const cause = error.cause as { code?: string; errors?: { code?: string }[] } | undefined;
   const code = cause?.code ?? cause?.errors?.find(item => item.code)?.code;
   return code ? `${error.message} (${code})` : error.message;
-}
-
-async function instant(auth: string, expr: string, now: number): Promise<Series[]> {
-  const response = await fetch(GRAFANA, {
-    method: "POST",
-    headers: { authorization: auth, "content-type": "application/json" },
-    // ds/query needs a from and a to; an instant query evaluates at `to` only, so the hour before it changes nothing.
-    body: JSON.stringify({ queries: [{ refId: "A", datasource: { uid: PROM_UID }, expr, range: false, instant: true }], from: String(now - 3_600_000), to: String(now) }),
-  });
-  const body = await response.json().catch(() => null) as { results?: { A?: { frames?: unknown; error?: string } }; message?: string } | null;
-  const result = body?.results?.A;
-  if (!response.ok || !result || result.error) throw new Error(`HTTP ${response.status}: ${String(result?.error ?? body?.message ?? "no result").slice(0, 160)}`);
-  return framesToSeries(result.frames);
 }
 
 /**
@@ -450,37 +415,19 @@ async function liveProdSource(env: EnvFiles): Promise<LiveProd> {
   } catch (error) { return { error: errorText(error) }; }
 }
 
-/** The SQL of every convex-prod probe result line in the 24 h before `now`, newest first. The line's JSON holds only names, codes and
- *  numbers, because the stream turns a `'` into `\'` inside the quoted Body. */
-export function probeSql(now: number): string {
-  return `SELECT toUnixTimestamp64Milli(Timestamp) AS createdAt, JSONExtractString(j, 'target') AS target, toBool(JSONExtractBool(j, 'ok')) AS ok,
-  JSONExtractString(j, 'errorClass') AS errorClass
-FROM (SELECT Timestamp, extract(Body, '[{].*[}]') AS j FROM otel.otel_logs
-  WHERE Timestamp > fromUnixTimestamp64Milli(toInt64(${now - DAY_MS})) AND Timestamp <= fromUnixTimestamp64Milli(toInt64(${now}))
-    AND ServiceName = 'convex' AND LogAttributes['convex.deployment_name'] = 'convex-prod'
-    AND LogAttributes['convex.function.path'] = 'apiPortal/healthProbe:probeTarget' AND position(Body, '${PROBE_LINE} {') > 0)
-ORDER BY createdAt DESC`;
+/** Every Prometheus answer the run needs, each query on its own: one that fails gives its error and the others still count. */
+export async function readProm(query: DsQuery, now: number): Promise<{ answers: Answers; stopped: string[] }> {
+  const fail = (error: unknown) => ({ error: errorText(error) });
+  const names = Object.keys(QUERIES) as QueryName[];
+  const [instants, minutes, errorInfo] = await Promise.all([
+    Promise.all(names.map(name => promInstant(query, PROM.prod, QUERIES[name]).catch(fail))),
+    promRange(query, PROM.prod, UPTIME_QUERY, now - DAY_MS, now, MINUTE_MS).then(series => rowUptime(minuteRows(series), now), fail),
+    promInstant(query, PROM.prod, STOPPED_QUERY).catch(fail),
+  ]);
+  const rows = "error" in minutes ? { uptime: minutes, lastDown: minutes, rowAge: minutes } : minutes;
+  const answers = { ...Object.fromEntries(names.map((name, index) => [name, instants[index]!])), ...rows } as Answers;
+  return { answers, stopped: "error" in errorInfo ? [] : proxyStopped(errorInfo) };
 }
-
-/** probeSql's JSONEachRow lines as rows; a line with no target or no time is an error, never a row that reads up or down. */
-export function parseProbeRows(stdout: string): ProbeRow[] {
-  return stdout.split("\n").filter(Boolean).map(line => {
-    const raw = JSON.parse(line) as { createdAt: unknown; target: unknown; ok: unknown; errorClass: unknown };
-    const createdAt = Number(raw.createdAt);
-    if (typeof raw.target !== "string" || !raw.target || !Number.isFinite(createdAt)) throw new Error(`probe line without target or time: ${line.slice(0, 200)}`);
-    const row: ProbeRow = { target: raw.target, ok: raw.ok === true, createdAt };
-    return typeof raw.errorClass === "string" && raw.errorClass ? { ...row, errorClass: raw.errorClass } : row;
-  });
-}
-
-/** Every probe result line of the 24 h before `now`, newest first, through auto-sns-agent ops/bin/ch-ro prod. */
-export async function probeRows(now: number, read: (sql: string) => Promise<string> = chRo): Promise<ProbeRow[]> {
-  return parseProbeRows(await read(probeSql(now)));
-}
-
-const chRo = (sql: string): Promise<string> => new Promise((resolve, reject) =>
-  execFile("ops/bin/ch-ro", ["prod", "--format", "JSONEachRow", "-q", sql], { cwd: REPO, encoding: "utf8", maxBuffer: PROBE_OUTPUT_BYTES },
-    (error, stdout, stderr) => error ? reject(new Error(`ops/bin/ch-ro: ${String(stderr).trim().split("\n").at(-1) || error.message}`)) : resolve(stdout)));
 
 /** The duty card's lights, headline first. A number the run could not read has n 0 and reads amber "not measured". */
 export const uptimeLights = ({ metrics, n }: UptimeOutput) => [
@@ -494,25 +441,13 @@ async function main(): Promise<void> {
   if (!output) { process.stderr.write("portal-uptime: OUTPUT_FILE is not set\n"); process.exit(2); }
   const now = Date.now();
   const firstDay = moreChecks(now);
-  const names = Object.keys(QUERIES) as QueryName[];
-  let answers: Answers;
-  let stopped: string[] = [];
-  try {
-    const auth = await readGrafanaAuth();
-    const settled = await Promise.all(names.map(name => instant(auth, QUERIES[name], now).catch((error: unknown) => ({ error: errorText(error) }))));
-    answers = Object.fromEntries(names.map((name, index) => [name, settled[index]!])) as Answers;
-  } catch (error) {
-    const message = errorText(error);
-    answers = Object.fromEntries(names.map(name => [name, { error: message }])) as Answers;
-  }
-  try {
-    const rows = await probeRows(now);
-    Object.assign(answers, rowUptime(rows, now));
-    stopped = proxyStopped(rows);
-  } catch (error) {
-    const message = errorText(error);
-    Object.assign(answers, { uptime: { error: message }, lastDown: { error: message }, rowUp: { error: message }, rowAge: { error: message } });
-  }
+  const { answers, stopped } = await readGrafanaAuth()
+    .then(auth => readProm(grafanaClient(fetch, auth, now, AbortSignal.timeout(SOURCE_DEADLINE_MS)), now))
+    .catch((error: unknown) => {
+      const unread = { error: errorText(error) };
+      const measures: Measure[] = [...Object.keys(QUERIES) as QueryName[], "uptime", "lastDown", "rowAge"];
+      return { answers: Object.fromEntries(measures.map(name => [name, unread])) as Answers, stopped: [] };
+    });
   const docsStart = Date.now();
   const page = await fetch(PUBLIC_DOCS, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) })
     .then(async response => ({ status: response.status, scalar: docsIsScalar(await response.text()), ms: Date.now() - docsStart }),
