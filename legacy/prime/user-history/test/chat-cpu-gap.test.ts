@@ -1,12 +1,12 @@
 // The chat's latency line splits the loop's longest gap by the main thread's schedstat. At 04:23:48Z on 12-02 the loop stalled 1,182 ms on
 // us-metal02, the CPU profile held 1.09 s with no sample, and d7's line could not say whether the thread ran, waited for a CPU or was blocked.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { performance } from "node:perf_hooks";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
-import { noteCpuTick, noteWork, takeLatency, timeRead } from "../src/chat-latency.ts";
+import { majorFaults, noteCpuTick, noteWork, takeLatency, timeRead } from "../src/chat-latency.ts";
 import { harnessSlow, slowChat } from "../src/harness-slow.ts";
 
 const box = { box: "us-metal02", own: true, from: 0, to: 1, misses: [], faults: [] };
@@ -61,4 +61,25 @@ test("the longest gap names the work that started in it, and the flag says it", 
   assert.deepEqual(taken?.gapRan, ["copy mac: full list", "catalog index"]);
   assert.deepEqual(harnessSlow({ ...box, latency: { ...taken, loopMs: 2366, gcMs: 1069, gc: "minor" } }),
     ["the chat's event loop stalled 2.4 s (a minor GC took 1.1 s), its main thread running 2.3 s, waiting 0 s for a CPU and blocked 0 s, in copy mac: full list, catalog index"]);
+});
+
+test("the longest gap counts the main thread's major page faults in it, and the flag says how many pages it read back", () => {
+  timeRead({ method: "POST" } as IncomingMessage, {} as ServerResponse, "/");
+  const t0 = performance.now() + 20_000;
+  noteCpuTick(t0, { run: 0, wait: 0, faults: 7299 });
+  takeLatency();
+  noteCpuTick(t0 + 50, { run: 4e6, wait: 0, faults: 7300 });
+  noteCpuTick(t0 + 2103, { run: 12e6, wait: 3e6, faults: 8112 });
+  const taken = takeLatency();
+  assert.deepEqual([taken?.gapMs, taken?.gapRunMs, taken?.gapWaitMs, taken?.gapFaults], [2053, 8, 3, 812]);
+  assert.deepEqual(harnessSlow({ ...box, latency: { ...taken, loopMs: 2045, gcMs: 2043, gc: "minor" } }),
+    ["the chat's event loop stalled 2 s (a minor GC took 2 s), its main thread running 0 s, waiting 0 s for a CPU and blocked 2 s with 812 pages read back from swap or a file"]);
+});
+
+test("the major fault count is the 10th field after the command, also when the command holds a space and a parenthesis", () => {
+  assert.equal(majorFaults("1612588 (node (main) x) S 8987 2154811 2154811 0 -1 4194304 2048908 571 7299 0 21381"), 7299);
+});
+
+test("this thread's own stat gives a major fault count", { skip: !existsSync("/proc/thread-self/stat") }, () => {
+  assert.ok(Number.isInteger(majorFaults(readFileSync("/proc/thread-self/stat", "utf8"))));
 });

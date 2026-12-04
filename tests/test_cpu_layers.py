@@ -191,6 +191,37 @@ class CpuProtectRefusals(unittest.TestCase):
         self.clock[0] += cpu.RECENT_S + 1
         self.assertEqual(cpu.HEALTH.status()["refused_10min"], 0)
 
+    def test_the_service_core_scopes_start_with_no_disk_swap_and_the_daemon_core_and_tools_scopes_keep_it(self):
+        """At 16:04Z on 12-04 the chat's main thread sat off CPU 2,042 ms of a 2,053 ms minor GC while zswap wrote its pages to disk."""
+        starts = []
+
+        def run(argv, **_):
+            starts.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        cpu.subprocess.run = run
+        for name, user in ((cpu.core("sieun-pi-chat.service"), False), (cpu.CORE, False), (cpu.TOOLS, True)):
+            self.assertTrue(cpu.start_scope(name, 20, user=user))
+        started = [argv for argv in starts if "StartTransientUnit" in argv]
+        chat, daemon, tools = started
+        self.assertEqual(chat[chat.index("MemoryZSwapWriteback"):][:3], ["MemoryZSwapWriteback", "b", "false"])
+        self.assertEqual(chat[chat.index("fail") + 1], "6")
+        for argv in (daemon, tools):
+            self.assertNotIn("MemoryZSwapWriteback", argv)
+            self.assertEqual(argv[argv.index("fail") + 1], "5")
+        self.assertEqual(set(cpu.NO_DISK_SWAP), {cpu.core(unit) for unit in cpu.SERVICES})
+
+    def test_a_pass_turns_disk_swap_off_for_a_service_core_scope_that_runs_with_it(self):
+        calls = []
+        cpu.subprocess.run = lambda argv, **_: calls.append(argv) or subprocess.CompletedProcess(argv, 0, "", "")
+        chat, apps = (Path(self.tmp.name) / cpu.core(unit) for unit in ("sieun-pi-chat.service", "sieun-pi-apps-chat.service"))
+        for scope, value in ((chat, "1\n"), (apps, "0\n")):
+            scope.mkdir()
+            (scope / "memory.zswap.writeback").write_text(value)
+        cpu.keep_off_disk_swap({cpu.core("sieun-pi-chat.service"): str(chat), cpu.core("sieun-pi-apps-chat.service"): str(apps)})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][calls[0].index("SetUnitProperties"):], ["SetUnitProperties", "sba(sv)", "sieun-pi-chat-core.scope", "true", "1",
+                                                                            "MemoryZSwapWriteback", "b", "false"])
+
     def test_a_refused_move_is_counted_and_a_process_that_exited_is_not(self):
         saved = cpu.read
         cpu.read = lambda path: "0::/src\n" if path.endswith("/cgroup") else None

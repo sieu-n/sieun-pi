@@ -199,6 +199,14 @@ class OomPolicy(unittest.TestCase):
             self.assertEqual(re.findall(r"^OOMPolicy=(\S+)$", service, re.M), ["continue"], unit)
 
 
+class ChatSwap(unittest.TestCase):
+    def test_the_chat_unit_keeps_its_pages_off_the_disk_swap(self):
+        """At 16:04Z on 12-04 the chat's main thread sat off CPU 2,042 ms inside a minor GC while zswap wrote 50,000 pages a minute to disk."""
+        service = (ROOT / "deploy/linux/sieun-pi-chat.service").read_text().split("[Service]", 1)[1].split("\n[", 1)[0]
+        self.assertEqual(re.findall(r"^MemoryZSwapWriteback=(\S+)$", service, re.M), ["no"])
+        self.assertEqual(re.findall(r"^(Memory(?:Low|Min|Max|High|SwapMax)=.*)$", service, re.M), [], "no reservation or cap")
+
+
 dump_spec = importlib.util.spec_from_file_location("oom_dump", MEM / "oom-dump.py")
 oom_dump = importlib.util.module_from_spec(dump_spec)
 dump_spec.loader.exec_module(oom_dump)

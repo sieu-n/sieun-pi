@@ -65,6 +65,13 @@ def core(unit: str) -> str:
 
 
 CORE = core(DAEMON)
+# The core scopes whose pages never go to the disk swap (memory.zswap.writeback 0). Their cold pages still compress into zswap, and a fault
+# reads one back on the faulting thread's own CPU in microseconds. A page zswap wrote to disk comes back through a disk read the thread sleeps
+# in: at 16:04Z on 12-04 the chat's main thread sat off CPU 2,042 ms of a 2,053 ms gap inside a minor GC, while CI grew from 53 to 94 GB in 3
+# min, zswap wrote 50,000 pages a minute to disk and the box read 10,000 back. From 12-02 05:39Z to 12-04 16:24Z, 8 of 438 watch minutes with
+# memory full PSI at 1% or more held a chat stall blocked 1 s or longer, and 0 of 3,116 minutes below it. Each scope holds one process of about
+# 1 GB, so the most this keeps in RAM is that 1 GB compressed in zswap. The daemon's core scope stays out: its workers hold 4 to 16 GB.
+NO_DISK_SWAP = tuple(core(unit) for unit in SERVICES)
 
 
 def runs(argv: list[str], name: str) -> bool:
@@ -204,7 +211,7 @@ class Health:
     def __init__(self, path: str, clock=time.time):
         self.path, self.clock = path, clock
         self.since = clock()
-        self.totals = {"start": 0, "move": 0}
+        self.totals = {"start": 0, "move": 0, "set": 0}
         self.recent: list[float] = []
         self.last: dict | None = None
         self.logged: dict[str, float] = {}
@@ -223,7 +230,7 @@ class Health:
         now = self.clock()
         self.recent = [at for at in self.recent if at > now - RECENT_S]
         return {"at": now, "since": self.since, "refused_10min": len(self.recent), "start_refused": self.totals["start"],
-                "move_refused": self.totals["move"], "last_refusal": self.last}
+                "move_refused": self.totals["move"], "set_refused": self.totals["set"], "last_refusal": self.last}
 
     def write(self) -> None:
         try:
@@ -246,14 +253,28 @@ def start_scope(name: str, pid: int, user: bool) -> bool:
     reset first; for a name that is not loaded the reset answers "not loaded", which changes nothing."""
     slice_, about = ("app.slice", "Commands the Prime workers start") if user else (AGENTS, "The agents' control loop")
     manager = ["busctl", *(["--user"] if user else []), "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager"]
-    start = [*manager, "StartTransientUnit", "ssa(sv)a(sa(sv))", name, "fail", "5", "PIDs", "au", "1", str(pid), "Delegate", "b", "true",
-             "OOMPolicy", "s", "continue", "Slice", "s", slice_, "Description", "s", f"{about}, CPU layer 2 of sieun-pi deploy/linux/README.md", "0"]
+    memory = ["MemoryZSwapWriteback", "b", "false"] if name in NO_DISK_SWAP else []
+    start = [*manager, "StartTransientUnit", "ssa(sv)a(sa(sv))", name, "fail", str(5 + len(memory) // 3), "PIDs", "au", "1", str(pid), "Delegate", "b",
+             "true", "OOMPolicy", "s", "continue", "Slice", "s", slice_, "Description", "s", f"{about}, CPU layer 2 of sieun-pi deploy/linux/README.md",
+             *memory, "0"]
     for call in ([*manager, "ResetFailedUnit", "s", name], start):
         done = subprocess.run(as_user(call) if user else call, capture_output=True, text=True)
     if done.returncode != 0:
         HEALTH.refused("start", name, (done.stderr or done.stdout).strip() or f"busctl exit {done.returncode}")
         return False
     return True
+
+
+def keep_off_disk_swap(paths: dict[str, str]) -> None:
+    """Turns disk swap off for each NO_DISK_SWAP scope that runs with it on, such as one started before this rule, as a runtime property, so
+    systemd writes the same value again on a daemon-reload."""
+    for name in NO_DISK_SWAP:
+        if name not in paths or (read(f"{paths[name]}/memory.zswap.writeback") or "").strip() != "1":
+            continue
+        done = subprocess.run(["busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
+                               "SetUnitProperties", "sba(sv)", name, "true", "1", "MemoryZSwapWriteback", "b", "false"], capture_output=True, text=True)
+        if done.returncode != 0:
+            HEALTH.refused("set", name, (done.stderr or done.stdout).strip() or f"busctl exit {done.returncode}")
 
 
 def move(pid: int, cgroup: str, source: str) -> bool:
@@ -308,6 +329,7 @@ def run_once(paths: dict[str, str], known: tuple[dict[str, int | None], frozense
             source = next(paths[name] for name, found in groups.items() if pid in found)
             if move(pid, paths[to], source) and to == TOOLS:
                 nice_to_zero(pid)
+    keep_off_disk_swap(paths)
     return mains, seen
 
 

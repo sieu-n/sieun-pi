@@ -28,6 +28,11 @@ ExecStart=%h/.local/node/bin/node %h/.local/share/sieun-pi-chat/current/legacy/p
 KillMode=mixed
 # A kernel OOM kill of one precheck or helper the chat started ends only that process, as in prime-agent-daemon.service.
 OOMPolicy=continue
+# The pages the chat charges here, such as the session copies it reads at start before cpu-protect moves it to sieun-pi-chat-core.scope, still
+# compress into zswap but never go on to the disk swap, so a fault on one costs the main thread CPU microseconds and no disk read. At 16:04Z on
+# 12-04 its main thread sat off CPU 2,042 ms inside a minor GC while zswap wrote 50,000 pages a minute to disk (deploy/linux/cpu/cpu-protect.py
+# NO_DISK_SWAP sets the same on the core scope).
+MemoryZSwapWriteback=no
 Restart=always
 RestartSec=10
 UMask=0077

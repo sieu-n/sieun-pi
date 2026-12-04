@@ -38,6 +38,11 @@ export interface ChatLatency {
   gapMs?: number;
   gapRunMs?: number;
   gapWaitMs?: number;
+  /**
+   * The major page faults the main thread took inside that gap, each a page read back from swap or a file, from /proc/thread-self/stat. Absent
+   * where /proc has none. At 16:04Z on 12-04 the thread sat blocked 2,042 ms inside a minor GC, and nothing said whether it waited on such reads.
+   */
+  gapFaults?: number;
   /** The work the main thread started inside that gap, by the names its callers gave `noteWork`; absent when none was named. */
   gapRan?: string[];
 }
@@ -86,12 +91,22 @@ export function poolWait(now = performance.now()): number {
   return longest;
 }
 
-/** The main thread's ns on a CPU and ns runnable waiting for one since it started, from Linux schedstat; null where /proc has none. */
-export interface ThreadSched { run: number; wait: number }
+/**
+ * The main thread's ns on a CPU and ns runnable waiting for one since it started, from Linux schedstat, and its major page faults since it
+ * started, from its stat; null where /proc has no schedstat.
+ */
+export interface ThreadSched { run: number; wait: number; faults?: number }
+/** The major fault count of a /proc stat line: the 10th field after the command's closing parenthesis. */
+export const majorFaults = (stat: string): number | undefined => {
+  const value = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[9]);
+  return Number.isFinite(value) ? value : undefined;
+};
 const readSched = (): ThreadSched | null => {
   try {
     const [run, wait] = readFileSync("/proc/thread-self/schedstat", "utf8").split(" ").map(Number);
-    return Number.isFinite(run) && Number.isFinite(wait) ? { run: run!, wait: wait! } : null;
+    if (!Number.isFinite(run) || !Number.isFinite(wait)) return null;
+    const faults = majorFaults(readFileSync("/proc/thread-self/stat", "utf8"));
+    return { run: run!, wait: wait!, ...faults === undefined ? {} : { faults } };
   } catch { return null; }
 };
 
@@ -102,7 +117,7 @@ const readSched = (): ThreadSched | null => {
  */
 const CPU_PROBE_MS = 50;
 let lastTick: { at: number; sched: ThreadSched } | null = null;
-let longestGap: { ms: number; runMs: number; waitMs: number; ran: string[] } | null = null;
+let longestGap: { ms: number; runMs: number; waitMs: number; faults?: number; ran: string[] } | null = null;
 
 /**
  * The last main-thread runs that named themselves, so the longest gap says which of them it held. At 06:55Z on 12-02 the loop stalled 2.4 s,
@@ -123,7 +138,8 @@ export function noteCpuTick(at: number, sched: ThreadSched | null): void {
   lastTick = { at, sched };
   if (!last || at - last.at <= (longestGap?.ms ?? 0)) return;
   const ran = [...new Set(recentWork.filter(work => work.at >= last.at && work.at <= at).map(work => work.name))];
-  longestGap = { ms: at - last.at, runMs: (sched.run - last.sched.run) / 1e6, waitMs: (sched.wait - last.sched.wait) / 1e6, ran };
+  const faults = sched.faults !== undefined && last.sched.faults !== undefined ? { faults: sched.faults - last.sched.faults } : {};
+  longestGap = { ms: at - last.at, runMs: (sched.run - last.sched.run) / 1e6, waitMs: (sched.wait - last.sched.wait) / 1e6, ...faults, ran };
 }
 const probeCpu = (): void => { noteCpuTick(performance.now(), readSched()); };
 
@@ -211,7 +227,7 @@ export function peekLatency(): ChatLatency | undefined {
     ...slowestSend.ms ? { sendMs: slowestSend.ms, send: slowestSend.route } : {}, loopMs: Math.max(Math.round(loop.max / 1e6), foldedLoopMs),
     ...longestGc ? { gcMs: Math.round(longestGc.ms), gc: longestGc.kind } : {}, poolMs: Math.round(poolWait()),
     ...longestGap ? { gapMs: Math.round(longestGap.ms), gapRunMs: Math.round(longestGap.runMs), gapWaitMs: Math.round(longestGap.waitMs),
-      ...longestGap.ran.length ? { gapRan: longestGap.ran } : {} } : {} };
+      ...longestGap.faults !== undefined ? { gapFaults: longestGap.faults } : {}, ...longestGap.ran.length ? { gapRan: longestGap.ran } : {} } : {} };
 }
 
 /** The latency since the last take, then starts a new window; undefined before the server timed its first request. */
@@ -241,5 +257,8 @@ export function foldLatency(other: ChatLatency): void {
   foldedLoopMs = Math.max(foldedLoopMs, other.loopMs);
   if (other.gcMs !== undefined && other.gc && other.gcMs > (longestGc?.ms ?? 0)) longestGc = { ms: other.gcMs, kind: other.gc };
   longestPool = Math.max(longestPool, other.poolMs ?? 0);
-  if (other.gapMs !== undefined && other.gapMs > (longestGap?.ms ?? 0)) longestGap = { ms: other.gapMs, runMs: other.gapRunMs ?? 0, waitMs: other.gapWaitMs ?? 0, ran: other.gapRan ?? [] };
+  if (other.gapMs !== undefined && other.gapMs > (longestGap?.ms ?? 0)) {
+    longestGap = { ms: other.gapMs, runMs: other.gapRunMs ?? 0, waitMs: other.gapWaitMs ?? 0, ...other.gapFaults === undefined ? {} : { faults: other.gapFaults },
+      ran: other.gapRan ?? [] };
+  }
 }
