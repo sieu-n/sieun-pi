@@ -50,6 +50,9 @@ before(async () => {
     createdAt: 1, updatedAt: 1, failed: false, archived, preview: "", children: 0, status: "idle" });
   writeJson(join(dir, "data", "cache", "threads.json"), { threads: [thread("old", true), thread("live", false)], trees: [] });
   app = new App({ ...readConfig([]), dataDir: join(dir, "data"), port: 0, fixture: false, box: "test-box", durableIndex: indexPath }, new PiHost(join(dir, "no-pi-host.sock")), () => {});
+  // Every case reads Meilisearch's exact answer. Under box load 343 on 12-04 one search here passed the engine's 1 s wait and answered
+  // from memory, marked partial, with a total of 0.
+  app.searchEngine.meiliWaitMs = 2 ** 31 - 1;
   await app.start();
   await app.searchEngine.settled();
   server = serve(app);
@@ -64,18 +67,28 @@ after(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const search = async (q: string): Promise<{ ms: number; body: SearchResult }> => {
-  const started = performance.now();
-  const response = await fetch(`${base}/api/search?q=${encodeURIComponent(q)}`, { signal: AbortSignal.timeout(5_000) });
+const search = async (q: string): Promise<{ body: SearchResult }> => {
+  const response = await fetch(`${base}/api/search?q=${encodeURIComponent(q)}`);
   assert.equal(response.status, 200);
-  return { ms: performance.now() - started, body: (await response.json()) as SearchResult };
+  return { body: (await response.json()) as SearchResult };
 };
 
-test("with pi-host down, search answers in under a second with pi-host's total and copy rules", async () => {
+/**
+ * Search answers from index.sqlite and asks pi-host nothing, so its answer never waits for pi-host to listen. A wall-clock bound of 1 s
+ * failed here at box load 256 to 503 on 12-04 with no pi-host call, on 4987cd9be's parent too: the test process is the whole server, and
+ * its loop stalls on the app's own start work and garbage collection then.
+ */
+test("with pi-host down, search answers from the index file with pi-host's total and copy rules, and asks pi-host nothing", async t => {
+  const asked: string[] = [];
+  t.mock.method(PiHost.prototype, "call", async (type: string) => {
+    asked.push(type);
+    throw new Error(`pi-host is down, and ${type} waited on it`);
+  });
   const expected = index.search({ q: "zebra", limit: 20, skipAgentMessages: CHANNEL_COPY_LIKE });
   for (const read of ["first", "second"]) {
-    const { ms, body } = await search("zebra");
-    assert.ok(ms < 1000, `search from ${read} took ${ms.toFixed(0)} ms`);
+    const { body } = await search("zebra");
+    assert.deepEqual(asked.filter(type => type.startsWith("durable_search") || type === "durable_index_read"), [], read);
+    assert.equal(body.partial, undefined, read);
     assert.equal(body.total, 300, read);
     assert.equal(body.total, expected.total, read);
     assert.equal(new Set(body.hits.map(h => h.messageId)).size, 20, read);
