@@ -162,11 +162,13 @@ async function livePin(now: number): Promise<{ pin: string; flagged: Item[] }> {
   }
 }
 
+export type PinLag = { metrics: { pin_behind_h: number; commits_behind: number }; flagged: Item[] };
+
 /**
  * How far the pin trails origin/staging on PIN_PATHS, from REPO's origin/staging. On the Mac its take-in fetches it every 5 minutes, and on
  * us-metal02 (`checkout` "us-metal02's") the box's own fetches do.
  */
-export async function pinLag(pin: string, now: number, checkout = "the Mac's"): Promise<{ metrics: Record<string, number>; flagged: Item[] }> {
+export async function pinLag(pin: string, now: number, checkout = "the Mac's"): Promise<PinLag> {
   const local = await git("rev-parse", "origin/staging");
   // On 12-01 from 04:29Z the Mac reached no github.com, ls-remote threw, and the helper printed no lights at all.
   const flagged: Item[] = [];

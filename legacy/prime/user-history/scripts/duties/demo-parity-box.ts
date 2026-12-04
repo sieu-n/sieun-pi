@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { carriedLight } from "../../../../../apps/chat/scripts/duties/light.ts";
 import type { DutyRun, Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
-import { git, type Item, parityLights, pinLag } from "./demo-parity.ts";
+import { git, parityLights, type PinLag, pinLag } from "./demo-parity.ts";
 import { boxPrecheck, MAC_HOST, macAway, macCommand, macSilent, macSsh } from "./mac-reach.ts";
 import { isMain } from "./main-module.ts";
 
@@ -28,7 +28,7 @@ export function awayLights(lastRuns: readonly Pick<DutyRun, "at" | "lights">[]):
 }
 
 /** The pin light's reading on us-metal02: the PIN committed on origin/dev/sieun-mac against origin/staging, with a note that 5180 was not asked. */
-export async function boxPinLag(now: number): Promise<{ metrics: Record<string, number>; flagged: Item[] }> {
+export async function boxPinLag(now: number): Promise<PinLag> {
   const pin = await git("show", "origin/dev/sieun-mac:apps/virev-demo/PIN");
   const lag = await pinLag(pin, now, "us-metal02's");
   return { metrics: lag.metrics, flagged: [{ at: now, kind: "pin_from_branch", excerpt: `the Mac is away, so the hours behind staging read the PIN ` +
@@ -43,7 +43,7 @@ const RERUN_LINE = "; the duty reruns once Tailscale reads it online";
  * pin lag reading (`boxPinLag`), which replaces the carried pin light and joins the metrics and flagged items.
  */
 export function withAwayLights(text: string, lastRuns: readonly Pick<DutyRun, "at" | "lights">[],
-  pin?: { metrics: Record<string, number>; flagged: Item[] }): string {
+  pin?: PinLag): string {
   let output: unknown;
   try { output = JSON.parse(text); } catch { return text; }
   if (typeof output !== "object" || output === null || "lights" in output) return text;
