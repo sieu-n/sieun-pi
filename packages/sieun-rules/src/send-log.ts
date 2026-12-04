@@ -28,6 +28,8 @@ export interface SendEntry {
 	ownerOk: string | null;
 	/** For a transcript entry, <transcript file>:<line>. */
 	where?: string;
+	/** GLOBAL_RULES_TEST_RUN of the process that wrote the line: set by scripts/send-log-check.mjs for a test run, absent for a real session. */
+	testRun?: string;
 }
 
 /**
@@ -68,7 +70,8 @@ export function sendReason(refusal: string): string {
 export function recordSend(entry: Omit<SendEntry, "at"> & { at?: string }, path: string = sendLogPath()): void {
 	try {
 		mkdirSync(dirname(path), { recursive: true });
-		const line: SendEntry = { ...entry, at: entry.at ?? new Date().toISOString(), target: entry.target.slice(0, 600), reason: entry.reason.slice(0, 300) };
+		const testRun = process.env.GLOBAL_RULES_TEST_RUN;
+		const line: SendEntry = { ...entry, at: entry.at ?? new Date().toISOString(), target: entry.target.slice(0, 600), reason: entry.reason.slice(0, 300), ...(testRun ? { testRun } : {}) };
 		appendFileSync(path, `${JSON.stringify(line)}\n`);
 	} catch {
 		// See above.

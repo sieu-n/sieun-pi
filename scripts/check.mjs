@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { lockedPrimeVersion } from "../legacy/prime/utils/prime-version.mjs";
+import { sendLogReport, startSendLogCheck } from "./send-log-check.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ignored = new Set([".git", ".work", ".venv", "node_modules", "dist", "__pycache__", ".test-artifacts", ".pytest_cache", ".cache"]);
@@ -25,6 +26,10 @@ function files(directory) {
 function requireFile(path, setup) {
   if (!existsSync(join(root, path))) throw new Error(`Missing ${path}. Run ${setup}.`);
 }
+
+// Every step's tests run with GLOBAL_RULES_TEST_RUN, and a send line one of them writes into a live send log fails the check (12-04).
+const sendLog = startSendLogCheck();
+process.env.GLOBAL_RULES_TEST_RUN = sendLog.id;
 
 try {
   requireFile(".venv/bin/python", "uv sync --locked");
@@ -51,7 +56,7 @@ try {
   python("-m", "unittest", "discover", "-s", "legacy/prime/daemon-keeper/tests");
   const rulesTests = readdirSync(join(root, "tests")).filter((name) => /^global-rules-.*\.test\.mjs$/.test(name)).sort();
   if (rulesTests.length === 0) throw new Error("No global-rules Node suites found.");
-  run(process.execPath, ["--test", ...rulesTests.map((name) => `tests/${name}`), "packages/pi-claude-rules/test/rules.test.mjs", "legacy/prime/rules/unit-env-prime-shutdown.test.mjs", "tests/agent-utilities.test.mjs", "tests/git-stale-index.test.mjs", "tests/git-mass-delete.test.mjs", "tests/git-escaped-newline.test.mjs", "tests/release-chat.test.mjs", "tests/release-checks.test.mjs", "tests/desktop-config.test.mjs", "tests/compose-instance.test.mjs"]);
+  run(process.execPath, ["--test", ...rulesTests.map((name) => `tests/${name}`), "packages/pi-claude-rules/test/rules.test.mjs", "legacy/prime/rules/unit-env-prime-shutdown.test.mjs", "tests/agent-utilities.test.mjs", "tests/git-stale-index.test.mjs", "tests/git-mass-delete.test.mjs", "tests/git-escaped-newline.test.mjs", "tests/release-chat.test.mjs", "tests/release-checks.test.mjs", "tests/send-log-check.test.mjs", "tests/desktop-config.test.mjs", "tests/compose-instance.test.mjs"]);
   run(process.execPath, ["node_modules/typescript/bin/tsc", "--project", "tsconfig.json"]);
   // Prime drops an extension that throws at load with no log, so a box with Prime installed loads each configured one through it (10-27 23:37Z).
   const primeBin = process.env.PRIME_AGENT_REAL_BIN ?? join(process.env.HOME ?? "", ".local/share/prime-agent/bin/prime-agent");
@@ -76,4 +81,8 @@ try {
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
+} finally {
+  const result = sendLog.finish();
+  for (const line of sendLogReport(result)) console.error(line);
+  if (result.leaked.length) process.exitCode = 1;
 }

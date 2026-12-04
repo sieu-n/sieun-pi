@@ -667,6 +667,8 @@ def _record_send(decision: str, reason: str, target: str, owner_ok: str | None) 
         "target": target[:600], "reason": reason[:300], "ownerOk": owner_ok,
         "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
     }
+    if os.environ.get("GLOBAL_RULES_TEST_RUN"):
+        line["testRun"] = os.environ["GLOBAL_RULES_TEST_RUN"]
     try:
         path = send_log_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)

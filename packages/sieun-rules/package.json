@@ -11,7 +11,7 @@
     ]
   },
   "scripts": {
-    "test": "node --import tsx --test --test-force-exit \"test/*.test.ts\""
+    "test": "node ../../scripts/send-log-check.mjs -- node --import tsx --test --test-force-exit \"test/*.test.ts\""
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"

@@ -21,7 +21,7 @@
   ],
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --import tsx --test --test-force-exit \"*/test/**/*.test.ts\" \"*/*/test/**/*.test.ts\""
+    "test": "node ../scripts/send-log-check.mjs -- node --import tsx --test --test-force-exit \"*/test/**/*.test.ts\" \"*/*/test/**/*.test.ts\""
   },
   "dependencies": {
     "@earendil-works/chord": "1.7.0",
