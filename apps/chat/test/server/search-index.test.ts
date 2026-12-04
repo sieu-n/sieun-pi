@@ -13,6 +13,7 @@ import type { SearchResult } from "../../web/src/lib/api/types.ts";
 import { ThreadIndex } from "../../../../packages/pi-host/src/durable/index-db.ts";
 import { App } from "../../server/app.ts";
 import { Meili, type MeiliTask } from "../../server/meili.ts";
+import { SqliteEntries } from "../../server/search-engine.ts";
 import { CHANNEL_COPY_LIKE } from "../../server/group-rooms.ts";
 import { readConfig } from "../../server/config.ts";
 import { PiHost } from "../../server/host/pi-host.ts";
@@ -94,6 +95,32 @@ test("with pi-host down, search answers from the index file with pi-host's total
     assert.equal(new Set(body.hits.map(h => h.messageId)).size, 20, read);
     assert.ok(body.hits.every(h => h.conversation.id === "live" && !h.snippet.includes("posted back")), read);
   }
+});
+
+/**
+ * The reader thread can take tens of milliseconds to wake at high box load: p90 18 ms at load 230 on 12-04 against 0.7 ms for the read.
+ * A search posts its read before it builds its query, so that wake runs beside the query's work on the loop.
+ */
+test("a search posts its read of index.sqlite before it builds its query", async t => {
+  const { read } = SqliteEntries.prototype;
+  const { search: engineSearch } = app.searchEngine;
+  let building = true;
+  const posted: boolean[] = [];
+  t.mock.method(SqliteEntries.prototype, "read", function (this: SqliteEntries, cursor: string | undefined) {
+    const limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 100;
+    const stack = new Error().stack ?? "";
+    Error.stackTraceLimit = limit;
+    if (/\bSearch\.run\b/.test(stack)) posted.push(building);
+    return read.call(this, cursor);
+  });
+  t.mock.method(app.searchEngine, "search", function (this: typeof app.searchEngine, ...args: Parameters<typeof engineSearch>) {
+    building = false;
+    return engineSearch.apply(this, args);
+  });
+  const { body } = await search("zebra");
+  assert.equal(body.total, 300);
+  assert.deepEqual(posted, [true]);
 });
 
 test("a write pi-host commits after the chat opened the index shows in the next search", async () => {
