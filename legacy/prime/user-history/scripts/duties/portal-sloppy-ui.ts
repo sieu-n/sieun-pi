@@ -302,7 +302,7 @@ export const EXTRACT = `() => {
       const fill = bg[3] > 0.04, edge = bw >= 1 && border[3] > 0.04;
       out.buttons.push({ text: text(el).slice(0, 80), cls: String(el.className).slice(0, 200), look: fill || edge, shared: !!(el.closest(SHARED) || /text-accent underline-offset-2/.test(String(el.className))) });
     }
-    if (el.matches('div, section, article, li, form') && !el.matches('[data-card]') && !el.closest('[data-card], [data-empty-screen], [role=dialog], [role=tablist], table') && !inCode) {
+    if (el.matches('div, section, article, li, form') && !el.matches('[data-card]') && !el.closest('[data-card], [data-empty-screen], [data-plan-list], [role=dialog], [role=tablist], table') && !inCode) {
       const r = el.getBoundingClientRect();
       const sides = ['Top', 'Right', 'Bottom', 'Left'].every((side) => parseFloat(s['border' + side + 'Width']) >= 1) && border[3] > 0.04;
       const radius = parseFloat(s.borderTopLeftRadius) || 0, pad = (parseFloat(s.paddingTop) || 0) + (parseFloat(s.paddingLeft) || 0);

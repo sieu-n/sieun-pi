@@ -193,6 +193,10 @@ test("@virev/ui AppChoices cards and the RangePicker trigger read as shared part
   assert.ok(shared.includes("[data-range-trigger]"), "Home's Last 30 days range button");
 });
 
+test("@virev/ui PlanList cards read as the shared card (12-05 run on /settings/billing, Pay as you go)", () => {
+  assert.match(EXTRACT, /!el\.closest\('[^']*\[data-plan-list\]/, "Billing's plan cards come from packages/ui PlanList.svelte");
+});
+
 test("a run page behind its no-usage view presses the view's action before it fills the form (Email finder, 12-02 run)", () => {
   const finder = RUN_PAGES.find(spec => spec.page === "/playground/email-finder")!;
   const code = visitCode("https://x", finder.page, "/tmp/s.png", finder);
