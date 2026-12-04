@@ -77,7 +77,7 @@ import { publicEmailReview, readPublicEmails } from "./public-emails.ts";
 import { pool429Review, readPool429s } from "./pool-429s.ts";
 import { readUnjudged, unjudgedReview } from "./unjudged-commands.ts";
 import { light } from "./light.ts";
-import { leftoverReview, livePaths, movedBy, readLeftovers, type LeftoverRow } from "./wiki-leftovers.ts";
+import { type LeftoverFile, leftoverReview, livePaths, movedBy, readLeftoverFiles, readLeftovers, type LeftoverRow } from "./wiki-leftovers.ts";
 import { DEFAULT_IDEAL, publicValuesOf, selfCheck, type SelfCheck } from "./memory-ideal.ts";
 import { holders, type RoleAgent } from "./role-holder.ts";
 import { liveTestsReview, readSpecRun, runWebChecks, specRunReview, startSpecRun, webCheckReview } from "./web-checks.ts";
@@ -318,7 +318,7 @@ export async function runAreaReview(options: { agent: string; db?: string; api?:
   /** The model the agent's work thread runs, or undefined when unknown; a test passes its own. */
   agentModel?: (agentId: string) => Promise<string | undefined>;
   /** d13's leftover rows and the core pages that stand now; a test passes its own. */
-  leftovers?: { rows: () => LeftoverRow[]; live: (server: string) => Promise<Set<string> | undefined> } }): Promise<AreaReview & { n: number; lights: Light[] }> {
+  leftovers?: { rows: () => LeftoverRow[]; live: (server: string) => Promise<Set<string> | undefined>; files?: () => LeftoverFile[] } }): Promise<AreaReview & { n: number; lights: Light[] }> {
   const now = options.now ?? Date.now();
   // A test agent's review, in its fence, reads the chat through its API and opens no chat.sqlite (area-input.ts).
   const api = options.api ?? process.env[AREA_READS_ENV] === "api";
@@ -356,15 +356,18 @@ export async function runAreaReview(options: { agent: string; db?: string; api?:
  * The agent's part of d13's leftover rows (wiki-leftovers.ts `leftoverReview`). The wiki is read only for an agent with a row. A rows file
  * that does not parse leaves the count out, with one item that names the error.
  */
-async function wikiLeftovers(agent: { id: string; slug: string }, server: string, source = { rows: () => readLeftovers(), live: (at: string) => livePaths(at) }):
+async function wikiLeftovers(agent: { id: string; slug: string }, server: string,
+  source: { rows: () => LeftoverRow[]; live: (at: string) => Promise<Set<string> | undefined>; files?: () => LeftoverFile[] } = { rows: () => readLeftovers(), live: (at: string) => livePaths(at), files: () => readLeftoverFiles() }):
   Promise<ReturnType<typeof leftoverReview>> {
   let rows: LeftoverRow[];
+  let files: LeftoverFile[];
   try {
     rows = source.rows().filter(row => movedBy(row, agent));
+    files = source.files?.() ?? [];
   } catch (error) {
     return { metrics: {}, tidyLines: "", flagged: [{ kind: "source_error", sig: `${agent.id}:wiki_leftovers`, excerpt: `agent factory's wiki leftover rows did not read: ${String(error).slice(0, 200)}` }] };
   }
-  return leftoverReview(agent, rows, rows.length ? await source.live(server) : undefined);
+  return leftoverReview(agent, rows, rows.length ? await source.live(server) : undefined, files);
 }
 
 /** The agent's input and every agent's record from chat.sqlite, opened read-only and closed in the same call. */

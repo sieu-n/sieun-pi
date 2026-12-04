@@ -33,6 +33,16 @@ export function readLeftovers(file = leftoversFile()): LeftoverRow[] {
     ((row as LeftoverRow).verdict ?? "leftover") === "leftover");
 }
 
+/** d13's leftover non-page files (core-wiki.ts `judgeFiles`): an image, a .jsonl or a script under a core folder that no current page names. */
+export interface LeftoverFile { path: string; mover?: string; bytes?: number; move_to?: { where?: string; path?: string } | null }
+
+/** The leftover files of the file's `files` list, or none when the file or the list is missing. */
+export function readLeftoverFiles(file = leftoversFile()): LeftoverFile[] {
+  if (!existsSync(file)) return [];
+  const parsed = JSON.parse(readFileSync(file, "utf8")) as { files?: unknown };
+  return (Array.isArray(parsed?.files) ? parsed.files : []).filter((row): row is LeftoverFile => typeof (row as LeftoverFile)?.path === "string");
+}
+
 /**
  * The core pages that stand now: every page the wiki's find route lists under a core folder, less the short page a move leaves at the old
  * path, which carries `superseded_by` and no status (apps/wiki wiki-write.ts `redirectPage`). Undefined when the wiki does not answer.
@@ -79,17 +89,24 @@ export const movedBy = (row: LeftoverRow, agent: { id: string; slug: string }): 
  * (duty.ts `parseRed`) and one `wiki_leftover` item per page. `live` undefined means the wiki did not answer: every row counts, and the red
  * item says so. An agent with no row gets no key and no item.
  */
-export function leftoverReview(agent: { id: string; slug: string }, rows: readonly LeftoverRow[], live: Set<string> | undefined):
+export function leftoverReview(agent: { id: string; slug: string }, rows: readonly LeftoverRow[], live: Set<string> | undefined, files: readonly LeftoverFile[] = []):
   { metrics: Record<string, number>; flagged: Flag[]; tidyLines: string } {
   const mine = rows.filter(row => movedBy(row, agent));
   const standing = live ? mine.filter(row => live.has(row.path)) : mine;
-  if (!mine.length) return { metrics: {}, flagged: [], tidyLines: "" };
+  // The wiki has no call yet that moves an image or another file the page API cannot write, so these files wait: a count and one plain item.
+  const myFiles = files.filter(file => [agent.slug, agent.id].includes(file.mover ?? ""));
+  const fileItems: Flag[] = myFiles.length ? [{
+    kind: "wiki_leftover_files", sig: `${agent.id}:wiki_leftover_files`,
+    excerpt: `${myFiles.length} ${myFiles.length === 1 ? "file" : "files"} (${Math.round(myFiles.reduce((sum, file) => sum + (file.bytes ?? 0), 0) / 1e5) / 10} MB) under core wiki folders you own that no current page names, ` +
+      `such as ${myFiles[0]!.path}: they move to the move_to of each row in the files list of ${leftoversFile()} once the wiki can move any file, which agent factory will say; leave them until then.`,
+  }] : [];
+  if (!mine.length) return { metrics: myFiles.length ? { wiki_leftover_files: myFiles.length } : {}, flagged: fileItems, tidyLines: "" };
   return {
-    metrics: { wiki_leftovers: standing.length },
+    metrics: { wiki_leftovers: standing.length, ...myFiles.length ? { wiki_leftover_files: myFiles.length } : {} },
     tidyLines: standing.length ? TIDY_LINES(agent.slug) : "",
-    flagged: standing.length ? [
+    flagged: [...(standing.length ? [
       {
-        kind: "wiki_tidy", color: "red", sig: `${agent.id}:wiki_tidy`,
+        kind: "wiki_tidy", color: "red" as const, sig: `${agent.id}:wiki_tidy`,
         excerpt: `${standing.length} core wiki ${standing.length === 1 ? "page" : "pages"} you wrote or own ${standing.length === 1 ? "is a leftover" : "are leftovers"} by agent factory's audit` +
           `${live ? "" : " (the wiki did not answer, so some may be moved already)"}: move each to agents/${agent.slug}/ as the area_review item says; the wiki_leftover items name them.`,
       },
@@ -97,7 +114,7 @@ export function leftoverReview(agent: { id: string; slug: string }, rows: readon
         kind: "wiki_leftover", sig: `${agent.id}:leftover:${row.path}`,
         excerpt: `${row.path}${row.why ? `: ${row.why.replace(/\.$/, "")}` : ""} (${[agent.slug, agent.id].includes(row.writer) ? "you wrote it" : `${row.writer} wrote it in a folder you own`}). ${stepOf(row, agent.slug)}`,
       })),
-    ] : [],
+    ] : []), ...fileItems],
   };
 }
 

@@ -8,14 +8,18 @@
  *
  *   node --import tsx scripts/duties/core-wiki.ts                 the lights, read from the ledger and the live page list
  *   node --import tsx scripts/duties/core-wiki.ts plan            writes today's round folder with its chunk files
- *   node --import tsx scripts/duties/core-wiki.ts merge <round>   folds the round's rows into the ledger and the leftovers file
+ *   node --import tsx scripts/duties/core-wiki.ts merge <round>   folds the round's rows into the ledger and the leftovers file, and judges every non-page file
+ *   node --import tsx scripts/duties/core-wiki.ts files           judges only the non-page files again (`judgeFiles`) and writes both files
  *
  * Options: --dir (default /home/sieun/work/c283-core-wiki), --server (default http://127.0.0.1:5184), --leftovers (the file each agent's
- * Area review reads, default /home/sieun/.pi/agent/chat/agents/ag_agent-factory/wiki-leftovers.json). Without OUTPUT_FILE the lights print.
+ * Area review reads, default /home/sieun/.pi/agent/chat/agents/ag_agent-factory/wiki-leftovers.json), --content (the wiki's content root, read
+ * only, default the contentRoot of ~/.config/sieun-pi/wiki.json). Folder claims come from <dir>/owners/<agent>.json. Without OUTPUT_FILE the lights print.
  * The duty's definition is core-wiki.duty.json beside this file; a set sends it whole after a GET of the live duty.
  */
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, posix } from "node:path";
 import { parseArgs } from "node:util";
 import type { Light } from "../../web/src/lib/api/shared/duty.ts";
 import { light } from "./light.ts";
@@ -42,8 +46,11 @@ export interface Row {
   mover: string;
   /** On a current page, the part a reader judged a leftover, such as a dated review or a job's change log, named by its heading; its owner cuts it in place. */
   leftover_part: string | null;
+  /** On a non-page file's row (`judgeFiles`), its size on disk. */
+  bytes?: number;
 }
-export interface Ledger { at: string; pages: number; round?: { at: string; dir: string; planned: number; read: number; missing: string[] }; rows: Row[] }
+/** `files` holds the non-page files' rows (`judgeFiles`), apart from `rows`, which a round's readers write and `mergeRound` prunes to indexed pages. */
+export interface Ledger { at: string; pages: number; round?: { at: string; dir: string; planned: number; read: number; missing: string[] }; rows: Row[]; files?: Row[]; files_at?: string }
 export interface LivePage { path: string; title: string | null; updated: number | undefined; stub: boolean }
 
 const ms = (iso: string | null | undefined): number => (iso ? Date.parse(iso) : NaN);
@@ -69,7 +76,7 @@ export interface Measured { lights: Light[]; metrics: Record<string, number>; n:
  * The three lights. All three read "not measured" (amber, never green) when there is no ledger, when its round is over ROUND_MAX_AGE_H
  * old, or when the live page list could not be read, because a count from no fresh reading says nothing.
  */
-export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[] | undefined, now: number): Measured {
+export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[] | undefined, now: number, disk?: readonly DiskFile[]): Measured {
   const labels = ["leftovers in the core wiki", `leftovers listed for their writer over ${TIDY_DAYS} days ago, still there`, `core pages with no verdict newer than their last change and ${FULL_PASS_DAYS} days`];
   const age = ledger ? (now - ms(ledger.round?.at ?? ledger.at)) / HOUR : NaN;
   const why = !ledger ? "no round yet" : !live ? "the live page list did not load" : !(age <= ROUND_MAX_AGE_H) ? `newest round is ${Math.round(age)} h old` : "";
@@ -86,26 +93,44 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
     const read = ms(row?.read_at);
     return !row || !(read >= (page.updated ?? 0)) || now - read > FULL_PASS_DAYS * DAY;
   });
-  const metrics = { leftovers: leftovers.length, leftovers_not_tidied: old.length, pages_without_verdict: unread.length };
-  const n = { leftovers: pages.length, leftovers_not_tidied: leftovers.length || pages.length, pages_without_verdict: pages.length };
+  // Non-page files count inside the leftovers and no-verdict lights (c133: no fourth light). With no file rows or no disk list, both lights
+  // say the files are not measured, and a light that would read green reads amber instead.
+  const filesAge = (now - ms(ledger!.files_at)) / HOUR;
+  const fileWhy = !ledger!.files ? "no file round yet" : !(filesAge <= ROUND_MAX_AGE_H) ? `files last judged ${Math.round(filesAge)} h ago` : !disk ? "the core folders did not list" : "";
+  const onDisk = fileWhy ? [] : nonPageFiles(disk!, live!);
+  const fileRows = new Map((ledger!.files ?? []).map(row => [row.path, row]));
+  const fileLeft = onDisk.flatMap(file => { const row = fileRows.get(file.path); return row?.verdict === "leftover" ? [{ ...row, bytes: file.bytes }] : []; });
+  const fileUnread = onDisk.filter(file => { const row = fileRows.get(file.path); return !row || !(ms(row.read_at) >= file.mtime); });
+  const metrics = { leftovers: leftovers.length + fileLeft.length, leftovers_not_tidied: old.length, pages_without_verdict: unread.length + fileUnread.length };
+  const n = { leftovers: pages.length + onDisk.length, leftovers_not_tidied: leftovers.length || pages.length, pages_without_verdict: pages.length + onDisk.length };
   const byWriter = new Map<string, number>();
   const who = (row: Row): string => row.mover || "no owner";
-  for (const row of leftovers) byWriter.set(who(row), (byWriter.get(who(row)) ?? 0) + 1);
+  for (const row of [...leftovers, ...fileLeft]) byWriter.set(who(row), (byWriter.get(who(row)) ?? 0) + 1);
   const writers = [...byWriter].sort((a, b) => b[1] - a[1]).map(([writer, count]) => `${writer} ${count}`).join(", ");
   const first = light(labels[0]!, metrics.leftovers, "<=", 0, "", n.leftovers);
+  const third = light(labels[2]!, metrics.pages_without_verdict, "<=", 0, "", n.pages_without_verdict);
+  const filesPart = (one: Light, value: Light["value"]): Light => fileWhy
+    ? { ...one, value: `${value}; files not measured, ${fileWhy}`, color: one.color === "green" ? "amber" : one.color }
+    : { ...one, value };
+  const fileGroups = new Map<string, { count: number; bytes: number; first: string }>();
+  for (const row of fileLeft) { const one = fileGroups.get(who(row)) ?? { count: 0, bytes: 0, first: row.path }; one.count += 1; one.bytes += row.bytes ?? 0; fileGroups.set(who(row), one); }
   return {
     lights: [
-      leftovers.length ? { ...first, value: `${leftovers.length}: ${writers}` } : first,
+      filesPart(first, metrics.leftovers ? `${metrics.leftovers}: ${writers}` : first.value),
       light(labels[1]!, metrics.leftovers_not_tidied, "<=", 0, "", n.leftovers_not_tidied),
-      light(labels[2]!, metrics.pages_without_verdict, "<=", 0, "", n.pages_without_verdict),
+      filesPart(third, third.value),
     ],
     metrics, n,
     flagged: [
       ...leftovers.map(row => ({ kind: "leftover", item: row.path, excerpt: `${row.mover || "no owner"}: ${row.kind}, ${row.why} Move to ${row.move_to?.where ?? "?"} ${row.move_to?.path ?? ""}`.trim() })),
+      ...[...fileGroups].map(([mover, one]) => ({ kind: "leftover_files", item: mover, excerpt: `${one.count} files no current page names, ${Math.round(one.bytes / 1e5) / 10} MB, such as ${one.first}` })),
       ...unread.slice(0, 50).map(page => ({ kind: "no_verdict", item: page.path, excerpt: byPath.has(page.path) ? "changed or older than the full pass since its last read" : "never read" })),
+      ...fileUnread.slice(0, 20).map(file => ({ kind: "no_verdict", item: file.path, excerpt: fileRows.has(file.path) ? "a file changed since its last judging" : "a file never judged" })),
     ],
     info: { round_at: ledger!.round?.at ?? ledger!.at, round_age_h: Math.round(age * 10) / 10, live_pages: pages.length, stubs: live!.length - pages.length,
-      pages_with_leftover_part: ledger!.rows.filter(row => row.verdict === "current" && row.leftover_part && livePaths.has(row.path)).length },
+      pages_with_leftover_part: ledger!.rows.filter(row => row.verdict === "current" && row.leftover_part && livePaths.has(row.path)).length,
+      ...fileWhy ? { files_not_measured: fileWhy } : { files: onDisk.length, leftover_files: fileLeft.length, leftover_file_bytes: fileLeft.reduce((sum, row) => sum + (row.bytes ?? 0), 0),
+        files_at: ledger!.files_at ?? "" } },
   };
 }
 
@@ -176,8 +201,155 @@ export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], pl
     });
   }
   const kept = [...rows.values()].filter(row => livePaths.has(row.path)).sort((a, b) => a.path.localeCompare(b.path));
-  return { at, pages: pages.length, round: { at, dir, planned: planned.length, read: got.size, missing: planned.filter(path => !got.has(path)) }, rows: kept };
+  return { at, pages: pages.length, round: { at, dir, planned: planned.length, read: got.size, missing: planned.filter(path => !got.has(path)) }, rows: kept,
+    ...(old?.files ? { files: old.files, files_at: old.files_at } : {}) };
 }
+
+/**
+ * Non-page files: every file under a core folder that the wiki's index does not list, such as an image, a .jsonl, a .csv, a script or an
+ * experiment's .json (c283, board p582). It is judged by a fact, never by its name. It is in use when a current page names its path (an
+ * href, a src, a srcset, a url() or a path or glob in its text, read from the page's folder or from the content root), names a folder that holds
+ * it below the folder unit, or when it sits under an experiment folder whose nearest page is current, as that page's own run data. Any
+ * other file is a leftover, and a .pyc or a file under __pycache__ always is. A page with no verdict yet counts as current here, so a new
+ * page's screenshots read in use until a reader judges the page.
+ */
+export interface DiskFile { path: string; bytes: number; mtime: number }
+/** A page whose text names files: in the core wiki now, or moved out of it (`moved`, read at `to`). `to` is where a leftover page goes. */
+export interface SourcePage { path: string; text: string; verdict: Verdict | "moved"; mover: string; to: string | null }
+export interface Claim { folder: string; agent: string }
+
+const CORE_PATH = /^(?:apps|domains|projects|experiments)\//;
+const CODE_FILE = /\.(?:py|mjs|js|ts|sh|sql|ipynb)$/i;
+const ATTR = /\b(?:href|src|data-src|poster|data)\s*=\s*["']([^"']+)["']|\bsrcset\s*=\s*["']([^"']+)["']|url\(\s*["']?([^"')\s]+)/gi;
+const TOKEN = /[A-Za-z0-9_.@%~:/+*-]+/g;
+
+/** The content paths a page's text may name: each candidate read from the page's folder and, when it starts at a core folder, from the root. */
+export function refsOf(page: string, text: string): Set<string> {
+  const raw = new Set<string>();
+  for (const m of text.matchAll(ATTR)) {
+    if (m[1]) raw.add(m[1]);
+    if (m[3]) raw.add(m[3]);
+    for (const part of m[2]?.split(",") ?? []) raw.add(part.trim().split(/\s+/)[0] ?? "");
+  }
+  // A <wiki-children> tag lists child pages, so its folder names no file; a token of dots and slashes, such as `cd ../..`, names nothing.
+  const prose = text.replace(/<wiki-children\b[^>]*>/gi, " ");
+  for (const [token] of prose.matchAll(TOKEN)) if (!/^[./]+$/.test(token) && (token.includes("/") || /\.[A-Za-z0-9]{1,6}$/.test(token))) raw.add(token);
+  const out = new Set<string>();
+  const dir = posix.dirname(page);
+  for (const one of raw) {
+    let ref = one.split(/[?#]/)[0]!.replace(/^wiki:/, "/");
+    try { ref = decodeURIComponent(ref); } catch { /* a stray % stays as written */ }
+    ref = ref.replace(/^.*?\bcontent\/(?=(?:apps|domains|projects|experiments)\/)/, "/").replace(/^https?:\/\/[^/]+(?=\/wiki\/)/, "").replace(/^\/(?:wiki\/)?raw\//, "/").replace(/^\/wiki\//, "/").replace(/^@code\/.*/, "");
+    if (!ref || /^[a-z]+:/i.test(ref)) continue;
+    const found = ref.startsWith("/") ? [ref.slice(1)] : CORE_PATH.test(ref) ? [ref, posix.join(dir, ref)] : [posix.join(dir, ref)];
+    for (const path of found) {
+      const clean = posix.normalize(path).replace(/\/+$/, "");
+      if (clean && !clean.startsWith("..") && clean !== ".") out.add(clean);
+    }
+  }
+  return out;
+}
+
+const parentDirs = (path: string): string[] => { const parts = path.split("/"); return parts.slice(1, -1).map((_, i) => parts.slice(0, i + 2).join("/")).reverse(); };
+
+/** Where a leftover file goes: beside the page it belongs to, keeping its place under that page's folder, else its mover's notes, else archive/. */
+function fileMoveTo(path: string, owner: SourcePage | undefined, mover: string): { where: string; path: string } {
+  if (/\.pyc$|(?:^|\/)__pycache__\//.test(path)) return { where: "delete, a build leftover", path: "" };
+  const rel = owner?.to ? posix.relative(posix.dirname(owner.path), path) : "..";
+  if (owner?.to && !rel.startsWith("..")) return { where: `beside ${owner.to}`, path: posix.join(posix.dirname(owner.to), rel) };
+  return mover ? { where: "writer folder", path: `agents/${mover}/notes/${path.split("/").slice(2).join("/")}` } : { where: "archive", path: `archive/${path}` };
+}
+
+/**
+ * One row per non-page file. `old` keeps a leftover's first-seen and told days. The mover is the mover of the page the file belongs to (the
+ * page that names it or whose run data it is), else the agent whose brief claims the longest folder holding it, else "".
+ */
+export function judgeFiles(files: readonly DiskFile[], pages: readonly SourcePage[], claims: readonly Claim[], agents: ReadonlySet<string>, old: readonly Row[] | undefined, at: string,
+  code: ReadonlyMap<string, string> = new Map()): Row[] {
+  const named = new Map<string, SourcePage[]>();
+  for (const page of pages) for (const ref of refsOf(page.path, page.text)) { const list = named.get(ref); if (list) list.push(page); else named.set(ref, [page]); }
+  // A glob in a page, such as "the queries (`q*.sql`) are in this folder", names each file it matches within one folder.
+  const globs = [...named].filter(([ref]) => ref.includes("*") && ref.split("/").length >= 3)
+    .map(([ref, list]) => ({ re: new RegExp(`^${ref.split("*").map(part => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")}$`), list }));
+  const inCore = new Map<string, SourcePage[]>();
+  for (const page of pages) if (page.verdict !== "moved" && /\.(?:html|md)$/.test(page.path)) { const dir = posix.dirname(page.path); const list = inCore.get(dir); if (list) list.push(page); else inCore.set(dir, [page]); }
+  const before = new Map((old ?? []).map(row => [row.path, row]));
+  const claimOf = (path: string): string => [...claims].filter(claim => path.startsWith(`${claim.folder}/`) && agents.has(claim.agent)).sort((a, b) => b.folder.length - a.folder.length)[0]?.agent ?? "";
+  return [...files].sort((a, b) => a.path.localeCompare(b.path)).map(file => {
+    const dirs = parentDirs(file.path);
+    const naming = [...named.get(file.path) ?? [], ...dirs.filter(dir => dir.split("/").length >= 3).flatMap(dir => named.get(dir) ?? []),
+      ...globs.filter(glob => glob.re.test(file.path)).flatMap(glob => glob.list)];
+    // Run data is what a run wrote; a script or query stays only when something names it, since one-off scripts for other work sat there too.
+    const runDir = file.path.startsWith("experiments/") && !CODE_FILE.test(file.path) ? dirs.find(dir => dir.split("/").length >= 2 && inCore.has(dir)) : undefined;
+    const runPages = runDir ? inCore.get(runDir)! : [];
+    const codePath = [file.path, ...dirs].find(path => code.has(path));
+    const shown = naming.find(page => page.verdict === "current");
+    const runPage = runPages.find(page => page.verdict === "current");
+    const build = /\.pyc$|(?:^|\/)__pycache__\//.test(file.path);
+    const leftover = build || (!shown && !runPage && !codePath);
+    const owner = leftover ? naming.find(page => page.verdict === "leftover") ?? naming.find(page => page.verdict === "moved") ?? runPages[0] : undefined;
+    const mover = leftover ? (owner && agents.has(owner.mover) ? owner.mover : claimOf(file.path)) : "";
+    const was = before.get(file.path);
+    const ext = posix.extname(file.path).slice(1).toLowerCase();
+    const why = build ? "A compiled Python file is a build leftover." : shown ? `${shown.path} names it.` : runPage ? `Run data of ${runPage.path}.`
+      : codePath ? `Code reads ${codePath}: ${code.get(codePath)}.`
+      : owner ? `Only ${owner.path}, ${owner.verdict === "moved" ? `moved to ${owner.to}` : "a leftover page"}, names it.` : "No current page names it.";
+    return {
+      path: file.path, title: null, writer: "unknown", writer_raw: null, last_change: new Date(file.mtime).toISOString(), verdict: leftover ? "leftover" : "current",
+      kind: `${ext || "no extension"} file`, why, move_to: leftover ? fileMoveTo(file.path, owner, mover) : null, cause_hint: null, read_at: at,
+      first_seen_leftover: leftover ? (was?.verdict === "leftover" ? was.first_seen_leftover : at) : null,
+      told_at: leftover ? (was?.verdict === "leftover" ? was.told_at ?? at : at) : null,
+      mover, leftover_part: null, bytes: file.bytes,
+    } satisfies Row;
+  });
+}
+
+/** Every file under the four core folders, by exact path; a symlink is no file of the wiki. */
+export function walkCore(contentRoot: string): DiskFile[] {
+  const out: DiskFile[] = [];
+  const walk = (rel: string): void => {
+    for (const entry of readdirSync(join(contentRoot, rel), { withFileTypes: true })) {
+      const path = `${rel}/${entry.name}`;
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isFile()) { const st = statSync(join(contentRoot, path)); out.push({ path, bytes: st.size, mtime: st.mtimeMs }); }
+    }
+  };
+  for (const root of ROOTS) walk(root);
+  return out;
+}
+
+const CODE_READ = /content(?: root>)?\/((?:apps|domains|projects|experiments)\/[A-Za-z0-9_./-]*)/g;
+
+/**
+ * The core paths code reads, each with the repo that names it: a path after `content/` or `<content root>/` in a tracked file, such as the
+ * wiki engine's run store `content/experiments/runs/<component>/` or a duty's `~/.pi/wiki/content/experiments/email-finder/harness/bench.py`.
+ * A folder counts from the folder unit down; a bare core root such as `content/apps/` names no file.
+ */
+export function codeReads(lines: string, repo: string, into = new Map<string, string>()): Map<string, string> {
+  for (const m of lines.matchAll(CODE_READ)) {
+    const path = posix.normalize(m[1]!).replace(/[./]+$/, "");
+    const known = into.get(path);
+    if (path.split("/").length >= 2 && !known?.split(", ").includes(repo)) into.set(path, known ? `${known}, ${repo}` : repo);
+  }
+  return into;
+}
+
+/** The lines of a repo's tracked files at HEAD that match `pattern`; git grep exits 1 when nothing matches, which is no error. */
+export function gitGrep(repo: string, pattern: string): string {
+  try {
+    return execFileSync("git", ["-C", repo, "grep", "-I", "-h", "-o", "-E", pattern, "HEAD"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  } catch (error) {
+    if ((error as { status?: number }).status === 1) return "";
+    throw error;
+  }
+}
+
+/** The non-page files: what is on disk under the core folders less every path the wiki's index lists, redirect stubs included. */
+export const nonPageFiles = (disk: readonly DiskFile[], live: readonly LivePage[]): DiskFile[] => { const indexed = new Set(live.map(page => page.path)); return disk.filter(file => !indexed.has(file.path)); };
+
+/** The leftovers file each agent's Area review reads: page rows, current pages with a leftover part, and leftover files apart. */
+export const leftoversOf = (ledger: Ledger) => ({ at: ledger.at, rows: ledger.rows.filter(row => row.verdict === "leftover"),
+  parts: ledger.rows.filter(row => row.verdict === "current" && row.leftover_part), files: (ledger.files ?? []).filter(row => row.verdict === "leftover"), files_at: ledger.files_at ?? null });
 
 /** Leftovers per writer and per mover, for the post to the owner and each agent's tidy. */
 export const byAgent = (ledger: Ledger, key: "writer" | "mover"): Record<string, { leftovers: number; files: number }> => {
@@ -229,13 +401,37 @@ async function history(server: string, path: string): Promise<{ writer_raw: stri
 }
 
 if (isMain(import.meta.url)) {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { dir: { type: "string" }, server: { type: "string" }, leftovers: { type: "string" } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { dir: { type: "string" }, server: { type: "string" }, leftovers: { type: "string" }, content: { type: "string" } } });
   const dir = values.dir ?? "/home/sieun/work/c283-core-wiki";
   const server = values.server ?? "http://127.0.0.1:5184";
   const leftoversFile = values.leftovers ?? "/home/sieun/.pi/agent/chat/agents/ag_agent-factory/wiki-leftovers.json";
   const ledgerFile = join(dir, "audit", "rows.json");
   const ledger = readJson<Ledger>(ledgerFile);
+  const wikiConfig = readJson<{ contentRoot?: string; repos?: Record<string, string> }>(join(homedir(), ".config/sieun-pi/wiki.json"));
+  const contentRoot = values.content ?? wikiConfig?.contentRoot ?? join(homedir(), ".pi/wiki/content");
+  // The repos whose tracked files may read a core file.
+  const repos = Object.values(wikiConfig?.repos ?? {});
   const [mode, roundArg] = positionals;
+  /** The ledger with every non-page file judged again from today's disk list and the pages' text, and the leftovers file written from it. */
+  const withFiles = async (base: Ledger, live: LivePage[], agents: ReadonlySet<string>): Promise<Ledger> => {
+    const at = new Date().toISOString();
+    const rowOf = new Map(base.rows.map(row => [row.path, row]));
+    const pages: SourcePage[] = live.filter(page => !page.stub).map(page => ({ path: page.path, text: readFileSync(join(contentRoot, page.path), "utf8"),
+      verdict: rowOf.get(page.path)?.verdict ?? "current", mover: rowOf.get(page.path)?.mover ?? "", to: rowOf.get(page.path)?.move_to?.path?.endsWith(".html") ? rowOf.get(page.path)!.move_to!.path : null }));
+    for (const stub of live.filter(page => page.stub)) {
+      const to = /"moved_to"\s*:\s*"([^"]+)"/.exec(readFileSync(join(contentRoot, stub.path), "utf8").slice(0, 2000))?.[1];
+      if (!to || CORE_PATH.test(to)) continue;
+      const res = await fetch(`${server}/wiki/raw/${to}`, { signal: AbortSignal.timeout(60_000) });
+      if (res.ok) pages.push({ path: stub.path, text: await res.text(), verdict: "moved", mover: /^agents\/([^/]+)\//.exec(to)?.[1] ?? "", to });
+    }
+    const claims = readdirSync(join(dir, "owners")).filter(name => name.endsWith(".json")).flatMap(name => {
+      const one = readJson<{ agent?: string; claims?: { folder?: string }[] }>(join(dir, "owners", name));
+      return one && !Array.isArray(one) && one.agent ? (one.claims ?? []).flatMap(claim => claim.folder ? [{ folder: claim.folder.replace(/\/+$/, ""), agent: one.agent! }] : []) : [];
+    });
+    const code = new Map<string, string>();
+    for (const repo of repos) codeReads(gitGrep(repo, "content( root>)?/(apps|domains|projects|experiments)/[A-Za-z0-9_./-]*"), posix.basename(repo), code);
+    return { ...base, files: judgeFiles(nonPageFiles(walkCore(contentRoot), live), pages, claims, agents, base.files, at, code), files_at: at };
+  };
   if (mode === "plan") {
     const live = await livePages(server);
     const paths = planPaths(ledger, live);
@@ -259,17 +455,29 @@ if (isMain(import.meta.url)) {
     const read = readdirSync(rowsDir).filter(name => name.endsWith(".json")).flatMap(name => readJson<{ rows?: ReadRow[] }>(join(rowsDir, name))?.rows ?? []);
     const agents = new Set((await agentList(server)).map(agent => agent.slug));
     if (!agents.size) { process.stderr.write("core-wiki: the agent list came back empty\n"); process.exit(1); }
-    const next = mergeRound(ledger, read, plan.planned, await livePages(server), new Date().toISOString(), roundArg, agents);
+    const live = await livePages(server);
+    const next = await withFiles(mergeRound(ledger, read, plan.planned, live, new Date().toISOString(), roundArg, agents), live, agents);
     writeAtomic(join(roundArg, "rows.json"), next);
     writeAtomic(ledgerFile, next);
     writeAtomic(join(dir, "audit", "by-agent.json"), { at: next.at, writers: byAgent(next, "writer"), movers: byAgent(next, "mover") });
-    writeAtomic(leftoversFile, { at: next.at, rows: next.rows.filter(row => row.verdict === "leftover"), parts: next.rows.filter(row => row.verdict === "current" && row.leftover_part) });
+    writeAtomic(leftoversFile, leftoversOf(next));
     process.stdout.write(`${next.rows.length} rows, ${next.rows.filter(row => row.verdict === "leftover").length} leftovers, ${next.round!.missing.length} planned paths with no row\n`);
+    process.stdout.write(`${next.files!.length} files, ${next.files!.filter(row => row.verdict === "leftover").length} leftover files\n`);
     if (next.round!.missing.length) process.stdout.write(`${next.round!.missing.join("\n")}\n`);
+  } else if (mode === "files") {
+    if (!ledger) { process.stderr.write(`core-wiki: no ledger at ${ledgerFile}\n`); process.exit(2); }
+    const agents = new Set((await agentList(server)).map(agent => agent.slug));
+    if (!agents.size) { process.stderr.write("core-wiki: the agent list came back empty\n"); process.exit(1); }
+    const next = await withFiles(ledger, await livePages(server), agents);
+    writeAtomic(ledgerFile, next);
+    writeAtomic(leftoversFile, leftoversOf(next));
+    process.stdout.write(`${next.files!.length} files, ${next.files!.filter(row => row.verdict === "leftover").length} leftover files\n`);
   } else {
     let live: LivePage[] | undefined;
     try { live = await livePages(server); } catch { live = undefined; }
-    const json = JSON.stringify(coreLights(ledger, live, Date.now()), null, 1) + "\n";
+    let disk: DiskFile[] | undefined;
+    try { disk = walkCore(contentRoot); } catch { disk = undefined; }
+    const json = JSON.stringify(coreLights(ledger, live, Date.now(), disk), null, 1) + "\n";
     if (process.env.OUTPUT_FILE) writeFileSync(process.env.OUTPUT_FILE, json);
     else process.stdout.write(json);
   }

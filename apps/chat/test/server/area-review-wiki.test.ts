@@ -13,7 +13,7 @@ import { after, test } from "node:test";
 import { runAreaReview } from "../../scripts/duties/area-review.ts";
 import { jobDefaultModel } from "../../scripts/duties/job-models.ts";
 import { agentPattern } from "../../scripts/duties/agent-boards.ts";
-import { leftoversKept, livePaths, readLeftovers, type LeftoverRow } from "../../scripts/duties/wiki-leftovers.ts";
+import { type LeftoverFile, leftoversKept, livePaths, readLeftoverFiles, readLeftovers, type LeftoverRow } from "../../scripts/duties/wiki-leftovers.ts";
 import { parseRed } from "../../web/src/lib/api/shared/duty.ts";
 
 const NOW = Date.parse("2026-12-05T06:50:00Z");
@@ -42,7 +42,7 @@ const rows: LeftoverRow[] = [
 const live = new Set(["apps/api-portal/api-landing-survey.html", "apps/api-portal/architecture-questions.html", "apps/api-portal/architecture.html",
   "apps/api-portal/old-session-report.html", "apps/api-portal/nobodys.html", "apps/api-portal/assets/ranking.txt", "apps/api-portal/reliability.html"]);
 
-type Source = { rows: () => LeftoverRow[]; live: () => Promise<Set<string> | undefined> };
+type Source = { rows: () => LeftoverRow[]; live: () => Promise<Set<string> | undefined>; files?: () => LeftoverFile[] };
 const review = (agent: string, source: Source = { rows: () => rows, live: async () => live }) => runAreaReview({
   agent, db: join(dir, "chat.sqlite"), agentsDir: join(dir, "agents"), ledger: join(dir, "none.json"), now: NOW, ownChecks: {},
   agentModel: async () => jobDefaultModel(), jobStarts: async () => ({ jobs: [] }), leftovers: source,
@@ -86,6 +86,23 @@ test("pages the agent moved all away read 0 with no item; a wiki that does not a
   const broken = await review("ag_api-portal", { rows: () => { throw new SyntaxError("Unexpected token"); }, live: async () => live });
   assert.ok(!("wiki_leftovers" in broken.metrics));
   assert.match(broken.flagged.find(flag => flag.kind === "source_error")!.excerpt, /wiki leftover rows did not read: SyntaxError/);
+});
+
+test("leftover files under a folder the agent owns read as a count and one plain item, with no red and no tidy step, until the wiki can move them", async () => {
+  const files: LeftoverFile[] = [{ path: "apps/api-portal/assets/landing-study/a.png", mover: "api-portal", bytes: 300_000, move_to: { where: "writer folder", path: "agents/api-portal/notes/assets/landing-study/a.png" } },
+    { path: "apps/api-portal/assets/landing-study/b.png", mover: "api-portal", bytes: 200_000 }, { path: "domains/devops/x.png", mover: "devops-guy", bytes: 1 }];
+  const out = await review("ag_vent", { rows: () => [], live: async () => live, files: () => files.map(file => ({ ...file, mover: file.mover === "devops-guy" ? "vent" : file.mover })) });
+  assert.equal(out.metrics.wiki_leftover_files, 1);
+  const item = out.flagged.find(flag => flag.kind === "wiki_leftover_files")!;
+  assert.match(item.excerpt, /^1 file \(0 MB\) under core wiki folders you own that no current page names, such as domains\/devops\/x\.png: .*leave them until then\.$/);
+  assert.equal(parseRed(out), undefined, "nothing red reaches the brief");
+  const both = await review("ag_api-portal", { rows: () => rows, live: async () => live, files: () => files });
+  assert.deepEqual([both.metrics.wiki_leftovers, both.metrics.wiki_leftover_files], [5, 2]);
+  assert.match(both.flagged.find(flag => flag.kind === "wiki_leftover_files")!.excerpt, /^2 files \(0\.5 MB\)/);
+  const file = join(dir, "with-files.json");
+  writeFileSync(file, JSON.stringify({ at: "2026-12-05T06:22:00Z", rows: [], files }));
+  assert.deepEqual(readLeftoverFiles(file).map(one => one.path), files.map(one => one.path));
+  assert.deepEqual(readLeftoverFiles(join(dir, "missing.json")), []);
 });
 
 test("the rows file keeps leftover rows only, and the live set drops a move's redirect page", async () => {

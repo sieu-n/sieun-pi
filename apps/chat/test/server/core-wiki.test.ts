@@ -1,11 +1,12 @@
 /**
  * The d13 core wiki helper (scripts/duties/core-wiki.ts): the lights read the newest round's ledger against the live page list, a missing
- * or stale round reads not measured, a leftover still in the core wiki reads red, and a round's rows fold into the ledger.
+ * or stale round reads not measured, a leftover still in the core wiki reads red, and a round's rows fold into the ledger. A non-page file
+ * is in use when a current page names it and a leftover when nothing current does, inside the same lights.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/core-wiki.test.ts
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chunkPaths, coreLights, FULL_PASS_DAYS, type Ledger, type LivePage, mergeRound, moverOf, planPaths, type Row, writerSlug } from "../../scripts/duties/core-wiki.ts";
+import { chunkPaths, codeReads, coreLights, type DiskFile, FULL_PASS_DAYS, judgeFiles, type Ledger, leftoversOf, type LivePage, mergeRound, moverOf, planPaths, refsOf, type Row, type SourcePage, writerSlug } from "../../scripts/duties/core-wiki.ts";
 
 const now = Date.parse("2026-12-06T00:00:00Z");
 const iso = (hoursAgo: number) => new Date(now - hoursAgo * 3_600_000).toISOString();
@@ -15,7 +16,7 @@ const row = (path: string, verdict: Row["verdict"], readHoursAgo = 10, extra: Pa
   why: "w.", move_to: verdict === "leftover" ? { where: "writer folder", path: "agents/api-portal/notes/x.html" } : null, cause_hint: null,
   read_at: iso(readHoursAgo), first_seen_leftover: verdict === "leftover" ? iso(readHoursAgo) : null, told_at: verdict === "leftover" ? iso(readHoursAgo) : null, mover: "api-portal", leftover_part: null, ...extra,
 });
-const ledger = (rows: Row[], hoursAgo = 10): Ledger => ({ at: iso(hoursAgo), pages: rows.length, round: { at: iso(hoursAgo), dir: "r", planned: rows.length, read: rows.length, missing: [] }, rows });
+const ledger = (rows: Row[], hoursAgo = 10, files: Row[] = []): Ledger => ({ at: iso(hoursAgo), pages: rows.length, round: { at: iso(hoursAgo), dir: "r", planned: rows.length, read: rows.length, missing: [] }, rows, files, files_at: iso(hoursAgo) });
 
 test("no round, a round over 36 h old or no live list reads not measured on every light, never green", () => {
   const live = [page("apps/a/x.html")];
@@ -27,7 +28,7 @@ test("no round, a round over 36 h old or no live list reads not measured on ever
 
 test("a leftover still in the core wiki reads red with its writer, and one listed over 2 days ago counts as not tidied", () => {
   const live = [page("apps/a/x.html"), page("apps/a/study.html"), page("apps/a/old.html")];
-  const got = coreLights(ledger([row("apps/a/x.html", "current"), row("apps/a/study.html", "leftover"), row("apps/a/old.html", "leftover", 10, { told_at: iso(60) })]), live, now);
+  const got = coreLights(ledger([row("apps/a/x.html", "current"), row("apps/a/study.html", "leftover"), row("apps/a/old.html", "leftover", 10, { told_at: iso(60) })]), live, now, []);
   assert.deepEqual(got.lights[0], { label: "leftovers in the core wiki", value: "2: api-portal 2", target: "at most 0", color: "red" });
   assert.equal(got.lights[1]!.value, 1);
   assert.equal(got.lights[1]!.color, "red");
@@ -37,7 +38,7 @@ test("a leftover still in the core wiki reads red with its writer, and one liste
 
 test("a leftover its writer moved out stops counting, a redirect stub is no page, and a page changed after its read has no verdict", () => {
   const live = [page("apps/a/x.html", 2), page("apps/a/moved.html", 1, true)];
-  const got = coreLights(ledger([row("apps/a/x.html", "current", 10), row("apps/a/moved.html", "leftover")]), live, now);
+  const got = coreLights(ledger([row("apps/a/x.html", "current", 10), row("apps/a/moved.html", "leftover")]), live, now, []);
   assert.equal(got.lights[0]!.value, 0);
   assert.equal(got.lights[0]!.color, "green");
   assert.equal(got.lights[2]!.value, 1, "x changed 2 h ago, after its read 10 h ago");
@@ -45,7 +46,7 @@ test("a leftover its writer moved out stops counting, a redirect stub is no page
 });
 
 test("a verdict older than the full pass counts as no verdict", () => {
-  const got = coreLights(ledger([row("apps/a/x.html", "current", FULL_PASS_DAYS * 24 + 1)]), [page("apps/a/x.html", 500)], now);
+  const got = coreLights(ledger([row("apps/a/x.html", "current", FULL_PASS_DAYS * 24 + 1)]), [page("apps/a/x.html", 500)], now, []);
   assert.equal(got.lights[2]!.value, 1);
 });
 
@@ -77,4 +78,60 @@ test("merge keeps a leftover's first-seen and told days, takes the reader's fold
   assert.deepEqual([part.verdict, part.leftover_part, part.mover], ["current", "Changed since the 01:13Z review", "api-portal"], "a current page's leftover part goes to its owner");
   assert.equal(writerSlug("wiki-dream"), "wiki-dream");
   assert.equal(writerSlug(null), "unknown");
+});
+
+const disk = (path: string, mtimeHoursAgo = 50): DiskFile => ({ path, bytes: 1000, mtime: now - mtimeHoursAgo * 3_600_000 });
+const src = (path: string, text: string, verdict: SourcePage["verdict"] = "current", extra: Partial<SourcePage> = {}): SourcePage => ({ path, text, verdict, mover: "", to: null, ...extra });
+
+test("an unreferenced png under a core folder is a leftover, and one a current page shows is in use", () => {
+  const pages = [src("apps/a/index.html", '<img src="assets/shown.png" alt="x"><p>See <code>apps/a/data/named.csv</code>.</p>')];
+  const files = [disk("apps/a/assets/shown.png"), disk("apps/a/assets/old-study.png"), disk("apps/a/data/named.csv")];
+  const rows = judgeFiles(files, pages, [{ folder: "apps/a", agent: "api-portal" }], new Set(["api-portal"]), undefined, iso(0));
+  assert.deepEqual(rows.map(one => [one.path, one.verdict, one.mover]), [["apps/a/assets/old-study.png", "leftover", "api-portal"], ["apps/a/assets/shown.png", "current", ""], ["apps/a/data/named.csv", "current", ""]]);
+  assert.deepEqual(rows[0]!.move_to, { where: "writer folder", path: "agents/api-portal/notes/assets/old-study.png" });
+  const live = [page("apps/a/index.html")];
+  const got = coreLights(ledger([row("apps/a/index.html", "current")], 10, rows), live, now, files);
+  assert.deepEqual([got.lights[0]!.value, got.lights[0]!.color], ["1: api-portal 1", "red"], "the unreferenced png counts in the leftovers light");
+  assert.equal(got.lights.length, 3, "no fourth light (c133)");
+  assert.equal(got.lights[2]!.value, 0);
+  const shownOnly = coreLights(ledger([row("apps/a/index.html", "current")], 10, rows.filter(one => one.verdict === "current")), live, now, files.filter(one => !one.path.includes("old-study")));
+  assert.deepEqual([shownOnly.lights[0]!.value, shownOnly.lights[0]!.color], [0, "green"], "a png a current page shows does not count");
+});
+
+test("an experiment page's run data stays, a .pyc never does, a file only a leftover or moved page names goes beside it, and code reads count", () => {
+  const pages = [
+    src("experiments/e/index.html", "<p>The bench.</p>"),
+    src("apps/a/study.html", '<img src="assets/study/one.png">', "leftover", { mover: "crawler-guy", to: "agents/crawler-guy/notes/study.html" }),
+    src("apps/a/moved.html", '<img src="assets/moved/two.png">', "moved", { mover: "api-portal", to: "agents/api-portal/notes/moved.html" }),
+  ];
+  const files = [disk("experiments/e/runs/r1/out.jsonl"), disk("experiments/e/__pycache__/x.cpython-312.pyc"), disk("apps/a/assets/study/one.png"), disk("apps/a/assets/moved/two.png"),
+    disk("experiments/store/c/run.json"), disk("experiments/orphan/data.csv")];
+  const code = codeReads("content/experiments/store/\ncontent/apps/\n", "sieun-pi");
+  assert.deepEqual([...code.keys()], ["experiments/store"], "a bare core root names no file");
+  const rows = new Map(judgeFiles(files, pages, [], new Set(["api-portal", "crawler-guy"]), undefined, iso(0), code).map(one => [one.path, one]));
+  assert.equal(rows.get("experiments/e/runs/r1/out.jsonl")!.verdict, "current");
+  assert.equal(rows.get("experiments/e/__pycache__/x.cpython-312.pyc")!.verdict, "leftover");
+  assert.deepEqual([rows.get("apps/a/assets/study/one.png")!.mover, rows.get("apps/a/assets/study/one.png")!.move_to!.path], ["crawler-guy", "agents/crawler-guy/notes/assets/study/one.png"]);
+  assert.deepEqual([rows.get("apps/a/assets/moved/two.png")!.mover, rows.get("apps/a/assets/moved/two.png")!.move_to!.path], ["api-portal", "agents/api-portal/notes/assets/moved/two.png"]);
+  assert.equal(rows.get("experiments/store/c/run.json")!.verdict, "current");
+  assert.deepEqual([rows.get("experiments/orphan/data.csv")!.verdict, rows.get("experiments/orphan/data.csv")!.move_to!.path], ["leftover", "archive/experiments/orphan/data.csv"]);
+  const globbed = judgeFiles([disk("projects/p/data/q1.sql"), disk("projects/p/data/other.sql")], [src("projects/p/data/claims.txt", "The queries (`q*.sql`) are in this folder.")], [], new Set(), undefined, iso(0));
+  assert.deepEqual(globbed.map(one => [one.path, one.verdict]), [["projects/p/data/other.sql", "leftover"], ["projects/p/data/q1.sql", "current"]], "a glob in a current text names the files it matches");
+  const out = leftoversOf(ledger([], 0, [...rows.values()]));
+  assert.equal(out.files.length, 4, "the leftovers file lists leftover files apart from page rows");
+});
+
+test("refs read root paths, wiki links and srcset, and a file's no-verdict and not-measured states stay inside the lights", () => {
+  const refs = refsOf("apps/a/b/page.html", '<img srcset="x.png 1x, ../y.png 2x"><a href="/wiki/raw/domains/d/z.json?v=1">z</a> <a href="wiki:apps/q/w.csv">w</a> <img src="https://h.ts.net:5184/wiki/apps/r/v.png"> <a href="/raw/apps/s/t.json">t</a> "source_refs":["apps/llm-wiki/content/domains/u/run.py"]');
+  for (const path of ["apps/a/b/x.png", "apps/a/y.png", "domains/d/z.json", "apps/q/w.csv", "apps/r/v.png", "apps/s/t.json", "domains/u/run.py"]) assert.ok(refs.has(path), path);
+  const none = refsOf("apps/a/b/page.html", '<wiki-children path="arch" exclude="arch/"></wiki-children><pre>cd ../..</pre>');
+  assert.ok(!none.has("apps/a/b/arch") && !none.has("apps/a") && !none.has("apps"), [...none].join(", "));
+  const live = [page("apps/a/index.html")];
+  const fresh = disk("apps/a/new.png", 1);
+  const got = coreLights(ledger([row("apps/a/index.html", "current")], 10, []), live, now, [fresh]);
+  assert.equal(got.lights[2]!.value, 1, "a file written after the last judging has no verdict");
+  const unlisted = coreLights(ledger([row("apps/a/index.html", "current")], 10, []), live, now, undefined);
+  assert.deepEqual([unlisted.lights[0]!.value, unlisted.lights[0]!.color], ["0; files not measured, the core folders did not list", "amber"]);
+  const noRound = coreLights({ ...ledger([row("apps/a/index.html", "current")]), files: undefined }, live, now, []);
+  assert.equal(noRound.lights[2]!.color, "amber");
 });

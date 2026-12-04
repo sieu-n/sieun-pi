@@ -20,7 +20,7 @@ Run every command from `~/.local/share/sieun-pi-apps-chat/current/apps/chat`.
 1. Run `node --import tsx scripts/duties/core-wiki.ts plan`. It prints the round folder and writes one chunk file per 12 pages of one folder unit.
 2. Start one reader subagent per chunk file. Its task names `scripts/duties/core-wiki-reader.md` in the release, the round folder and its chunk id, and it writes `<round>/rows/<id>.json`.
 3. Read every rows file yourself. Open each leftover page and each current page whose `why` names a dated section, and correct a row you disagree with.
-4. Run `node --import tsx scripts/duties/core-wiki.ts merge <round>`. It names each planned path that got no row, so start a reader for those and merge again.
+4. Run `node --import tsx scripts/duties/core-wiki.ts merge <round>`. It names each planned path that got no row, so start a reader for those and merge again. It also judges every non-page file, as the section on them says.
 5. For each new leftover, find what let it through, then fix that cause, as the table below says.
 6. Run the helper once more with no mode and report its lights, the leftovers by writer and the causes you fixed.
 
@@ -35,6 +35,18 @@ The file's `parts` list holds current pages with a `leftover_part`, such as a da
 Move a page with `POST http://127.0.0.1:5184/wiki/api/agent/move` and JSON `{path, to, author}`. The old path keeps a redirect, so old links still open, and the move relinks every page that linked it, so drop a core index's line for a page that left the core.
 
 A data file has no move call. Read it from `/wiki/raw/<path>`, write it to the new path with `wiki.put`, read it back, then `DELETE /wiki/api/agent/page?path=<old path>`, and fix the page links that named it.
+
+## Non-page files
+
+The merge also judges every file under a core folder that the wiki's index does not list, such as an image, a `.jsonl`, a `.csv` or a script. Run `node --import tsx scripts/duties/core-wiki.ts files` to judge only these again.
+
+A file is in use when a current page names its path, names a folder holding it below the folder unit, or when it sits under an experiment folder whose nearest page is current. Tracked code that names it after `content/` keeps it too, such as the wiki engine's run store `experiments/runs/`. Every other file is a leftover, and a `.pyc` always is.
+
+The rows go to the ledger's `files` list and the leftover ones to the `files` list of the leftovers file, each with its `mover` and `move_to`. They count inside the leftovers light and the no-verdict light. A file round over 36 h old reads "files not measured" in both.
+
+The wiki's move call takes only an `.html` page, and the page API writes only text files, so an image cannot move yet. Each agent's Area review shows its count with no red item until the wiki has a route that moves any file. Move nothing by hand on disk, because a curated file is read-only there.
+
+Folder claims come from `owners/<agent>.json` in the duty folder, one per agent, with each folder its brief names. Update the file when a brief claims or drops a wiki folder.
 
 ## Where each cause gets fixed
 
