@@ -838,6 +838,8 @@ def read(keep=False):
               "harness_search": {**(found["harness"] or {}), "ran": bool(found["harness"]) and "n" in (found["harness"] or {}), "harness_global": (state.get("harness_global") or {}).get("shown")},
               "layout_outside": layout_outside(state),
               "wiki_fence": {**wiki_verdict(found["wiki"]), "pi_host": R.sh(f"readlink -f {R.PI_HOST}")} if found["wiki"] else None,
+              # The [python-skills-unavailable] block the test kernel printed with its first cell, or None: daily.py refuses a round on it.
+              "skills_unavailable": state.get("skills_unavailable"),
               "refused_hosts": hosts, "box_browser": found["box_browser"], "reach": reach_result(state) if state.get("reach_asked") else None, "ledger": found["ledger"], "corrections_field": state.get("corrections_field"),
               # The fence half of the stand-in keys: taken when the server showed standIns on the pair. rerun.py passes --stand-ins to the copy maker only then.
               "stand_ins": {**(state.get("stand_ins") or {}), "env_files_in_home": look1.get("env_files"), "call_revision": look1.get("call_revision"), "call_query": look1.get("call_query")}}

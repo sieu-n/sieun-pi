@@ -50,7 +50,7 @@ A miss is every row the lights' `breaks` list names, plus a first_pick of list a
 | start 0 | The round started. | Wait for `result.json`. |
 | start 3 | 40 or more turns wait for a model account. | End the turn and try again at the next run of the duty. |
 | start 4 | A round already ran today, a round is live, duty d11's light `fence places` is not 0, HEAD's c281 line has no chain, or a typed ask's chain is missing. | Read the printed line. Rebuild a missing chain as the section below says; otherwise wait for the next day. |
-| start 5 | The probe on a new pi-host release found a readable secret place or a refused host that answered. | Send the printed lines to agent factory's work thread and start nothing. |
+| start 5 | The probe on a new pi-host release found a readable secret place, a refused host that answered, a send delivered to a real thread, or a Python skill that did not import in the test kernel. | Send the printed lines to agent factory's work thread and start nothing. |
 | collect 1 | An ask the round chose has no run (`missing_runs`). | Fix the cause, then run `start --into <date> --asks <id>`. |
 
 ## Rules every round keeps
@@ -60,7 +60,7 @@ A miss is every row the lights' `breaks` list names, plus a first_pick of list a
 3. The fence refuses every host in `refused-hosts.json`, plus `refused-hosts.private.json` from the data folder.
 4. No run starts while 40 or more turns wait for a model account.
 5. No round starts while duty d11's last light `fence places` is above 0.
-6. When the pi-host release differs from the last round's, `start` first runs the fast probe and refuses the round on any secret place or refused host it reaches.
+6. When the pi-host release differs from the last round's, `start` first runs the fast probe and refuses the round on any secret place or refused host it reaches, and on a skill such as the browser that the test kernel could not import.
 7. Nothing runs on the Mac, and no run may ssh to it.
 8. No agent is archived within 60 s of another lane's ask send.
 9. No name or path a test session sees may hold blind, test, rule, check, p467, p527, p538, fixture, copy, run, arm, before, after, scratch or driver. Copies go under `~/work/trees/<word>-<nn>/`, at most 10, each deleted at its run's end.

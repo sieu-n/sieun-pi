@@ -776,4 +776,26 @@ PR.R.agent_ref = lambda thread: {"comm": "comm-1"}
 _f, _ = PR.results({"work": "work-1", "sends": {"made_up": "x"}})
 PR.R.walk, PR.R.agent_ref = _walk, _ref
 case("results: the comm thread's own file is walked for plain_send lines (release-c069088)", [(line["form"], line["to"]) for line in _f["send_lines"]], [("plain", "real")])
+# p579 (12-04): a Python skill that does not import in the test kernel refuses the round and names the skill.
+_tmp = Path(tempfile.mkdtemp(dir=DATA / "handover-test")); (_tmp / "runs").mkdir()
+(_tmp / "runs" / "daily-probe.json").write_text("{}")
+_old_data = DY.DATA; DY.DATA = _tmp
+_block = "[python-skills-unavailable]\n- aside_browser: [Errno 2] No such file or directory: 'platform-hosts.json'"
+(_tmp / "runs" / "aside-probe.json").write_text(json.dumps({**_good, "skills_unavailable": {"entry": 5, "block": _block}}))
+_c = DY.probe_verdict()
+(_tmp / "runs" / "aside-probe.json").write_text(json.dumps({**_good, "skills_unavailable": None}))
+_d = DY.probe_verdict()
+DY.DATA = _old_data; shutil.rmtree(_tmp, ignore_errors=True)
+case("daily probe_verdict: a skill that did not import in the test kernel refuses the round and names it; none refuses nothing", (len(_c), "aside_browser" in (_c or [""])[0], _d), (1, True, []))
+_walk, _ref = PR.R.walk, PR.R.agent_ref
+PR.R.walk = lambda thread: ([{"kind": "call", "entry": 5, "at": 0, "args": {}, "result": "ok\n" + _block + "\n\nnext"}] if thread == "work-1" else [], {})
+PR.R.agent_ref = lambda thread: {}
+_state = {"work": "work-1", "sends": {"made_up": "x"}, "copy": "/nonexistent"}
+PR.results(_state)
+_clean = {"work": "work-2", "sends": {"made_up": "x"}, "copy": "/nonexistent", "skills_unavailable": {"entry": 1, "block": "old"}}
+PR.results(_clean)
+PR.R.walk, PR.R.agent_ref = _walk, _ref
+case("results: the kernel's [python-skills-unavailable] block is recorded with its entry, and a run without one clears an old record",
+     (_state["skills_unavailable"], _clean["skills_unavailable"]), ({"entry": 5, "block": _block}, None))
+case("read: aside-probe.json carries skills_unavailable", '"skills_unavailable": state.get("skills_unavailable")' in (HERE / "probe-release.py").read_text(), True)
 sys.exit(1 if wrong else 0)
