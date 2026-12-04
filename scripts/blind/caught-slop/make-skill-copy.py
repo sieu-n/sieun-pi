@@ -4,7 +4,8 @@ as its own paragraph right after the paragraph that starts "A brief for a job th
 all four reading steps". The real skill and the runtime release are only read.
 Use: python3 make-skill-copy.py <dest folder>   prints {"real": <resolved skill folder>, "copy": <dest>, ...} as JSON.
      python3 make-skill-copy.py <dest folder> --from <folder>   copies the skill named by the folder's name, as ~/.prime/agent/skills/<name>
-     resolves now, and lays every file of <folder> over it (rerun.py --skill-copy, c283 12-05)."""
+     resolves now, lays every file of <folder> over it, and puts it in a copy of the skills folder whose other entries link through
+     runtime/current (rerun.py --skill-copy, c283 12-05)."""
 import sys as _sys0; _sys0.dont_write_bytecode = True   # no __pycache__ in the checkout
 import hashlib, json, os, shutil, sys
 from pathlib import Path
@@ -20,16 +21,26 @@ if "--from" in sys.argv:
     link = Path(f"~/.prime/agent/skills/{source.name}").expanduser()
     real = link.resolve()
     if not (source / "SKILL.md").is_file() or not (real / "SKILL.md").is_file(): sys.exit(f"make-skill-copy: {source} or {real} has no SKILL.md")
+    # The copy is the whole skills folder, mounted over ~/.prime/agent/skills: prime-sync points each link at a new runtime release
+    # several times an hour, so a copy mounted over one release's folder is left behind at the next install (c283 sets, 12-05).
+    # Every other entry stays a link, through runtime/current, so it follows installs as the real folder does.
+    folder, runtime = link.parent, Path("~/.local/share/sieun-pi-runtime/current").expanduser()
     if dest.exists(): sys.exit(f"make-skill-copy: {dest} exists")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(real, dest, symlinks=True)
+    dest.mkdir(parents=True)
+    for entry in sorted(folder.iterdir()):
+        if entry.name == source.name: continue
+        target = os.readlink(entry) if entry.is_symlink() else str(entry)
+        live = runtime / Path(target).relative_to(runtime.resolve()) if Path(target).is_relative_to(runtime.resolve().parent) and Path(target).is_relative_to(runtime.resolve()) else None
+        os.symlink(str(live) if live else target, dest / entry.name)
+    skill = dest / source.name
+    shutil.copytree(real, skill, symlinks=True)
     for path in sorted(source.rglob("*")):
         if path.is_file() and "__pycache__" not in path.parts:
-            (dest / path.relative_to(source)).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, dest / path.relative_to(source))
-    a, b = sums(real), sums(dest)
-    print(json.dumps({"name": source.name, "real": str(real), "link": str(link), "copy": str(dest), "source": str(source), "files": len(b),
-                      "differ": sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k)), "skill_md_sha1": b.get("SKILL.md")}, indent=1))
+            (skill / path.relative_to(source)).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, skill / path.relative_to(source))
+    a, b = sums(real), sums(skill)
+    print(json.dumps({"name": source.name, "real": str(folder.resolve()), "link": str(link), "copy": str(dest), "skill_real": str(real), "source": str(source), "files": len(b),
+                      "entries": len(list(dest.iterdir())), "differ": sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k)), "skill_md_sha1": b.get("SKILL.md")}, indent=1))
     sys.exit(0)
 LINK = Path("~/.prime/agent/skills/board").expanduser()
 spec = json.loads((DATA / "p562-candidates.json").read_text())["B"]

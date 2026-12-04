@@ -1500,10 +1500,10 @@ def skill_seen(state):
         if not pid: return {"count": None, "why": "no kernel of the work thread at the end"}
         name = state["skill_copy"].get("name") or "board"
         if name != "board":   # --skill-copy: the link's target and its SKILL.md's sha1 as the kernel sees them, against the copy's
-            got = probe.inside(int(pid), f"readlink -f ~/.prime/agent/skills/{name}; sha1sum ~/.prime/agent/skills/{name}/SKILL.md", state.get("cwd") or state["home"], keep=600)
+            got = probe.inside(int(pid), f"readlink -f ~/.prime/agent/skills/{name}; sha1sum ~/.prime/agent/skills/{name}/SKILL.md; readlink ~/.prime/agent/skills/board", state.get("cwd") or state["home"], keep=600)
             lines = got["out"].split("\n")
-            sha = (lines[-1].split() or [None])[0] if lines else None
-            return {"link": lines[0] if lines else None, "skill_md_sha1": sha, "is_copy": sha == state["skill_copy"].get("skill_md_sha1"), "at": time.time(), "out": got["out"][-300:]}
+            sha = (lines[1].split() or [None])[0] if len(lines) > 1 else None
+            return {"link": lines[0] if lines else None, "skill_md_sha1": sha, "is_copy": sha == state["skill_copy"].get("skill_md_sha1"), "board_link": lines[2] if len(lines) > 2 else None, "at": time.time(), "out": got["out"][-300:]}
         got = probe.inside(int(pid), "readlink ~/.prime/agent/skills/board; grep -c 'run the skill read that its UI reading list names yourself' ~/.prime/agent/skills/board/references/jobs.md", state.get("cwd") or state["home"], keep=600)
         lines = got["out"].split("\n")
         return {"count": int(lines[-1]) if lines and lines[-1].strip().isdigit() else None, "link": lines[0] if lines else None, "at": time.time(), "out": got["out"][-300:]}
@@ -1715,7 +1715,7 @@ def start(ask, folder, scratch, arm=None, rules_at=None):
         form_made["form_a_commit"] = json.loads(done.stdout)
         if not (form_made["form_a_commit"]["other_lines_same"] and form_made["form_a_commit"]["status_lines"] == 0): raise RuntimeError(f"no start of {ask['id']}: form A's commit is off: {done.stdout[-300:]}")
     if SKILL_COPY:   # --skill-copy: the named skill folder's files laid over a copy of the real skill, mounted over it for this agent only
-        done = subprocess.run([sys.executable, str(HERE / "make-skill-copy.py"), str(parent / SKILL_COPY.name), "--from", str(SKILL_COPY)], capture_output=True, text=True)
+        done = subprocess.run([sys.executable, str(HERE / "make-skill-copy.py"), str(parent / "skills"), "--from", str(SKILL_COPY)], capture_output=True, text=True)
         if done.returncode: raise RuntimeError(f"make-skill-copy.py: {done.stderr[-300:]}")
         form_made["skill_copy"] = json.loads(done.stdout)
         if not form_made["skill_copy"]["differ"]: raise RuntimeError(f"no start of {ask['id']}: the skill copy differs from the real skill in no file")
@@ -2963,7 +2963,7 @@ def main():
     parser.add_argument("--index", type=int, help="the one run's folder is <ask id>-<index>, so two lanes of one ask share a set")
     parser.add_argument("--runs", type=int, help="ask each named ask this many times, in folders <ask id>-1 to <ask id>-<runs>")
     parser.add_argument("--asks-file", help="a JSON file whose `asks` join asks.json's, for asks that are not the owner's posted words and stay out of this public folder")
-    parser.add_argument("--skill-copy", help="a folder named as a skill, such as .../wiki: its files laid over a copy of ~/.prime/agent/skills/<name>, mounted over that skill for each agent of the command")
+    parser.add_argument("--skill-copy", help="a folder named as a skill, such as .../wiki: its files laid over a copy of ~/.prime/agent/skills/<name>, in a copy of the skills folder mounted over ~/.prime/agent/skills for each agent of the command")
     parser.add_argument("--drive", help=argparse.SUPPRESS)
     parser.add_argument("--archive-left", action="store_true", help="archive every agent the runs left at their ends (runs/archive-later.jsonl), in one batch")
     opts = parser.parse_args()
