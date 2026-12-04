@@ -377,8 +377,18 @@ const lastAt = (entry: Correction): string => entry.repeats.at(-1)?.at ?? entry.
 /** The rules in force: reopened first, then newest first. */
 const liveRules = (ledger: Ledger): Correction[] => ledger.corrections.filter(entry => entry.status !== "retired")
   .sort((a, b) => Number(b.status === "reopened") - Number(a.status === "reopened") || lastAt(b).localeCompare(lastAt(a)));
+/**
+ * The first sentence of a rule. A stop inside a quote ends no sentence: c125's line was cut to `such as "Enter saves.` with its quote open.
+ */
+function firstSentence(rule: string): string {
+  for (const end of rule.matchAll(/(?<=[.!?])\s+(?=[A-Z`"])/g)) {
+    const head = rule.slice(0, end.index);
+    if ((head.match(/"/g) ?? []).length % 2 === 0) return head.trim();
+  }
+  return rule.trim();
+}
 /** A rule's line: its id and the first sentence of its rule. board.corrections("c12") reads the whole entry. */
-const shortLine = (entry: Correction): string => `- ${entry.id} ${entry.rule.split(/(?<=[.!?])\s+(?=[A-Z`"])/)[0]!.trim()}`;
+const shortLine = (entry: Correction): string => `- ${entry.id} ${firstSentence(entry.rule)}`;
 /**
  * The record a correction id names: its own, or the kept record a merge folded it into (`mergedFrom`). On 11-30 (p467) a planned merge of 58
  * records would have left 65 cites in the global rules file, chat-brief.ts, agent-profile.ts and 9 briefs pointing at no record.
