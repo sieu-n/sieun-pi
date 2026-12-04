@@ -235,6 +235,21 @@ test("before the store first answers a call waits for that read, and a store tha
   await assert.rejects(store.usage({ since: range.since + 1, until: range.until, bucketMs: HOUR }), RangeError);
 });
 
+test("a read of an agent's threads with its name also sums the pi-host calls booked under that name on other threads, a test agent's", async () => {
+  const hour = NOW - (NOW % HOUR);
+  const rows = [["us-metal02", "pi-host", "agent a", "t-own"], ["us-metal02", "pi-host", "agent a", "t-trial"], ["us-metal02", "prime", "agent a", "s-prime"], ["us-metal02", "pi-host", "agent b", "t-b"]];
+  const columns: Columns = {
+    grain: rows.map(() => "hour"), bucket: rows.map(() => hour), host: rows.map(r => r[0]), client: rows.map(r => r[1]), agent: rows.map(r => r[2]), thread_or_session: rows.map(r => r[3]),
+    thread_name: rows.map(() => ""), model: rows.map(() => "m"), turns: rows.map(() => 1), input: rows.map(() => 0), output: rows.map(() => 0), cache_read: rows.map(() => 0),
+    cache_write: rows.map(() => 0), cost_input: rows.map(() => 1), cost_output: rows.map(() => 0), cost_cache_read: rows.map(() => 0), cost_cache_write: rows.map(() => 0), unpriced: rows.map(() => 0),
+  };
+  const store = new StoreUsage({ query: async () => columns }, "t", () => {}, () => NOW);
+  await store.pull();
+  const range = { since: hour, until: hour + HOUR, bucketMs: HOUR, threads: ["t-own"] };
+  assert.deepEqual((await store.usage(range)).map(sum => sum.thread), ["t-own"]);
+  assert.deepEqual((await store.usage({ ...range, agent: "agent a" })).map(sum => sum.thread).sort(), ["t-own", "t-trial"], "a Prime chat of the same name stays out");
+});
+
 test("a failed read keeps the last sums and marks them stale, logged once, and the next good read clears it", async () => {
   const hour = NOW - (NOW % HOUR);
   const columns: Columns = {

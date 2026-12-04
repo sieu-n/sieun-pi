@@ -4,6 +4,8 @@
 The agent comes from the chat server, which keeps every agent's threads on every box: an agent's work thread, its comm thread per room
 and every root job thread filed under it name it (apps/chat `POST /api/usage/agents`). Every box asks it the same way, through this box's
 agent relay's chat proxy, which forwards to the box the chat server runs on, so the Mac, which runs no chat server, names its rows too.
+A test agent's thread names the agent that made it as `agent` and the test agent itself as `test_agent`, so per-agent spend counts a blind
+run under the job's agent: from 12-01 to 12-04 the calls of 193 test agents, $720 at list price, read as agents of their own.
 """
 from __future__ import annotations
 
@@ -11,7 +13,7 @@ import json
 import sqlite3
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Set
+from typing import Any, Dict, Iterator, List, Set, Tuple
 
 from ..core import CHECKPOINT
 
@@ -36,17 +38,19 @@ def chat_url(home: Path) -> str:
     return f"http://127.0.0.1:{port}"
 
 
-def agent_names(home: Path, threads: List[str]) -> Dict[str, str]:
-    """The agent name of each thread that has one. A failed read raises, so the pass ends with its cursor kept and the next pass reads the
-    same rows again, rather than send them with no agent."""
+def agent_names(home: Path, threads: List[str]) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """The agent name of each thread that has one, and the test agent's own name of each test agent's thread. A failed read raises, so the
+    pass ends with its cursor kept and the next pass reads the same rows again, rather than send them with no agent."""
     request = urllib.request.Request(f"{chat_url(home)}/api/usage/agents", data=json.dumps({"threads": threads}).encode(),
                                      headers={"Content-Type": "application/json"}, method="POST")
     # 15 s is the chat proxy's own call limit for a thread's request (packages/pi-host/src/durable/chat-app.ts ChatApp).
     with urllib.request.urlopen(request, timeout=15) as response:
-        agents = json.loads(response.read()).get("agents")
-    if not isinstance(agents, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in agents.items()):
-        raise ValueError(f"POST /api/usage/agents answered no {{thread: name}} map: {agents!r:.200}")
-    return agents
+        answer = json.loads(response.read())
+    agents, tests = answer.get("agents"), answer.get("tests", {})
+    for found in (agents, tests):
+        if not isinstance(found, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in found.items()):
+            raise ValueError(f"POST /api/usage/agents answered no {{thread: name}} map: {found!r:.200}")
+    return agents, tests
 
 
 def collect(ctx: Any) -> Iterator[Any]:
@@ -67,6 +71,7 @@ def collect(ctx: Any) -> Iterator[Any]:
         if top <= after:
             return
         agents: Dict[str, str] = {}
+        tests: Dict[str, str] = {}
         asked: Set[str] = set()
         thread_names = {row[0]: row[1] for row in db.execute("SELECT id, name FROM threads")}
         while after < top:
@@ -81,7 +86,9 @@ def collect(ctx: Any) -> Iterator[Any]:
                 break
             new = sorted({row["thread"] for row in rows} - asked)
             if new:
-                agents.update(agent_names(ctx.home, new))
+                found, found_tests = agent_names(ctx.home, new)
+                agents.update(found)
+                tests.update(found_tests)
                 asked.update(new)
             for row in rows:
                 provider, _, model = str(row["model"]).partition("/")
@@ -91,6 +98,7 @@ def collect(ctx: Any) -> Iterator[Any]:
                     "source_key": f"{CLIENT}:{ctx.host}:{row['thread']}:{row['entry_id']}",
                     "call_at": row["at"],
                     "agent": agents.get(row["thread"], ""),
+                    "test_agent": tests.get(row["thread"], ""),
                     "thread": row["thread"],
                     "thread_name": thread_names.get(row["thread"], ""),
                     "session": str(row["conversation"]),

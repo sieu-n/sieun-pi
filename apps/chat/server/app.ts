@@ -2061,7 +2061,7 @@ export class App {
   async createAgent(input: {
     name?: string; brief?: string; model?: string; thinkingLevel?: string; cwd?: string; kind?: "chat" | "job"; parent?: string; test?: boolean; host?: string;
     overlays?: unknown; corrections?: unknown; refuseHosts?: unknown; rulesAt?: unknown; harnessGlobal?: unknown;
-  }, owner = false): Promise<AgentSummary> {
+  }, owner = false, caller?: Promise<string | undefined>): Promise<AgentSummary> {
     const box = input.host ?? this.config.box;
     const overlays = this.overlaysOf(input, box);
     const corrections = this.correctionsOf(input, box);
@@ -2101,6 +2101,9 @@ export class App {
     // `refWritten`). On 11-23 that wait was two pi-host round trips of the create, and a thread list read that answered meanwhile held the
     // event loop before the answer went out.
     if (!record) return this.threads.agent(created.id)!;
+    // `caller`, the thread whose process sent the create (caller-thread.ts), read while the thread was made, is a test agent's maker.
+    const maker = record.test ? await caller : undefined;
+    if (maker) this.agents.madeBySet(record, maker);
     // The model of an agent the owner made in his Create agent dialog is his choice, as a later change from his page is (`patch`).
     if (owner) this.agents.modelSet(record, { owner, model: this.modelOf(created.id), newModel: true, at: Date.now() });
     if (input.brief?.trim()) await this.folders.writeBrief(record, input.brief.trim());

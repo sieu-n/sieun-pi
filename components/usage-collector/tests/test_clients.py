@@ -36,7 +36,8 @@ class PiHostTest(ClientCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.chat = FakeChat(self.home, {"t-work": "agent a", "t-comm": "agent a", "t-job": "agent a"})
+        self.chat = FakeChat(self.home, {"t-work": "agent a", "t-comm": "agent a", "t-job": "agent a", "t-trial": "agent a"},
+                             {"t-trial": "Birch Ember 568", "t-lost": "Nettle Garnet 259"})
 
     def tearDown(self) -> None:
         self.chat.stop()
@@ -99,6 +100,15 @@ class PiHostTest(ClientCase):
         agents = {row["thread"]: row["agent"] for row in self.sink.rows()}
         self.assertEqual(agents, {"t-work": "agent a", "t-job": "agent a", "t-other": ""})
         self.assertEqual(self.chat.asked, [["t-job", "t-other", "t-work"]], "one ask per page, for the page's threads")
+
+    def test_a_test_agents_calls_count_under_its_maker_and_keep_its_own_name(self) -> None:
+        # From 12-01 to 12-04 the calls of 193 test agents, $720 at list price, read as agents of their own and not as their maker's.
+        pi_host_db(self.home, [("t-trial", 1, T0, 0), ("t-lost", 2, T0 + 1, 0), ("t-work", 3, T0 + 2, 0)], {"t-trial": "Birch Ember 568"})
+        self.run_once(pi_host)
+        rows = {row["thread"]: (row["agent"], row["test_agent"]) for row in self.sink.rows()}
+        self.assertEqual(rows["t-trial"], ("agent a", "Birch Ember 568"), "a test agent's call names its maker as its agent")
+        self.assertEqual(rows["t-lost"], ("", "Nettle Garnet 259"), "a test agent with no known maker reads as unknown, never a guess")
+        self.assertEqual(rows["t-work"], ("agent a", ""))
 
     def test_a_failed_read_of_the_agent_names_keeps_the_rows_for_the_next_pass(self) -> None:
         pi_host_db(self.home, [("t-work", 1, T0, 0)], {})

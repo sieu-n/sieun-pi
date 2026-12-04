@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS ai_usage.model_calls
     host                  LowCardinality(String),
     client                LowCardinality(String),
     agent                 LowCardinality(String) DEFAULT '',
+    -- a test agent's own name on its calls, whose agent is then the agent that made it (apps/chat POST /api/usage/agents), or '' for any other call
+    test_agent            LowCardinality(String) DEFAULT '',
     thread                String DEFAULT '' CODEC(ZSTD(1)),
     -- the thread's name when the call was collected, so a Usage page can name a thread without asking the client
     thread_name           String DEFAULT '' CODEC(ZSTD(1)),

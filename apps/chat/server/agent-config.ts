@@ -208,13 +208,13 @@ async function firstInput(app: App, thread: string, conversation: number): Promi
  * server has no sums yet and the read does not `wait`: the snapshot read and the tail read behind it end 0.5 to 6 s after a start takes
  * the port, and on 11-23 and 11-24 every one of the 28 config reads over 1 s waited for them.
  */
-function weekUsage(app: App, threads: readonly string[], wait: boolean, now = Date.now()): Promise<UsageTotal[] | null | "pending"> {
+function weekUsage(app: App, threads: readonly string[], wait: boolean, agent?: string, now = Date.now()): Promise<UsageTotal[] | null | "pending"> {
   const until = bucketStart("hour", now) + BUCKET_MS.hour;
   const since = until - RANGE_MS["7d"];
   // Sums the store has not refreshed are unknown here, as an unreachable store's are: this card has no line that says how old they are.
   if (app.usage.staleSince?.() !== undefined) return Promise.resolve(null);
   if (!wait && app.usage.ready?.() === false) return Promise.resolve("pending");
-  return app.usage.usage({ since, until, bucketMs: until - since, threads: [...threads] }).catch(() => null);
+  return app.usage.usage({ since, until, bucketMs: until - since, threads: [...threads], ...(agent ? { agent } : {}) }).catch(() => null);
 }
 
 /**
@@ -235,7 +235,8 @@ function usageSplit(totals: readonly UsageTotal[], kinds: ReadonlyMap<string, Th
     main: { cost: 0, turns: 0, threads: 0, ran: new Set() }, comm: { cost: 0, turns: 0, threads: 0, ran: new Set() }, jobs: { cost: 0, turns: 0, threads: 0, ran: new Set() },
   };
   for (const total of totals) {
-    const part = split[kinds.get(total.thread) ?? "main"];
+    // A thread outside the agent's own, booked under its name, is a test agent one of its jobs made.
+    const part = split[kinds.get(total.thread) ?? "jobs"];
     part.cost += total.cost;
     part.turns += total.turns;
     if (total.turns > 0) part.ran.add(total.thread);
@@ -318,7 +319,9 @@ export async function agentConfig(app: App, id: AgentId, wait = false): Promise<
   const [first, ping, week, board, instructions] = await Promise.all([
     firstInput(app, thread, conversation),
     lastPing(app),
-    weekUsage(app, [...kinds.keys()], wait),
+    // The name the collector books the agent's calls under, which also holds the calls of the test agents its jobs made. A job's page and a
+    // test agent's page sum their own threads alone, since that name is their agent's or their maker's.
+    weekUsage(app, [...kinds.keys()], wait, agent.id.startsWith("ag_") && !agent.test ? app.agents.agentNames([thread]).agents[thread] : undefined),
     chat ? app.boards.latest(chat).catch(() => null) : Promise.resolve(null),
     instructionsOn(app, thread, row.cwd, agentDir),
   ]);

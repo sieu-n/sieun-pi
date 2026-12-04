@@ -42,10 +42,12 @@ class FakeSink:
 
 class FakeChat:
     """The chat server as a box's agent relay's chat proxy reaches it: POST /api/usage/agents on 127.0.0.1, named in the home's relay.json.
-    `names` is each thread's agent; `down` answers 503, as the proxy does with no live link."""
+    `names` is each thread's agent, a test agent's maker for its threads; `tests` names each test agent's thread's own test agent; `down`
+    answers 503, as the proxy does with no live link."""
 
-    def __init__(self, home: Path, names: Dict[str, str]) -> None:
+    def __init__(self, home: Path, names: Dict[str, str], tests: Optional[Dict[str, str]] = None) -> None:
         self.names = names
+        self.tests = tests or {}
         self.down = False
         self.asked: List[List[str]] = []
         fake = self
@@ -58,7 +60,8 @@ class FakeChat:
                     self.end_headers()
                     return
                 fake.asked.append(body["threads"])
-                answer = json.dumps({"agents": {t: fake.names[t] for t in body["threads"] if t in fake.names}}).encode()
+                answer = json.dumps({"agents": {t: fake.names[t] for t in body["threads"] if t in fake.names},
+                                     "tests": {t: fake.tests[t] for t in body["threads"] if t in fake.tests}}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(answer)))
                 self.end_headers()

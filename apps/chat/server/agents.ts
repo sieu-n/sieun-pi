@@ -307,15 +307,44 @@ export class Agents {
 
   /**
    * The name of the agent each thread belongs to, as its work thread, one of its comm threads or a root job thread filed under it, for the
-   * threads that have one. The usage collector on every box names each model call's agent with it (`POST /api/usage/agents`).
+   * threads that have one. The usage collector on every box names each model call's agent with it (`POST /api/usage/agents`). A test
+   * agent's thread names its maker in `agents`, the first agent up its `madeBy` line that is no test agent, and the test agent itself in
+   * `tests`; with no known maker it has no key in `agents`, so its calls read as an unknown agent's.
    */
-  agentNames(threads: readonly string[]): Record<string, string> {
-    const names: Record<string, string> = {};
+  agentNames(threads: readonly string[]): { agents: Record<string, string>; tests: Record<string, string> } {
+    const agents: Record<string, string> = {};
+    const tests: Record<string, string> = {};
+    const nameOf = (record: AgentRecord): string => record.name || record.slug || record.id;
     for (const thread of threads) {
       const record = this.store.agentOf(thread) ?? this.store.agentByWorkThread(thread);
-      if (record) names[thread] = record.name || record.slug || record.id;
+      if (!record) continue;
+      if (!record.test) {
+        agents[thread] = nameOf(record);
+        continue;
+      }
+      tests[thread] = nameOf(record);
+      const maker = this.makerOf(record);
+      if (maker) agents[thread] = nameOf(maker);
     }
-    return names;
+    return { agents, tests };
+  }
+
+  /** The agent that made the test agent `record`: up the `madeBy` line to the first agent that is no test agent, or undefined when unknown. */
+  makerOf(record: AgentRecord): AgentRecord | undefined {
+    const seen = new Set<AgentRecord>();
+    let at: AgentRecord | undefined = record;
+    while (at?.test && !seen.has(at)) {
+      seen.add(at);
+      at = at.madeBy?.agent ? this.record(at.madeBy.agent) : undefined;
+    }
+    return at?.test ? undefined : at;
+  }
+
+  /** Keeps who made the test agent `record`: `thread`, the pi-host thread whose process sent its create, and the agent that thread belongs to. */
+  madeBySet(record: AgentRecord, thread: string): void {
+    const agent = (this.store.agentOf(thread) ?? this.store.agentByWorkThread(thread))?.id;
+    record.madeBy = { thread, ...(agent ? { agent } : {}) };
+    this.store.saveAgents([record.workThread]);
   }
 
   /**

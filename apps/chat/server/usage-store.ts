@@ -16,8 +16,11 @@ export type UsageStoreConfig =
   | { transport: "clickhouse"; url: string; table: string; user?: string; passwordFile?: string; passwordKey?: string }
   | { transport: "grafana"; url: string; table: string; datasource: string; tokenFile: string; tokenKey?: string };
 
-/** A range of the kept sums, in buckets of `bucketMs` from `since`, of every thread or only `threads`. */
-export type UsageRange = { since: number; until: number; bucketMs: number; threads?: string[] };
+/**
+ * A range of the kept sums, in buckets of `bucketMs` from `since`, of every thread or only `threads`, and with `agent` also the pi-host sums
+ * the collector booked under that agent name on other threads, such as the test agents its jobs made (apps/chat `POST /api/usage/agents`).
+ */
+export type UsageRange = { since: number; until: number; bucketMs: number; threads?: string[]; agent?: string };
 /**
  * One bucket's sums for one host, client, agent, thread and model; `bucket` is the bucket's first epoch ms. `client` is the chat client
  * (pi-host, prime, claude-code, codex, aside, vent and more), `agent` the agent when the client knows it, else "", and a client with no
@@ -697,11 +700,12 @@ export class StoreUsage implements UsageSums {
     const grain = name === "day" ? this.days : this.grains[name];
     const step = name === "day" ? DAY_MS : GRAIN_MS[name];
     if (since < grain.covered) throw new RangeError(`usage: ${since} is older than the kept ${name} sums, which start at ${grain.covered}`);
-    const only = range.threads?.length ? new Set(range.threads) : undefined;
+    const threads = range.threads?.length ? new Set(range.threads) : undefined;
+    const only = threads && { has: (sum: UsageTotal) => threads.has(sum.thread) || (sum.client === "pi-host" && sum.agent !== "" && sum.agent === range.agent) };
     const out: UsageTotal[] = [];
     // A bucket of the grain's own length is the kept sums as they are: no copy, which on 61k hour sums was most of a 30-day read.
     if (bucketMs === step) {
-      for (let start = since; start < until; start += bucketMs) for (const sum of grain.sums.get(start) ?? []) if (!only || only.has(sum.thread)) out.push(sum);
+      for (let start = since; start < until; start += bucketMs) for (const sum of grain.sums.get(start) ?? []) if (!only || only.has(sum)) out.push(sum);
       return out;
     }
     // One bucket over a range of hours takes its whole Seoul days from the day sums and only the edge hours from the hour sums: the chat table
@@ -722,7 +726,7 @@ export class StoreUsage implements UsageSums {
       const turns = rowTurns();
       for (const sums of picked) {
         for (const sum of sums) {
-          if (only && !only.has(sum.thread)) continue;
+          if (only && !only.has(sum)) continue;
           const row = open.get(sum.series);
           if (!row) open.set(sum.series, { ...sum, bucket: since });
           else addSums(row, sum);
@@ -747,7 +751,7 @@ export class StoreUsage implements UsageSums {
         bucket = at;
       }
       for (const sum of picked[place]!) {
-        if (only && !only.has(sum.thread)) continue;
+        if (only && !only.has(sum)) continue;
         const row = open.get(sum.series);
         if (!row) open.set(sum.series, { ...sum, bucket });
         else addSums(row, sum);

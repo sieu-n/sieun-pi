@@ -26,7 +26,7 @@ from .state import StateStore, TrackedState
 
 CHECKPOINT = object()
 
-TEXT = ("source_key", "host", "client", "agent", "thread", "thread_name", "session", "provider", "model", "account", "cost_source")
+TEXT = ("source_key", "host", "client", "agent", "test_agent", "thread", "thread_name", "session", "provider", "model", "account", "cost_source")
 TOKENS = ("input_tokens", "output_tokens", "reasoning_tokens", "cache_read_tokens", "cache_write_tokens", "cache_write_1h_tokens", "duration_ms")
 COSTS = ("cost_input_usd", "cost_output_usd", "cost_cache_read_usd", "cost_cache_write_usd")
 COLUMNS = ("source_key", "call_at") + TEXT[1:] + TOKENS + COSTS

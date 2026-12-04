@@ -2,10 +2,14 @@
  * POST /api/usage/agents names the agent of each thread it is given: the work thread, a comm thread and a root job thread filed under the
  * agent, and no key for a thread no agent holds. sieun-pi's usage collector writes that name on every model call row on every box, so the
  * Mac, which runs no chat server, names its rows through its agent relay's chat proxy (components/usage-collector clients/pi_host.py).
+ * A test agent's threads name the agent whose thread made it, from the tag of the process that sent its create (server/caller-thread.ts),
+ * and the test agent itself under `tests`: from 12-01 to 12-04 the calls of 193 test agents, $720 at list price, read as agents of their own.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none --test-timeout=120000 test/server/usage-agents.test.ts
  */
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { after, before, test } from "node:test";
+import { promisify } from "node:util";
 import type { AgentSummary } from "../../web/src/lib/api/types.ts";
 import { start, type Running } from "./helpers.ts";
 
@@ -39,4 +43,31 @@ test("each thread of an agent reads as the agent's name, and a thread no agent h
     "a rename shows on the next read");
 
   for (const bad of [undefined, { threads: "x" }, { threads: [1] }]) assert.equal((await call("POST", "/api/usage/agents", bad)).status, 400, JSON.stringify(bad));
+});
+
+/** POST /api/agents from a child process whose environment holds only `tags`, as a blind run's driver started by a job's kernel sends it. */
+const createFrom = async (tags: Record<string, string>, body: unknown): Promise<AgentSummary> => {
+  const script = `const r = await fetch(process.argv[1] + "/api/agents", { method: "POST", headers: { "content-type": "application/json" }, body: process.argv[2] });
+if (!r.ok) throw new Error(String(r.status) + " " + await r.text());
+process.stdout.write(await r.text());`;
+  const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script, s.base, JSON.stringify(body)], { env: { PATH: process.env.PATH ?? "", ...tags } });
+  return JSON.parse(stdout) as AgentSummary;
+};
+
+test("a test agent's threads name the agent whose job made it, and the test agent under tests", { skip: process.platform !== "linux" && "the caller's tag is read from /proc" }, async () => {
+  const maker = (await call<AgentSummary>("POST", "/api/agents", { name: "Usage maker probe" })).body;
+  const job = (await call<AgentSummary>("POST", "/api/agents", { name: "usage maker job", kind: "job", parent: maker.id })).body;
+  const made = await createFrom({ LC_PRIME_JOB: `${job.thread}:3/7`, LC_PRIME_SESSION: `${job.thread}@box` }, { name: "Birch Probe 101", test: true });
+  assert.deepEqual(s.app.agents.record(made.id)?.madeBy, { thread: job.thread, agent: maker.id }, "the create keeps the job's thread and its agent");
+  // A test agent that a test agent's kernel made counts as the first real agent up the line.
+  const nested = await createFrom({ PI_HOST_THREAD: made.thread }, { name: "Birch Probe 102", test: true });
+  const answer = (await call<{ agents: Record<string, string>; tests: Record<string, string> }>("POST", "/api/usage/agents", { threads: [made.thread, nested.thread, maker.thread] })).body;
+  assert.deepEqual(answer.agents, { [made.thread]: "Usage maker probe", [nested.thread]: "Usage maker probe", [maker.thread]: "Usage maker probe" });
+  assert.deepEqual(answer.tests, { [made.thread]: "Birch Probe 101", [nested.thread]: "Birch Probe 102" });
+});
+
+test("a test agent made by a process with no pi-host tag has no maker, never a guess", async () => {
+  const made = await createFrom({}, { name: "Birch Probe 103", test: true });
+  const answer = (await call<{ agents: Record<string, string>; tests: Record<string, string> }>("POST", "/api/usage/agents", { threads: [made.thread] })).body;
+  assert.deepEqual(answer, { agents: {}, tests: { [made.thread]: "Birch Probe 103" } });
 });

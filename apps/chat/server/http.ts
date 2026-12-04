@@ -46,6 +46,7 @@ import { readSetupError } from "../../../packages/pi-host/src/durable/fence.ts";
 import { ledgerRead } from "../../../packages/pi-host/src/durable/own-ledger.ts";
 import { accountRoutes, PoolError } from "./accounts.ts";
 import { chatDbRoutes } from "./chat-db-routes.ts";
+import { callerThread } from "./caller-thread.ts";
 import { serveWiki } from "./wiki/routes.ts";
 import { WikiEngine } from "./wiki/engine.ts";
 import { WikiPageList } from "./wiki/pages.ts";
@@ -503,7 +504,8 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
     route("POST", "/api/agents", async (req, _p, _q, body) => {
       const input = (await body()) as Parameters<App["createAgent"]>[0];
       if (input.brief !== undefined && typeof input.brief !== "string") throw new BadRequest("A new agent's brief is text, a string, when given.");
-      const agent = await app.createAgent(input, viaOf(req) === "tailnet");
+      // A test agent's maker is the thread whose process sent this create; the read runs while the thread is made.
+      const agent = await app.createAgent(input, viaOf(req) === "tailnet", input.test === true ? callerThread(req.socket) : undefined);
       // A job thread opens by link later, so only a new agent's DM comes with its first page.
       return input.kind === "job" || input.parent || !agent.room ? agent : { ...agent, opened: await app.opened(agent.room) };
     }),
@@ -773,12 +775,12 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       return { ...report, live };
     }),
     route("GET", "/api/usage/live", async (_r, _p, q) => usageLive(app.usage, { thread: str(q.get("thread")), host: str(q.get("host")), client: str(q.get("client")) })),
-    // Each thread's agent name, which sieun-pi components/usage-collector writes on every model call row; a box with no chat server, such as
-    // the Mac, asks through its agent relay's chat proxy.
+    // Each thread's agent name, which sieun-pi components/usage-collector writes on every model call row, a test agent's maker for its threads,
+    // and each test agent's own name; a box with no chat server, such as the Mac, asks through its agent relay's chat proxy.
     route("POST", "/api/usage/agents", async (_r, _p, _q, body) => {
       const { threads } = ((await body()) ?? {}) as { threads?: unknown };
       if (!Array.isArray(threads) || !threads.every((thread): thread is string => typeof thread === "string")) throw new BadRequest("threads is a list of thread ids.");
-      return { agents: app.agents.agentNames(threads) };
+      return app.agents.agentNames(threads);
     }),
     ...accountRoutes(app, route),
     ...chatDbRoutes(() => app.moves, route),
