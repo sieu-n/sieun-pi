@@ -1083,7 +1083,8 @@ FOLLOWING = ("at ", "pulled ", "rebased ", "ahead of ")
 
 def watch_block(report: dict, config: dict, paths: list[str]) -> None:
     """Tell the session that wrote each blocking path once the checkout has not followed main for BLOCK_ALERT_S,
-    and put one todo on the forYouAgent's board at FORYOU_S. It only tells: a live edit stays until its session commits it or puts it back."""
+    and put one plan step on the forYouAgent's board at FORYOU_S, which the first run that follows main marks done.
+    It only tells: a live edit stays until its session commits it or puts it back."""
     path = SHARE / "blocked.json"
     try:
         state = json.loads(path.read_text())
@@ -1093,8 +1094,8 @@ def watch_block(report: dict, config: dict, paths: list[str]) -> None:
     if code.startswith(FOLLOWING) and INSTALLING in str(report.get("links")):
         code = str(report["links"])
     if code.startswith(FOLLOWING):
-        # A failed check-off keeps the state, so the next run tries again and the todo never stays open after its cause is gone.
-        if not (state.get("todo") and config["forYouAgent"]) or board_ops(report, config["forYouAgent"], [{"op": "todo_update", "id": state["todo"], "done": True}]):
+        # A close that got no answer keeps the state, so the next run tries again and the step never stays open after its cause is gone.
+        if close_item(report, config, state):
             state = {}
     else:
         state.setdefault("since", now)
@@ -1111,12 +1112,12 @@ def watch_block(report: dict, config: dict, paths: list[str]) -> None:
                                                        f"prime-sync never drops it on its own. Log: {SHARE / 'sync.log'}")
                 owners[rel] = {"session": found and found[0], "told": told}
                 report.setdefault("watch", []).append(f"{rel} blocks the pull; {told_note(found, told)}")
-        if now - state["since"] >= FORYOU_S and not state.get("todo") and not state.get("untold"):
+        if now - state["since"] >= FORYOU_S and not state.get("step") and not state.get("todo") and not state.get("untold"):
             if config["forYouAgent"]:
-                state["todo"] = ask_owner(report, config, minutes, code, owners)
+                state["step"] = add_step(report, config, minutes, code, owners)
             else:
                 state["untold"] = True
-                report.setdefault("watch", []).append(f"no For you todo: {CONFIG} names no forYouAgent, the sw factory agent whose board gets it")
+                report.setdefault("watch", []).append(f"no board step: {CONFIG} names no forYouAgent, the sw factory agent whose board gets it")
     write_atomic(path, json.dumps(state).encode(), 0o644)
 
 
@@ -1220,16 +1221,32 @@ def board_ops(report: dict, agent: str, ops: list[dict]) -> str:
     return ""
 
 
-def ask_owner(report: dict, config: dict, minutes: int, code: str, owners: dict) -> str | None:
-    who = "; ".join(f"session {v['session'][:8]} wrote {rel}" + (" and was told" if v["told"] else "") for rel, v in owners.items() if v["session"])
+def add_step(report: dict, config: dict, minutes: int, code: str, owners: dict) -> str | None:
+    """A plan step on the forYouAgent's board, whose agent can fix the block and whose step the sync closes itself. Until 12-04 this was a
+    For you todo that asked the owner, and an agent cannot take an unanswered ask off: t19 on agent factory's board stayed open after the
+    Mac followed main again on 12-04 at 15:10Z, because apps/chat refused the check-off ("t19 asks the owner and he has not answered")."""
+    who = "; ".join(f"session {v['session']} wrote {rel}" + (" and was told" if v["told"] else "") for rel, v in owners.items() if v["session"])
     held = ", ".join(list(owners)[:3]) or code[:300]
-    text = (f"The {config['host']} copy of sieun-pi has not followed GitHub main for {minutes} min, held up by {held}. "
-            f"{(who[0].upper() + who[1:] + '.') if who else 'No session could be found for it.'} Should I get it sorted?")
-    links = [{"label": f"session {v['session'][:8]}", "target": f"thread:{v['session']}"} for v in owners.values() if v["session"]][:4]
-    out = board_ops(report, config["forYouAgent"], [{"op": "todo_add", "text": text, "choices": ["Yes, get it sorted", "Leave it"],
-                      "links": links + [{"label": "sync log", "target": f"file:{SHARE / 'sync.log'}"}]}])
-    found = re.search(r"[Aa]dded a todo (t\d+)", out)
+    note = (f"Done when: prime-sync on {config['host']} reports its checkout at GitHub main; it marks this step done itself.\n"
+            f"Held up for {minutes} min by {held}. {(who[0].upper() + who[1:] + '.') if who else 'No session could be found for it.'} "
+            f"Log: {SHARE / 'sync.log'} on {config['host']}.")
+    out = board_ops(report, config["forYouAgent"], [{"op": "plan_add", "text": f"The {config['host']} copy of sieun-pi follows GitHub main again",
+                                                      "status": "todo", "note": note}])
+    found = re.search(r"[Aa]dded (p\d+)", out)
     return found.group(1) if found else None
+
+
+def close_item(report: dict, config: dict, state: dict) -> bool:
+    """Marks the step add_step made done, or withdraws a todo an older sync.py added. True once apps/chat took it or no longer holds it."""
+    if not config["forYouAgent"] or not (state.get("step") or state.get("todo")):
+        return True
+    if state.get("step"):
+        op, gone = {"op": "plan_update", "id": state["step"], "status": "done"}, f"No plan item {state['step']} "
+    else:
+        op, gone = {"op": "todo_update", "id": state["todo"], "done": True,
+                    "why": f"The {config['host']} copy of sieun-pi follows GitHub main again, so nothing is left to do."}, f"No todo {state['todo']} "
+    out = board_ops(report, config["forYouAgent"], [op])
+    return bool(out) and (not out.startswith("refused: ") or gone in out)
 
 
 # kernel-journal.py (packages/sieun-rules) records each Python write into a checkout whose .git/agent-write-journal names it, Prime and

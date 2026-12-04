@@ -74,14 +74,14 @@ class PrimeSyncTests(unittest.TestCase):
             "host": name, "checkout": str(home / "src/sieun-pi"), "stateDir": str(home / "state"), "agentDir": str(agent)}))
         return home
 
-    def chat(self, todo="t9"):
-        """A stub apps/chat on 127.0.0.1: it keeps each board write as (path, body) and answers with one added-todo summary."""
+    def chat(self, step="p9"):
+        """A stub apps/chat on 127.0.0.1: it keeps each board write as (path, body) and answers with one added-step summary."""
         writes = []
 
         class Board(BaseHTTPRequestHandler):
             def do_POST(self):
                 writes.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
-                body = json.dumps({"board": None, "summaries": [f'added a todo {todo} "x"']}).encode()
+                body = json.dumps({"board": None, "summaries": [f'added {step} "x"']}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -332,8 +332,8 @@ with open(runtime / "history.jsonl", "a") as log:
         self.for_you(box, "ag_owner-of-sieun-pi")
         report = self.sync(box, code=1, env={"PRIME_SYNC_FORYOU_S": "0", "PI_HOST_CHAT_URL": url})
         self.assertIn("its process still runs", report["links"])
-        self.assertIn("runtime installation by pid", writes[0][1]["ops"][0]["text"])
-        self.assertEqual(json.loads((box / ".local/share/prime-sync/blocked.json").read_text())["todo"], "t9")
+        self.assertIn("runtime installation by pid", writes[0][1]["ops"][0]["note"])
+        self.assertEqual(json.loads((box / ".local/share/prime-sync/blocked.json").read_text())["step"], "p9")
 
     def test_broken_runtime_does_not_relink_to_protected_source(self):
         box = self.box("mac", [], [])
@@ -587,7 +587,7 @@ with open(runtime / "history.jsonl", "a") as log:
         stub = self.root / "stub.sh"
         stub.write_text(f"#!/bin/sh\necho \"$@\" >> {calls}\n")
         stub.chmod(0o755)
-        url, writes = self.chat("t7")
+        url, writes = self.chat("p7")
         self.for_you(box, "ag_owner-of-sieun-pi")
         env = {"PRIME_SYNC_BLOCK_ALERT_S": "0", "PRIME_SYNC_FORYOU_S": "0", "PRIME_SYNC_PRIME_BIN": str(stub), "PI_HOST_CHAT_URL": url}
         report = self.sync(box, env=env)
@@ -596,15 +596,15 @@ with open(runtime / "history.jsonl", "a") as log:
         self.assertEqual((checkout / "config/AGENTS.md").read_text(), "rules\nstaged then edited\n")
         sent = calls.read_text()
         self.assertIn(f"send {session} [prime-sync] box's sieun-pi checkout", sent)
-        self.assertEqual([(path, body["actor"], body["ops"][0]["op"]) for path, body in writes], [("/api/agents/ag_owner-of-sieun-pi/board", "agent", "todo_add")])
-        self.assertEqual(json.loads((box / ".local/share/prime-sync/blocked.json").read_text())["todo"], "t7")
+        self.assertEqual([(path, body["actor"], body["ops"][0]["op"]) for path, body in writes], [("/api/agents/ag_owner-of-sieun-pi/board", "agent", "plan_add")])
+        self.assertEqual(json.loads((box / ".local/share/prime-sync/blocked.json").read_text())["step"], "p7")
         self.sync(box, env=env)
         self.assertEqual(calls.read_text(), sent)
         self.assertEqual(len(writes), 1)
 
         git("-C", str(checkout), "reset", "-q", "--", "config/AGENTS.md")
         self.assertIn("left config/AGENTS.md as they were", self.sync(box, env=env)["code"])
-        self.assertEqual(writes[1][1]["ops"], [{"op": "todo_update", "id": "t7", "done": True}])
+        self.assertEqual(writes[1][1]["ops"], [{"op": "plan_update", "id": "p7", "status": "done"}])
         self.assertEqual(json.loads((box / ".local/share/prime-sync/blocked.json").read_text()), {})
 
     def test_a_box_with_no_for_you_agent_logs_one_line_and_writes_no_board(self):
@@ -623,7 +623,7 @@ with open(runtime / "history.jsonl", "a") as log:
         env = {"PRIME_SYNC_FORYOU_S": "0", "PI_HOST_CHAT_URL": url, "PRIME_SYNC_BOARD_APPLY": str(stub), "PRIME_SYNC_PRIME_BIN": str(stub)}
         report = self.sync(box, env=env)
         self.assertIn("staged changes or folders on config/AGENTS.md", report["code"])
-        line = f"no For you todo: {box / '.config/prime-sync/sync.json'} names no forYouAgent, the sw factory agent whose board gets it"
+        line = f"no board step: {box / '.config/prime-sync/sync.json'} names no forYouAgent, the sw factory agent whose board gets it"
         self.assertIn(line, report.get("watch", []))
         self.assertEqual(writes, [])
         self.assertFalse((self.root / "board-apply.txt").exists())

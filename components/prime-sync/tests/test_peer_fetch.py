@@ -93,13 +93,14 @@ class PeerFetch(unittest.TestCase):
         self.assertIn('no peer could send main (us-metal02: ', report['code'])
         self.assertEqual(git('-C', str(self.mac / 'src/sieun-pi'), 'rev-parse', 'origin/main'), main)
 
-    def test_the_todo_is_checked_off_again_until_the_chat_takes_it(self):
-        answers = []
+    def board(self, answers_by_call):
+        """A stub apps/chat that answers the n-th board write with answers_by_call[n], a (status, body) pair, and keeps each body it got."""
+        got = []
 
         class Board(BaseHTTPRequestHandler):
             def do_POST(self):
-                answers.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
-                code, body = (503, b'down') if len(answers) == 1 else (404, b'{"error":"No todo t19 on the board."}')
+                got.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                code, body = answers_by_call[min(len(got), len(answers_by_call)) - 1]
                 self.send_response(code)
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
@@ -114,15 +115,33 @@ class PeerFetch(unittest.TestCase):
         self.addCleanup(server.shutdown)
         config = self.peer / '.config/prime-sync/sync.json'
         config.write_text(json.dumps({**json.loads(config.read_text()), 'forYouAgent': 'ag_agent-factory'}))
-        blocked = self.peer / '.local/share/prime-sync/blocked.json'
-        blocked.parent.mkdir(parents=True)
-        blocked.write_text(json.dumps({'since': 1, 'owners': {}, 'todo': 't19'}))
-        env = {'PI_HOST_CHAT_URL': f'http://127.0.0.1:{server.server_port}'}
+        return {'PI_HOST_CHAT_URL': f'http://127.0.0.1:{server.server_port}'}, got
+
+    def blocked(self, state):
+        path = self.peer / '.local/share/prime-sync/blocked.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state))
+        return path
+
+    def test_the_step_is_marked_done_again_until_the_chat_takes_it(self):
+        env, got = self.board([(503, b'down'), (200, b'{"summaries": ["marked p40 done"]}')])
+        blocked = self.blocked({'since': 1, 'owners': {}, 'step': 'p40'})
         self.assertTrue(self.sync(self.peer, env)['code'].startswith('at '))
-        self.assertEqual(json.loads(blocked.read_text())['todo'], 't19')
+        self.assertEqual(json.loads(blocked.read_text())['step'], 'p40')
         self.sync(self.peer, env)
         self.assertEqual(json.loads(blocked.read_text()), {})
-        self.assertEqual([a['ops'] for a in answers], [[{'op': 'todo_update', 'id': 't19', 'done': True}]] * 2)
+        self.assertEqual([a['ops'] for a in got], [[{'op': 'plan_update', 'id': 'p40', 'status': 'done'}]] * 2)
+
+    def test_an_old_todo_is_withdrawn_with_a_why_and_kept_while_apps_chat_refuses(self):
+        # 12-04 15:08Z: apps/chat refused t19's check-off with a 400, and 2d1a7a6 read every 4xx as closed while t19 stayed open.
+        env, got = self.board([(400, b'{"error":"t19 asks the owner and he has not answered, so it stays on his For you."}'),
+                               (400, b'{"error":"No todo t19 on the board. Read it again with no ops."}')])
+        blocked = self.blocked({'since': 1, 'owners': {}, 'todo': 't19'})
+        self.sync(self.peer, env)
+        self.assertEqual(json.loads(blocked.read_text())['todo'], 't19')
+        self.assertTrue(got[0]['ops'][0]['why'])
+        self.sync(self.peer, env)
+        self.assertEqual(json.loads(blocked.read_text()), {})
 
 
 if __name__ == '__main__':
