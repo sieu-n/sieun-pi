@@ -35,8 +35,8 @@ import { vercelToken } from "./vercel-login.ts";
  * Since 11-30 this is also the helper of what was the duty "Customer API failures": main() runs customer-api-failures.ts measure() beside
  * its own and writes that output whole as `customer_day` (the last full UTC day's customer 5xx share, the three slow routes against
  * ROUTE_P90_TARGET_S and the org and operation jumps), because both duties kept one thing, real customers' calls on prod.
- * Since 12-03 it also reads the PostHog dashboard "API portal (proposed)", the 7 charts the owner asked for in #dev-api-portal p97 (12-02,
- * "each chart should clearly watch for a certain story"), by running auto-sns-agent's own `api-portal-proposed.mjs verify` (POSTHOG_VERIFY),
+ * Since 12-03 it also reads the PostHog dashboard "API portal (proposed)", which holds since 12-05 the 6 charts the owner named in
+ * #dev-api-portal p99 (mx9bpuxz) as 9 tiles, by running auto-sns-agent's own `api-portal-proposed.mjs verify` (POSTHOG_VERIFY),
  * so this file holds no copy of its queries. posthog_charts_matching counts the charts that answered rows and no house org.
  * The card's lights (`statusLights`), in the owner's order of p19: the endpoints failing for customers in 24 h at 0, the endpoints slower
  * than their own target in 24 h at 0, the customer calls answered 5xx on the last full UTC day at 1% or less (the level board goal p80
@@ -255,8 +255,9 @@ export async function checkPanels(dashboard: Dashboard, query: Query, now: numbe
   return checks;
 }
 
-/** The charts of the PostHog dashboard "API portal (proposed)": wiki apps/api-portal/posthog-proposal.html proposes 7. */
-export const POSTHOG_CHARTS = 7;
+/** The tiles of the PostHog dashboard "API portal (proposed)": the 6 charts the owner named in #dev-api-portal p99 (12-05), with
+ *  calls by platform, active orgs and the funnel each drawn as 2 tiles (wiki apps/api-portal/posthog-proposal.html). */
+export const POSTHOG_CHARTS = 9;
 /** auto-sns-agent's builder of that dashboard; its `verify` runs each chart and prints one JSON object. */
 export const POSTHOG_VERIFY = "ops/posthog-dashboards/api-portal-proposed.mjs";
 

@@ -132,13 +132,13 @@ test("the jump flag of vercel_hours_flags counts a billing day over 2 times the 
 
 test("PostHog charts: verify's JSON counts matching charts, and a failed or odd read is not measured", () => {
   const read = parseChartsRead(JSON.stringify({ dashboard: "https://us.posthog.com/project/354457/dashboard/2446873", at: "x",
-    charts: [{ name: "Do sign-ups reach a paid call?", ok: true, rows: [["a", 1]] }, { name: "Which paying orgs went quiet?", ok: false, rows: [["org_x"]], problem: "1 rows of house orgs" }], extraTiles: [] }));
+    charts: [{ name: "Calls and spend per day", ok: true, rows: [["a", 1]] }, { name: "Top orgs by spend", ok: false, rows: [["org_x"]], problem: "1 rows of house orgs" }], extraTiles: [] }));
   const out = withCharts(report([], [], []), read);
   assert.equal(out.metrics.posthog_charts_matching, 1);
   assert.equal(out.n.posthog_charts_matching, 2);
   assert.deepEqual(out.flagged?.filter(item => item.kind === "posthog_chart").map(item => item.excerpt), [
-    'PostHog chart "Which paying orgs went quiet?" on https://us.posthog.com/project/354457/dashboard/2446873: 1 rows of house orgs',
-    "https://us.posthog.com/project/354457/dashboard/2446873 lists 2 charts, against 7.",
+    'PostHog chart "Top orgs by spend" on https://us.posthog.com/project/354457/dashboard/2446873: 1 rows of house orgs',
+    "https://us.posthog.com/project/354457/dashboard/2446873 lists 2 charts, against 9.",
   ]);
   for (const bad of ["Error: no dashboard named API portal (proposed)", JSON.stringify({ charts: [] })]) {
     const failed = withCharts(report([], [], []), parseChartsRead(bad));
