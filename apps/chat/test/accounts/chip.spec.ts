@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { accountState, reasonText, resetText, resolvedAccount, shownWindows, staleText, STATE_LABEL, windowLabel } from "../../web/src/pages/accounts/model.ts";
-import { AGENT, DM, accountChip, escape, firstJob, hintOf, makeRow, openConversation, postedAction, providerOf, readView, serveView, withProvider, type AccountsView, type PoolAccount } from "./helpers.ts";
+import { DM, accountChip, escape, firstJob, hintOf, makeRow, openConversation, providerOf, readView, serveView, withProvider, type PoolAccount } from "./helpers.ts";
 
 // A box with 80 busy cores slows a cold dev-server page, so each walk gets 60 s.
 test.describe.configure({ timeout: 60_000 });
@@ -183,83 +183,4 @@ test("40 pickers and menus are opaque cards, so the page behind never shows thro
   const fill = await picker.evaluate((el) => ({ background: getComputedStyle(el).backgroundColor, blur: getComputedStyle(el).backdropFilter }));
   expect(fill.blur).toBe("none");
   expect(fill.background).toMatch(/^rgb\(\d+, \d+, \d+\)$/);
-});
-
-test("41 a channel header has one account chip per agent, named by its avatar, and its picker sets that agent's account", async ({ page }) => {
-  const view = await readView(page.request, AGENT);
-  await serveView(page, view);
-  await openConversation(page, "ch_general");
-  const chips = accountChip(page);
-  await expect(chips).toHaveCount(2);
-  const vent = chips.and(page.locator('[data-agent="ag_vent"]'));
-  await expect(vent).toBeVisible();
-  expect(await hintOf(page, vent)).toMatch(/The account vent uses\./i);
-  await vent.click();
-  const picker = page.getByRole("dialog", { name: /^Claude account for vent$/i });
-  await expect(picker).toBeVisible();
-  const row = providerOf(view, "anthropic").rows.find(entry => accountState(entry) === null)!;
-  const kept = await postedAction(page, "/api/accounts", () => picker.getByRole("option", { name: new RegExp(`^${escape(row.label)}`) }).click());
-  expect(kept.body).toMatchObject({ action: "use", account: row.id, id: AGENT });
-  await vent.click();
-  const back = await postedAction(page, "/api/accounts", () => picker.getByRole("option", { name: /^Auto/ }).click());
-  expect(back.body).toMatchObject({ action: "follow", id: AGENT });
-});
-
-// On 12-01 a live test channel's chip of a member on gpt-6.1-sol read "No Claude account" while that agent's DM read "No Codex account"
-// (~/work/p480-account-wait/page-line/shots/walk3-account-wait-chromium-channel.png). The page holds no card of a test agent, so the
-// channel's chip had no model to name the provider by. Each read here is the server's own answer with every account taken out of it.
-test("41 a channel's chip of a member on Codex with no account says No Codex account, as that agent's DM does, beside a Claude member's chip", async ({ page }) => {
-  const made = await page.request.post("/api/agents", { data: { name: `codex member ${Date.now().toString(36)}`, test: true, model: "openai-codex/gpt-6.1-sol" } });
-  expect(made.ok(), await made.text()).toBe(true);
-  const agent = (await made.json()) as { id: string; name: string; room: string; thread: string };
-  const room = (await (await page.request.post("/api/rooms", { data: { kind: "channel", name: `codex-chip-${Date.now().toString(36)}`, members: [agent.id, AGENT], test: true } })).json()) as { id: string };
-  try {
-    const none = (view: AccountsView): AccountsView => ({
-      ...view,
-      providers: view.providers.map(entry => ({ ...entry, wait: null, error: undefined, resolution: { account: null, email: null, reason: null, pinned: false, selection: { mode: "auto" as const }, error: null } })),
-    });
-    await page.route(url => url.pathname === "/api/accounts" || url.pathname === "/api/accounts/views", async (route) => {
-      if (route.request().method() !== "GET") return route.fallback();
-      const answer = await (await route.fetch()).json() as AccountsView | { views: AccountsView[] };
-      return route.fulfill({ contentType: "application/json", body: JSON.stringify("views" in answer ? { views: answer.views.map(none) } : none(answer)) });
-    });
-    await openConversation(page, room.id);
-    const chips = accountChip(page);
-    await expect(chips).toHaveCount(2);
-    const codex = chips.and(page.locator(`[data-agent="${agent.id}"]`));
-    await expect(codex).toContainText("No Codex account");
-    await expect(chips.and(page.locator(`[data-agent="${AGENT}"]`))).toContainText("No Claude account");
-    expect(await hintOf(page, codex)).toContain("No Codex account can serve this thread right now.");
-    await codex.click();
-    await expect(page.getByRole("dialog", { name: `Codex account for ${agent.name}` })).toBeVisible();
-    await page.keyboard.press("Escape");
-    await openConversation(page, agent.room);
-    await expect(accountChip(page)).toHaveCount(1);
-    await expect(accountChip(page)).toContainText("No Codex account");
-  } finally {
-    await page.request.patch(`/api/c/${room.id}`, { data: { archived: true } });
-    await page.request.patch(`/api/c/${agent.thread}`, { data: { archived: true } });
-  }
-});
-
-// On 11-28 an open of a channel with three agents read GET /api/accounts three times at once, and a walk of live :5184 read it 12 times in
-// 3 min as it went from room to room (work/p324-dup-reads/live/r3).
-test("a channel's agent chips read the pool in one call, and a room opened again within 100 s reads none", async ({ page }) => {
-  const reads: string[] = [];
-  page.on("request", (request) => {
-    const url = new URL(request.url());
-    if (request.method() === "GET" && (url.pathname === "/api/accounts" || url.pathname === "/api/accounts/views")) reads.push(url.pathname + url.search);
-  });
-  await openConversation(page, "ch_cutover");
-  await expect(page.getByTestId("account-chip")).toHaveCount(3);
-  await page.waitForLoadState("networkidle");
-  expect(reads).toHaveLength(1);
-  await page.evaluate(() => { location.hash = "#/c/ch_general"; });
-  await expect(page.getByTestId("account-chip")).toHaveCount(2);
-  await page.evaluate(() => { location.hash = "#/c/ch_cutover"; });
-  await expect(page.getByTestId("account-chip")).toHaveCount(3);
-  await page.waitForLoadState("networkidle");
-  await page.waitForTimeout(500);
-  // ch_general's agents are Vent, read once, and the frontend agent, read with the cutover channel.
-  expect(reads).toHaveLength(2);
 });

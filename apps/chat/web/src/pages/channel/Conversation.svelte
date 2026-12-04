@@ -638,18 +638,14 @@
   <h1 class="title t-label-sm" data-testid="conversation-title">{name}</h1>
   {/if}
   {#if isDm && liveAgent}<span class="host"><HostBadge agent={liveAgent} self={me.value?.host} /></span>{/if}
-  {#if isChannel && header && !archived}
-    <button type="button" class="purpose" title={header.purpose || undefined} onclick={() => channelDetails.open(id, { editDescription: true })} data-testid="channel-purpose">{header.purpose || "Add a description"}</button>
+  {#if isChannel && header?.purpose && !archived}
+    <button type="button" class="purpose" title={header.purpose} onclick={() => channelDetails.open(id, { editDescription: true })} data-testid="channel-purpose">{header.purpose}</button>
   {:else if header?.purpose}<span class="purpose" title={header.purpose} data-testid="channel-purpose">{header.purpose}</span>{/if}
 {/snippet}
 
 {#snippet actions()}
   {#if isDm || (header && (kind === "job" || (kind === "solo" && !isSolo)))}
     <AccountChip thread={id} model={header?.model ?? null} />
-  {:else if header && (isChannel || isSolo)}
-    {#each memberAgents as agentId (agentId)}
-      <AccountChip thread={agentId} model={agents.byId(agentId)?.model ?? null} agent={{ id: agentId, name: memberName(agentId) }} />
-    {/each}
   {/if}
   {#if isChannel && header}
     <ChannelMembers
@@ -662,7 +658,7 @@
       onopen={(agentId) => router.openConversation(agents.room(agentId))}
       refresh={refreshHeader}
     />
-  {:else if others.length}
+  {:else if others.length && !isDm}
     <span class="members" title={others.map((m) => m.principal.name).join(", ")}>
       <AvatarStack members={others.map((m) => avatarOf(m.principal))} size={20} max={3} />
     </span>
@@ -900,7 +896,10 @@
   .conversation > :global(.panel-header) {
     border-bottom: 1px solid var(--border-standard);
   }
+  /* The name keeps its whole width while the bar has room, and the description beside it gives way first. */
   .title {
+    flex: none;
+    max-width: 100%;
     margin: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -910,7 +909,8 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    max-width: 100%;
+    /* The -6px margin lines the name up with the bar's edge, and the button takes those 6px back, so the name is not cut by them. */
+    max-width: calc(100% + 6px);
     margin-left: -6px;
     padding: 2px 6px;
     border: 0;

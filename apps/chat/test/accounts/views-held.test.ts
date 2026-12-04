@@ -17,11 +17,7 @@ const sizeOf = (thread: string): number => JSON.stringify(viewOf(thread)).length
 
 (globalThis as { poolGet?: unknown }).poolGet = ({ path }: { path: string }, wait: Wait) => {
   calls.push({ path, wait });
-  const url = new URL(path, "http://page");
-  const answer = url.pathname === "/api/accounts/views"
-    ? { views: url.searchParams.getAll("thread").map(viewOf) }
-    : viewOf(url.searchParams.get("thread"));
-  return Promise.resolve(answer);
+  return Promise.resolve(viewOf(new URL(path, "http://page").searchParams.get("thread")));
 };
 
 // views.ts reads the pool through client.ts, whose upload state needs Svelte runes; the test gives it a client whose `get` is the fake above.
@@ -67,11 +63,7 @@ test("a read within READ_AGAIN_MS answers from the kept answer with no call, and
   clock += 2;
   await view("again-a");
   assert.deepEqual(calls[2], { path: "/api/accounts?thread=again-a", wait: { background: "shown" } });
-  clock += READ_AGAIN_MS;
-  await Promise.all([view("again-a"), view("again-b")]);
-  assert.equal(calls.length, 4, "two chips asked in one task read in one call");
-  assert.deepEqual(calls[3], { path: "/api/accounts/views?thread=again-a&model=&thread=again-b&model=", wait: { background: "shown" } });
-  assert.equal(heldViews().entries, 2);
+  assert.equal(heldViews().entries, 1, "again-b's answer, older than READ_AGAIN_MS, left at that read");
 });
 
 test("a read on its way is shared, and a fresh read goes out however new the answer is", async () => {

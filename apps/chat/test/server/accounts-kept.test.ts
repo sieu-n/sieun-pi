@@ -1,7 +1,7 @@
 /**
  * The pool views the server keeps (server/accounts.ts `KeptViews`): a chip's read answers at once from the kept view, also as the first read
  * after a restart, and the pool's new view comes behind it as an `accounts` event. Before, a read with no pool reading waited for one: on
- * 12-03 GET /api/accounts/views took 562 to 1,631 ms on first reads, and 172 ms 7 s after a hand-over.
+ * 12-03 a chip's pool read took 562 to 1,631 ms on first reads, and 172 ms 7 s after a hand-over.
  */
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -16,7 +16,7 @@ import { start, until } from "./helpers.ts";
 
 /** How long the slow pool takes for each command, past the answer time the test allows. */
 const SLOW_POOL_SEC = 2;
-const PATH = "/api/accounts/views?thread=ag_vent&model=claude-opus-5-5";
+const PATH = "/api/accounts?thread=ag_vent&model=claude-opus-5-5";
 
 const fiveHours = (view: AccountsView, id: string): number | undefined =>
   view.providers.flatMap(entry => entry.rows).find(row => row.id === id)?.windows.find(window => window.label === "5h")?.pct;
@@ -37,7 +37,7 @@ test("after a restart a chip's read answers from the kept view at once, and the 
     const first = await start({ dataDir });
     let kept: AccountsView;
     try {
-      kept = (await first.get<{ views: AccountsView[] }>(PATH)).views[0]!;
+      kept = await first.get<AccountsView>(PATH);
       await until(async () => existsSync(join(dataDir, KEPT_VIEWS_FILE)), Boolean);
     } finally {
       await first.close();
@@ -58,7 +58,7 @@ test("after a restart a chip's read answers from the kept view at once, and the 
       process.env.PI_POOL_BIN = slow;
       const live = await second.live();
       const began = performance.now();
-      const answer = (await second.get<{ views: AccountsView[] }>(PATH)).views[0]!;
+      const answer = await second.get<AccountsView>(PATH);
       const ms = performance.now() - began;
       assert.ok(ms < 1000, `the first read after the restart took ${Math.round(ms)} ms; it waited for the pool`);
       assert.deepEqual(withoutTime(answer), withoutTime(kept), "it answers the view the first server kept");
@@ -68,7 +68,7 @@ test("after a restart a chip's read answers from the kept view at once, and the 
       assert.equal(pushed.model, "claude-opus-5-5");
       assert.equal(fiveHours(pushed.view, "claude-ready"), 77, "the event carries the pool's new reading");
       assert.equal(pushed.view.model?.id, answer.model?.id, "and the thread's model, as the read answers it");
-      const again = (await second.get<{ views: AccountsView[] }>(PATH)).views[0]!;
+      const again = await second.get<AccountsView>(PATH);
       assert.equal(fiveHours(again, "claude-ready"), 77, "the next read answers the new view");
     } finally {
       process.env.PI_POOL_BIN = bin;

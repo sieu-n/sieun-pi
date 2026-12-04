@@ -153,7 +153,7 @@ export function accountThreads(app: App, provider: string, account: string, wind
 export const KEPT_VIEWS_FILE = "accounts-views.ndjson";
 /** As many answers as the pool reader keeps readings (chat-pool.ts KEPT_THREADS); one is about 44 K characters (views-held.test.ts). */
 const KEPT_VIEWS = 100;
-/** How long a changed answer waits before the file is written, so the answers of one channel's chips go in one write. */
+/** How long a changed answer waits before the file is written, so answers that change close together go in one write. */
 const SAVE_AFTER_MS = 1_000;
 
 /** A kept answer: its `checkedAt` and the rest of it as JSON, which a read compares to tell a change. */
@@ -164,7 +164,7 @@ export type KeptRead = { view: AccountsView; changed: boolean };
 /**
  * The last pool answer of each thread and model, kept in memory and in `<dataDir>/accounts-views.ndjson`, so a chip's read answers at once
  * from it, even the first read after a restart, while the pool is read behind it. Before, a read with no pool reading waited for one: on
- * 12-03 GET /api/accounts/views took 562 ms at 02:35:11Z, 1,631 and 855 ms at 03:25:04Z and 172 ms at 04:09:49Z, 7 s after a hand-over,
+ * 12-03 a chip's pool read took 562 ms at 02:35:11Z, 1,631 and 855 ms at 03:25:04Z and 172 ms at 04:09:49Z, 7 s after a hand-over,
  * and his page waited 1.2 to 3.7 s. A pool change this service makes drops every answer (`clear`, at `forgetAccountReadings`), and a
  * class written on a thread's record drops that thread's (`dropTree`), so the read after his own change waits for the pool as before.
  */
@@ -321,7 +321,7 @@ export function accountRoutes<R>(app: App, route: (method: string, path: string,
   const accountsView = async (tree: string | null, model: string | null, fresh: boolean): Promise<AccountsView> => names.apply(await poolView(tree, model, { fresh }));
   /**
    * The view of a sw factory thread, with the model the thread runs on as its header and its card name it. A caller that asks with no model,
-   * as a channel's page does for a member whose card it holds none of, reads the pool for that model, and its chip names that provider.
+   * as a DM's chip does before the room's header is in, reads the pool for that model, and its chip names that provider.
    * It answers the kept view at once and reads the pool behind it, and when the pool says something else every page gets the new view in
    * an `accounts` event for the thread and model asked. Only a thread with no kept view, or `fresh`, waits for the pool.
    */
@@ -349,15 +349,6 @@ export function accountRoutes<R>(app: App, route: (method: string, path: string,
       const absent = noPool();
       if (absent) return absent;
       return threadView(q.get("thread") || null, optional(q.get("model") || null, "model", 256), q.get("fresh") === "1");
-    })),
-    // The pools of several threads at once, in the order asked: a channel header shows one account chip per agent member, and on 11-28 an
-    // open of #1124-cost-management read GET /api/accounts three times at once, one round trip each (work/p324-dup-reads/live/r3).
-    route("GET", "/api/accounts/views", handled(async (_r, _p, q) => {
-      const absent = noPool();
-      const threads = q.getAll("thread");
-      const models = q.getAll("model");
-      if (absent) return { views: threads.map(() => absent) };
-      return { views: await Promise.all(threads.map((thread, i) => threadView(thread || null, optional(models[i] || null, "model", 256), false))) };
     })),
     route("POST", "/api/accounts/name", handled(async (req, _p, _q, body) => {
       const input = await object(body);

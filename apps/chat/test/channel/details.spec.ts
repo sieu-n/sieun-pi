@@ -13,7 +13,7 @@ const details = (page: Page, name: string) => page.getByRole("dialog", { name: `
 test("the channel name opens details, whose description saves on Enter and drops on Esc", async ({ page }) => {
   const room = await channel(page);
   await open(page, `#/c/${room.id}`);
-  await expect(conversation(page).getByTestId("channel-purpose")).toHaveText("Add a description");
+  await expect(conversation(page).getByTestId("channel-purpose")).toHaveCount(0);
   await expect(page.getByTestId("channel-intro").getByRole("button", { name: "Add description" })).toBeVisible();
 
   await conversation(page).getByTestId("channel-title-button").click();

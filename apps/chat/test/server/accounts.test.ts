@@ -301,26 +301,12 @@ test("GET /api/accounts/threads lists the threads an account counts, newest firs
   assert.deepEqual(off.threads, []);
 });
 
-test("GET /api/accounts/views answers several threads' pools in one call, each as GET /api/accounts answers it", async () => {
-  const ids = ["ag_vent", "dm_vent", "ag_frontend-bro"];
-  const { views } = await s.get<{ views: AccountsView[] }>(`/api/accounts/views?${ids.map(id => `thread=${encodeURIComponent(id)}&model=claude-opus-5-5`).join("&")}`);
-  assert.equal(views.length, 3);
-  for (const [i, id] of ids.entries()) {
-    const one = await s.get<AccountsView>(`/api/accounts?thread=${encodeURIComponent(id)}&model=claude-opus-5-5`);
-    assert.equal(views[i]!.sessionId, one.sessionId, id);
-    assert.deepEqual(provider(views[i]!, "anthropic").resolution, provider(one, "anthropic").resolution, id);
-  }
-});
-
-// On 12-01 a live test channel's chip of a member on gpt-6.1-sol read "No Claude account" while that agent's DM read "No Codex account"
-// (~/work/p480-account-wait/page-line/shots/walk3-account-wait-chromium-channel.png): the channel's page held no model of a test agent.
 test("a thread's view names the model the thread runs on, for a caller that asks with no model", async () => {
   const made = await s.send<{ id: string; room: string }>("POST", "/api/agents", { name: "codex member", test: true, model: "openai-codex/gpt-6.1-sol" });
   assert.equal(made.status, 200, JSON.stringify(made.body));
   const codex = { provider: "openai-codex", id: "gpt-6.1-sol", label: "GPT-6.1 sol" };
   for (const id of [made.body.id, made.body.room]) assert.deepEqual((await s.get<AccountsView>(`/api/accounts?thread=${id}`)).model, codex, id);
-  const { views } = await s.get<{ views: AccountsView[] }>(`/api/accounts/views?thread=${made.body.id}&model=&thread=ag_vent&model=`);
-  assert.deepEqual(views.map(view => view.model?.provider), ["openai-codex", "anthropic"], "each member of a channel names its own");
+  assert.equal((await s.get<AccountsView>("/api/accounts?thread=ag_vent")).model?.provider, "anthropic");
   assert.equal((await s.get<AccountsView>("/api/accounts?thread=ag_vent&model=claude-opus-5-5")).model?.id, "claude-opus-5-5");
   assert.equal((await s.get<AccountsView>("/api/accounts")).model, undefined, "no thread has no model");
 });
