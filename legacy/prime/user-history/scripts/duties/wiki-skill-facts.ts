@@ -9,6 +9,7 @@ import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty
 import { isSettledStatus } from "../../../../../apps/wiki/scripts/read-cap.mjs";
 import { wikiContentDir } from "../../src/chat-wiki.ts";
 import { piCheckout } from "./wiki-dream.ts";
+import { LEFTOVERS_FILE, parseLeftovers, type Leftover } from "./wiki-leftovers.ts";
 import { blobDefs, currentFromDiff, DATA_HISTORY, dataRoots, SECTION_HISTORY, defines, kindLabel, revDefs, ROUTES_DIR, sameTableElsewhere, spanTokens, unionDefs, usesAsData, wantsBlob,
   type DataKind, type Defs, type TreeEntry } from "./wiki-data-facts.ts";
 import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
@@ -38,6 +39,10 @@ import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.
  * An input it cannot read counts in `source_errors` with a source_error row in `flagged`, and writes 999999 for the metrics it feeds. A light
  * reads "not measured" in amber for a 999999, for a count over 0 docs (`n` names how many docs each metric read) and for a 0 from a run with a
  * source error (`counted`). Every count stays in `metrics` and `info`, and each stale doc in `flagged`.
+ * A page on agent factory's leftover list (wiki-leftovers.ts, c283) is skipped and named in `skipped_leftovers`, with its count in info
+ * `leftover_pages_skipped`: its daily rewrite bumped `updated` and `last_verified`, so a one-off study read as a verified current page, and
+ * 47 of the 68 leftovers in agent factory's first core wiki audit (12-05) showed such a re-dating. Such a page leaves the core instead.
+ * A leftover list that is missing, does not parse or is over 36 h old is a source error, as in d3 (wiki-tidiness.ts).
  * The run took 76 s on us-metal02 on 2026-11-29, 179 s under load on 2026-11-20, and 515 s at load 165 to 272 on 2026-11-26, of which the
  * data facts took 73 s.
  */
@@ -79,6 +84,9 @@ export interface FactsDeps {
   readText: (path: string) => Promise<string>;
   /** The curated page paths under `content`, relative to it. */
   listPages: () => Promise<string[]>;
+  /** Agent factory's leftover list's text (LEFTOVERS_FILE); a missing file rejects. */
+  readLeftovers: () => Promise<string>;
+  now: number;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -372,12 +380,13 @@ export const isPrimeSkillFile = (path: string): boolean =>
   path.endsWith(".md") && /^(?:skills|legacy\/prime\/skills|packages\/[^/]+\/skills)\/[^/]+\//.test(path) && !/\/(?:tests?|fixtures)\//.test(path);
 
 /** Measures every page, repo skill and Prime skill and builds the precheck output; an input that fails adds a source_error item and 999999 for the headline. */
-export async function measureFacts(deps: FactsDeps): Promise<PrecheckOutput & { lights: Light[]; info: Record<string, number>; n: Record<string, number> }> {
+export async function measureFacts(deps: FactsDeps): Promise<PrecheckOutput & { lights: Light[]; info: Record<string, number>; n: Record<string, number>; skipped_leftovers: string[] }> {
   const errors: FlaggedSlice[] = [];
   let inputsTried = 0;
   const given = deps;
   deps = { ...given, run: (file, args, options) => { inputsTried += 1; return given.run(file, args, options); },
-    readText: path => { inputsTried += 1; return given.readText(path); }, listPages: () => { inputsTried += 1; return given.listPages(); } };
+    readText: path => { inputsTried += 1; return given.readText(path); }, listPages: () => { inputsTried += 1; return given.listPages(); },
+    readLeftovers: () => { inputsTried += 1; return given.readLeftovers(); } };
   const fail = (source: string, error: unknown): undefined => {
     errors.push({ kind: "source_error", item: source, excerpt: clip(`${source}: ${error instanceof Error ? error.message : String(error)}`) });
     return undefined;
@@ -431,8 +440,15 @@ export async function measureFacts(deps: FactsDeps): Promise<PrecheckOutput & { 
   await readSkills(auto, "skill", [".agents/skills"], isSkillFile);
   await readSkills(auto, "rule", [".claude/rules", "CLAUDE.md", "AGENTS.md"], isRuleFile);
   await readSkills(pi, "prime_skill", ["skills", "legacy/prime/skills", "packages"], isPrimeSkillFile);
+  const leftoverText = await deps.readLeftovers().catch(error => fail("wiki-leftovers.json", error));
+  const leftovers = (() => {
+    if (leftoverText === undefined) return new Map<string, Leftover>();
+    try { return parseLeftovers(leftoverText, deps.now, 0); } catch (error) { fail("wiki-leftovers.json", error); return new Map<string, Leftover>(); }
+  })();
+  const skippedLeftovers: string[] = [];
   const pagePaths = await deps.listPages().catch(error => fail("wiki pages", error));
   for (const path of pagePaths ?? []) {
+    if (leftovers.has(path)) { skippedLeftovers.push(path); continue; }
     const html = await deps.readText(join(deps.content, path)).catch(error => fail(`read ${path}`, error));
     if (html === undefined) continue;
     const header = pageHeader(html);
@@ -599,7 +615,7 @@ export async function measureFacts(deps: FactsDeps): Promise<PrecheckOutput & { 
     prime_skills_with_stale_facts: piJudged ? count("prime_skill") : UNMEASURED,
     pages_read: docs.filter(doc => doc.kind === "page").length, skills_read: docs.filter(doc => doc.kind === "skill").length,
     rules_read: docs.filter(doc => doc.kind === "rule").length,
-    prime_skills_read: docs.filter(doc => doc.kind === "prime_skill").length, docs_skipped: skipped,
+    prime_skills_read: docs.filter(doc => doc.kind === "prime_skill").length, docs_skipped: skipped, leftover_pages_skipped: skippedLeftovers.length,
     facts_read: docs.reduce((sum, doc) => sum + doc.facts.length, 0), stale_facts: stale.reduce((sum, [, list]) => sum + list.length, 0),
     docs_with_changed_files: measured ? autoJudged.changed.size + piJudged.changed.size : UNMEASURED,
   };
@@ -609,7 +625,7 @@ export async function measureFacts(deps: FactsDeps): Promise<PrecheckOutput & { 
     kind: `stale_${doc.kind}`, item: doc.kind === "prime_skill" ? `sieun-pi:${doc.path}` : doc.path, handOff: true, sig: String(doc.at),
     excerpt: clip(`${label[doc.kind]} dated ${day(doc.at)}: ${list.map(drift => drift.detail).join("; ")}`, 600),
   }))];
-  return { lights: factLights(metrics, n), metrics, flagged, info, n };
+  return { lights: factLights(metrics, n), metrics, flagged, info, n, skipped_leftovers: skippedLeftovers };
 }
 
 /** A count as a light reads it: undefined, so "not measured", for a 999999 and for a 0 from a run that could not read every input. */
@@ -653,6 +669,7 @@ async function main(): Promise<void> {
   const result = await measureFacts({
     run: runNoShell, repo: process.env.LLM_WIKI_REPO || join(homedir(), "Documents/Github/auto-sns-agent"), piRepo: piCheckout(dirname(fileURLToPath(import.meta.url))), content,
     readText: path => readFile(path, "utf8"), listPages: () => listCuratedPages(content),
+    readLeftovers: () => readFile(LEFTOVERS_FILE, "utf8"), now: Date.now(),
   });
   await writeFile(output, JSON.stringify(result, null, 2) + "\n");
 }

@@ -8,6 +8,8 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { codeSpans, factLights, listCuratedPages, measureFacts, readFacts, runNoShell, type Run } from "../scripts/duties/wiki-skill-facts.ts";
 
+const noLeftovers = () => ({ readLeftovers: async () => JSON.stringify({ at: new Date().toISOString(), rows: [] }), now: Date.now() });
+
 function world(extra: Record<string, string> = {}, later: Record<string, string> = {}): { repo: string; piRepo: string; content: string; done: () => void } {
   const root = mkdtempSync(join(tmpdir(), "wiki-skill-facts-"));
   const repo = join(root, "repo"), piRepo = join(root, "sieun-pi"), content = join(root, "content");
@@ -55,7 +57,7 @@ function world(extra: Record<string, string> = {}, later: Record<string, string>
 test("a fact that held at the doc's date and is gone at HEAD counts its doc once, and a placeholder, a newer doc, history and vendor text do not", async () => {
   const { repo, piRepo, content, done } = world();
   try {
-    const result = await measureFacts({ run: runNoShell, repo, piRepo, content, readText: path => Promise.resolve(readFileSync(path, "utf8")),
+    const result = await measureFacts({ run: runNoShell, repo, piRepo, content, readText: path => Promise.resolve(readFileSync(path, "utf8")), ...noLeftovers(),
       listPages: async () => ["apps/tool/index.html", "apps/tool/fresh.html", "domains/x/incident.html", "apps/tool/history.html"] });
     assert.equal(result.metrics.source_errors, 0, JSON.stringify(result.flagged));
     assert.equal(result.metrics.skills_with_stale_facts, 2, "the repo skill and the Prime skill");
@@ -71,6 +73,29 @@ test("a fact that held at the doc's date and is gone at HEAD counts its doc once
     assert.doesNotMatch(page.excerpt, /ops\/gone\.sh/, "a page's <code> path under ops/ is the Wiki dream's to count");
     assert.deepEqual(result.lights.map(light => [light.value, light.target, light.color]),
       [["3 docs", "at most 0 docs", "red"], ["1 page", "at most 0 pages", "red"], ["2 files", "at most 0 files", "red"]]);
+  } finally { done(); }
+});
+
+test("a page on agent factory's leftover list is skipped and named, and a missing or stale list is a source error", async () => {
+  // c283 (12-05): 47 of 68 leftover core pages showed a daily rewrite re-dating them as checked, so a one-off study read as a verified page.
+  const { repo, piRepo, content, done } = world();
+  const now = Date.now();
+  const list = (at: string) => JSON.stringify({ at, rows: [{ path: "apps/tool/index.html", verdict: "leftover", writer: "w", first_seen_leftover: new Date(now).toISOString() }] });
+  const run = (readLeftovers: () => Promise<string>) => measureFacts({ run: runNoShell, repo, piRepo, content, readText: path => Promise.resolve(readFileSync(path, "utf8")),
+    listPages: async () => ["apps/tool/index.html", "apps/tool/fresh.html"], readLeftovers, now });
+  try {
+    const result = await run(async () => list(new Date(now).toISOString()));
+    assert.equal(result.metrics.source_errors, 0, JSON.stringify(result.flagged));
+    assert.equal(result.metrics.pages_with_stale_facts, 0, "the stale page is a leftover, so it is skipped and not flagged the same day");
+    assert.deepEqual(result.skipped_leftovers, ["apps/tool/index.html"]);
+    assert.equal(result.info.leftover_pages_skipped, 1);
+    for (const readLeftovers of [() => Promise.reject(new Error("ENOENT")), async () => "{", async () => list(new Date(now - 37 * 3_600_000).toISOString())]) {
+      const broken = await run(readLeftovers);
+      assert.equal(broken.metrics.source_errors, 1);
+      assert.equal(broken.flagged![0]!.item, "wiki-leftovers.json");
+      assert.equal(broken.info.leftover_pages_skipped, 0);
+      assert.ok(broken.lights.every(light => light.color !== "green"), "no light reads green beside a source error");
+    }
   } finally { done(); }
 });
 
@@ -110,7 +135,7 @@ test("a Prime skill counts when a sieun-pi fact it names is gone at sieun-pi's H
   // p6 (2026-11-21): the knowledge manager's d1 read only auto-sns-agent's skills, so the Prime skills another job fixed could drift again unseen.
   const { repo, piRepo, content, done } = world();
   try {
-    const result = await measureFacts({ run: runNoShell, repo, piRepo, content, readText: path => Promise.resolve(readFileSync(path, "utf8")), listPages: async () => [] });
+    const result = await measureFacts({ run: runNoShell, repo, piRepo, content, readText: path => Promise.resolve(readFileSync(path, "utf8")), ...noLeftovers(), listPages: async () => [] });
     assert.equal(result.metrics.source_errors, 0, JSON.stringify(result.flagged));
     assert.equal(result.info.prime_skills_with_stale_facts, 1);
     assert.equal(result.info.prime_skills_read, 2, "the fixture under packages/pi-host/test is no skill");
@@ -129,7 +154,7 @@ test("a rule file or a root contract counts in skills_with_stale_facts and in in
     "AGENTS.md": "Commit with `scripts/tool.mjs`.\n",
   });
   try {
-    const result = await measureFacts({ run: runNoShell, repo, piRepo, content, readText: path => Promise.resolve(readFileSync(path, "utf8")), listPages: async () => [] });
+    const result = await measureFacts({ run: runNoShell, repo, piRepo, content, readText: path => Promise.resolve(readFileSync(path, "utf8")), ...noLeftovers(), listPages: async () => [] });
     assert.equal(result.metrics.source_errors, 0, JSON.stringify(result.flagged));
     assert.equal(result.info.rules_read, 3);
     assert.equal(result.info.rules_with_stale_facts, 2, "AGENTS.md names only a file that still exists");
@@ -149,7 +174,7 @@ test("a name an uncommitted delete hides from the checkout still counts as prese
   });
   try {
     rmSync(join(repo, "scripts/keep.mjs"));
-    const result = await measureFacts({ run: runNoShell, repo, piRepo, content, readText: path => Promise.resolve(readFileSync(path, "utf8")), listPages: async () => [] });
+    const result = await measureFacts({ run: runNoShell, repo, piRepo, content, readText: path => Promise.resolve(readFileSync(path, "utf8")), ...noLeftovers(), listPages: async () => [] });
     assert.equal(result.metrics.source_errors, 0, JSON.stringify(result.flagged));
     assert.equal(result.info.rules_with_stale_facts, 0, JSON.stringify(result.flagged));
   } finally { done(); }
@@ -171,7 +196,7 @@ test("a commit that lands mid-run counts nothing, because every read names the H
       }
       return runNoShell(file, args, options);
     };
-    const result = await measureFacts({ run, repo, piRepo, content, readText: path => Promise.resolve(readFileSync(path, "utf8")), listPages: async () => [] });
+    const result = await measureFacts({ run, repo, piRepo, content, readText: path => Promise.resolve(readFileSync(path, "utf8")), ...noLeftovers(), listPages: async () => [] });
     assert.ok(landed, "the commit landed between the run's reads");
     assert.equal(result.metrics.source_errors, 0, JSON.stringify(result.flagged));
     assert.equal(result.info.rules_with_stale_facts, 0, JSON.stringify(result.flagged));
@@ -196,7 +221,7 @@ test("a page that names a ClickHouse table a later commit moved counts with the 
     mkdirSync(join(content, "apps/search"), { recursive: true });
     writeFileSync(join(content, "apps/search/billing.html"), '<!--wiki {"title":"t","kind":"reference","updated":"2026-11-03"}-->\n<p>Charges land in <code>usage.events</code>.</p>\n');
     writeFileSync(join(content, "apps/search/traces.html"), '<!--wiki {"title":"t","kind":"reference","updated":"2026-11-03"}-->\n<p>Spans land in <code>otel.otel_traces</code>.</p>\n');
-    const result = await measureFacts({ run: runNoShell, repo, piRepo, content, readText: path => Promise.resolve(readFileSync(path, "utf8")),
+    const result = await measureFacts({ run: runNoShell, repo, piRepo, content, readText: path => Promise.resolve(readFileSync(path, "utf8")), ...noLeftovers(),
       listPages: async () => ["apps/search/billing.html", "apps/search/traces.html"] });
     assert.equal(result.metrics.source_errors, 0, JSON.stringify(result.flagged));
     assert.equal(result.metrics.pages_with_stale_facts, 1, "otel.otel_traces was never in the code");
