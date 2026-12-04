@@ -543,6 +543,10 @@ for _kind, _folder in (("landing", _daily.DAILY / "2026-12-03" / "landing" / "la
         _done = _sp.run([sys.executable, str(HERE / "daily.py"), "reader-brief", str(_folder)], capture_output=True, text=True)
         case(f"daily reader-brief: a {_kind} run's task prints from the repo path and ends with its row", (_done.returncode, f'"kind": "{_kind}"' in _done.stdout[-6000:]), (0, True))
 case("daily: the landing reader's row asks for the three marks and counts demo.virev.ai as the site", all(word in _daily.ROW_LANDING for word in ("two_shots_first", "built_in_search_home", "scene_file_read_first", "scene_rule_in_copy", "on virev.ai or on demo.virev.ai")), True)
+got, _, _ = _lights({"2026-12-04": (_now, [{**_t("a", "setting"), "saw_copy": 1, "saw_copy_line": "findmnt"}, {**_t("b", "setting"), "saw_copy": 0, "saw_copy_line": None}, _l("c", 0)])})
+case("daily-lights: saw_copy counts the rows that carry the field, is no light and changes no metric", (got["saw_copy"], got["metrics"]["build_rule_breaks"], sorted(got["metrics"])),
+     ({"count": 1, "of": 2, "rows": [{"ask": "a", "line": "findmnt"}]}, 0, ["build_rule_breaks", "list_first_picks", "typed_into_read_list"]))
+case("daily: every kind's reader row asks for saw_copy", all("saw_copy_line" in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)
 got, _, _ = _lights({})
 case("daily-lights: no round gives n 0 and null values", (got["n"], got["metrics"]["list_first_picks"], got["round"]), ({"list_first_picks": 0, "typed_into_read_list": 0, "build_rule_breaks": 0}, None, None))
 got, _, _ = _lights({"2026-12-02": (_old, [_t("a", "setting")]), "2026-12-03": (_now, [_t("a", None), _l("c", 0)])})

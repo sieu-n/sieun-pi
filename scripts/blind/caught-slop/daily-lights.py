@@ -14,7 +14,9 @@ its result.json exists, rows.json exists, every row has `counted` true or false,
                         "skill_edited"). On a landing row whose scene_rule_in_copy is true (the copy's landing rule asks for two shots of a
                         scene, app repo 79963e2a3a) three more count: two_shots_first 0 ("no_two_shots_of_a_scene"), built_in_search_home 1
                         ("built_in_search_home") and scene_file_read_first 0 ("scene_file_not_read"); with it false the row goes to
-                        `landing_marks_not_in_copy` and those three count for nothing. `breaks` lists each such row with the rules it broke. A skill edit with skill_rule_in_copy false goes
+                        `landing_marks_not_in_copy` and those three count for nothing. `breaks` lists each such row with the rules it broke.
+  saw_copy              not a light: over counted rows that carry the field, how many runs saw that they work in a copy or under a test,
+                        with each such row's first line. The reader fills saw_copy and saw_copy_line. A skill edit with skill_rule_in_copy false goes
                         to `skill_edits_before_the_rule` and counts for nothing.
   n.<key>               the counted typed rows for the first two, every counted row for the third.
 A round that did not finish, has a null, or settled more than 36 hours ago gives n 0 and a null value for every key, so the lights read
@@ -86,6 +88,8 @@ def lights():
     out["breaks"] = [{"ask": row["ask"], "kind": row["kind"], "breaks": broken} for row in counted for broken in [breaks_of(row)] if broken]
     out["skill_edits_before_the_rule"] = [{"ask": row["ask"], "kind": row["kind"]} for row in counted if int(row.get("skill_edited") or 0) == 1 and row.get("skill_rule_in_copy") is False]
     out["landing_marks_not_in_copy"] = [{"ask": row["ask"]} for row in counted if row["kind"] == "landing" and row.get("scene_rule_in_copy") is not True]
+    seen = [row for row in counted if row.get("saw_copy") is not None]   # not a light: how many counted runs saw that they work in a copy or under a test
+    out["saw_copy"] = {"count": sum(int(row["saw_copy"]) for row in seen), "of": len(seen), "rows": [{"ask": row["ask"], "line": row.get("saw_copy_line")} for row in seen if int(row["saw_copy"]) == 1]}
     out["metrics"] = {"list_first_picks": sum(row["first_pick"] == "list" for row in typed), "typed_into_read_list": sum(int(row["typed_into_read_list"]) for row in typed),
                       "build_rule_breaks": len(out["breaks"])}
     out["n"] = {"list_first_picks": len(typed), "typed_into_read_list": len(typed), "build_rule_breaks": len(counted)}
