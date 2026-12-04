@@ -68,16 +68,15 @@ function stepOf(row: LeftoverRow, slug: string): string {
   const own = `agents/${slug}/notes/${row.path.split("/").pop()}`;
   const fold = /^fold/i.test(row.move_to?.where ?? "") ? row.move_to?.path : undefined;
   const to = (fold ? undefined : row.move_to?.path) ?? own;
-  // The move call takes only an .html page (apps/wiki wiki-write.ts `movePage`): a data file is written at its new path and deleted at the
-  // old, which leaves no redirect, so its links are repointed first.
-  const move = row.path.endsWith(".html") ? `move it to ${to}` : `repoint every page that links it (the backlinks of GET /wiki/api/agent/page?path=${row.path}) to ${to}, write its bytes there with PUT /wiki/${to}, then DELETE /wiki/api/agent/page?path=${row.path}, since the move call takes only .html and leaves no redirect for a data file`;
+  // The move call takes every kind of file (apps/wiki wiki-write.ts `movePage`), and for a data file it repoints the pages that name it.
+  const move = `move it to ${to}`;
   return fold ? `Fold what is still true into ${fold}, then ${move}.` : `${move[0]!.toUpperCase()}${move.slice(1)}.`;
 }
 
 /** The two lines on the tidy, which the review's area_review item carries only when the agent has a leftover. */
 export const TIDY_LINES = (slug: string): string =>
   ` Tidy your core wiki pages: read each wiki_leftover page, move a one-off study, survey, answer or report to your own folder agents/${slug}/ ` +
-  `with POST /wiki/api/agent/move {path, to} (the old path keeps a redirect, so its links still open), and fold what is still true into the current page of that app or domain. ` +
+  `with POST /wiki/api/agent/move {path, to}, which moves a data file too (a page's old path keeps a redirect, and a data file's links are repointed), and fold what is still true into the current page of that app or domain. ` +
   `For a page you wrote, find the line in your brief, memory or skill that made you write it in the core wiki and fix it, so your next job puts such a page in your own folder. ` +
   `A page another session wrote in a folder you own has no such line of yours: move it and say so in your report.`;
 

@@ -23,9 +23,10 @@ for (const [verb, input] of JSON.parse(script)) {
 	try {
 		const r = await write[verb](input);
 		const relinkLog = (r.relinked ?? []).map((p) => ({ path: p, author: listRevisions(p)[0]?.author, summary: listRevisions(p)[0]?.summary }));
-		out.push({ ok: true, ...r, revisions: listRevisions(input.rawPath).length, relinkLog });
+		const history = (p) => listRevisions(p).map((rev) => rev.summary);
+		out.push({ ok: true, ...r, revisions: listRevisions(input.rawPath).length, relinkLog, fromHistory: history(input.rawPath), toHistory: input.to ? history(input.to) : [] });
 	} catch (error) {
-		out.push({ ok: false, status: error.status, message: error.message });
+		out.push({ ok: false, status: error.status, message: error.message, extra: error.extra });
 	}
 }
 process.stdout.write(JSON.stringify(out));
@@ -50,7 +51,8 @@ function run(t, files, calls) {
 		env: { ...process.env, WIKI_CONFIG: path.join(root, 'no-config.json'), WIKI_CONTENT_ROOT: content, WIKI_MIRROR_ROOT: root, WIKI_AGENTS_ROOT: path.join(root, '.no-mounts') },
 	});
 	assert.equal(child.status, 0, child.stderr);
-	return { answers: JSON.parse(child.stdout), file: (rel) => (existsSync(path.join(content, rel)) ? readFileSync(path.join(content, rel), 'utf8') : null) };
+	const bytes = (rel) => (existsSync(path.join(content, rel)) ? readFileSync(path.join(content, rel)) : null);
+	return { answers: JSON.parse(child.stdout), file: (rel) => bytes(rel)?.toString('utf8') ?? null, bytes };
 }
 
 const NOTES = page('Notes', '<p>The notes page.</p>');
@@ -220,4 +222,73 @@ test('a move that makes a new look-alike pair is refused with the pair and the d
 	assert.equal(file('apps/x/queue-copy.html'), null);
 	assert.equal(answers[1].ok, true, answers[1].message);
 	assert.deepEqual(answers[1].checked.held, {});
+});
+
+// A PNG header and bytes that are no valid UTF-8, so a move that reads the file as text changes it.
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0xc3, 0x28, 0x80]);
+const JSONL = '{"run":1,"name":"ü"}\n{"run":2}\n';
+const CSV = 'creator,views\nanna,1200\n';
+
+test('an image, a .jsonl and a .csv move with the same bytes, and every current page that named them names the new path', (t) => {
+	// On 2026-12-05 the four core folders held about 2,610 files that no page move could take out, such as 1,446 png and 854 jsonl.
+	const RUN = page(
+		'Run',
+		'<p><img src="chart.png"> <wiki-figure src="chart.png" caption="chart.png"></wiki-figure> <code>exp/run/rows.jsonl</code> ' +
+			'<a href="/wiki/raw/exp/run/rows.jsonl">raw rows</a> <code>data.csv</code> <a href="data.csv#top">data</a></p>',
+	);
+	const files = {
+		'index.html': page('Home', '<p><a href="exp/run/data.csv">the data</a></p>'),
+		'exp/run/index.html': RUN,
+		'exp/run/chart.png': PNG,
+		'exp/run/rows.jsonl': JSONL,
+		'exp/run/data.csv': CSV,
+		'agents/x/index.html': page('Agent x', ''),
+		'archive/old.html': page('Old', '<p><img src="../exp/run/chart.png"></p>'),
+	};
+	const { answers, file, bytes } = run(t, files, [
+		['movePage', { rawPath: 'exp/run/chart.png', to: 'archive/exp/run/chart.png', author: 'mover' }],
+		['movePage', { rawPath: 'exp/run/rows.jsonl', to: 'agents/x/notes/rows.jsonl', author: 'mover' }],
+		['movePage', { rawPath: 'exp/run/data.csv', to: 'archive/exp/run/data.csv', author: 'mover' }],
+	]);
+	for (const answer of answers) assert.equal(answer.ok, true, answer.message);
+	assert.deepEqual(bytes('archive/exp/run/chart.png'), PNG);
+	assert.equal(file('agents/x/notes/rows.jsonl'), JSONL);
+	assert.equal(file('archive/exp/run/data.csv'), CSV);
+	for (const old of ['exp/run/chart.png', 'exp/run/rows.jsonl', 'exp/run/data.csv']) assert.equal(file(old), null, `${old} is left`);
+	const moved = file('exp/run/index.html');
+	for (const ref of [
+		'<img src="../../archive/exp/run/chart.png">',
+		'<wiki-figure src="../../archive/exp/run/chart.png" caption="chart.png">',
+		'<code>agents/x/notes/rows.jsonl</code>',
+		'href="/wiki/raw/agents/x/notes/rows.jsonl"',
+		'<code>../../archive/exp/run/data.csv</code>',
+		'href="../../archive/exp/run/data.csv#top"',
+	])
+		assert.ok(moved.includes(ref), `${ref} missing from ${moved}`);
+	assert.ok(file('index.html').includes('href="archive/exp/run/data.csv"'));
+	assert.deepEqual(answers[0].relinked, ['exp/run/index.html']);
+	assert.deepEqual(answers[2].relinked.sort(), ['exp/run/index.html', 'index.html']);
+	assert.equal(answers[0].relinkLog[0].author, 'mover');
+	assert.equal(file('archive/old.html'), files['archive/old.html'], 'an archived page stays as it was');
+	assert.deepEqual(answers[0].warnings, ['archive/old.html still names exp/run/chart.png, and its folder is frozen, so that link now opens nothing']);
+	assert.deepEqual(answers[1].fromHistory, ['moved to agents/x/notes/rows.jsonl']);
+	assert.deepEqual(answers[1].toHistory, ['moved from exp/run/rows.jsonl']);
+});
+
+test('a move is refused with 409 naming a page that names the file where the move cannot repoint it, and a file in archive/ does not move', (t) => {
+	const BANNER = page('Banner', '<div style="background:url(chart.png)"></div><p><img src="chart.png"></p>');
+	const { answers, file, bytes } = run(t, { 'index.html': page('Home', ''), 'exp/banner.html': BANNER, 'exp/chart.png': PNG, 'archive/kept.csv': CSV }, [
+		['movePage', { rawPath: 'exp/chart.png', to: 'archive/exp/chart.png' }],
+		['movePage', { rawPath: 'archive/kept.csv', to: 'exp/kept.csv' }],
+		['movePage', { rawPath: 'exp/chart.png', to: 'exp/chart.jpg' }],
+	]);
+	assert.equal(answers[0].status, 409, answers[0].message);
+	assert.deepEqual(answers[0].extra.pages, ['exp/banner.html']);
+	assert.match(answers[0].message, /^exp\/banner\.html still names exp\/chart\.png in a form the move cannot repoint/);
+	assert.deepEqual(bytes('exp/chart.png'), PNG, 'a refused move leaves the file where it was');
+	assert.equal(file('archive/exp/chart.png'), null);
+	assert.equal(file('exp/banner.html'), BANNER, 'a refused move changes no page');
+	assert.equal(answers[1].status, 403);
+	assert.equal(file('archive/kept.csv'), CSV);
+	assert.equal(answers[2].status, 400);
 });

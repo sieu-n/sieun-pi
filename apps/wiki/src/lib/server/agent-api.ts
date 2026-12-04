@@ -754,7 +754,11 @@ const API = {
 	move: {
 		POST: {
 			doc: doc(
-				'Move a page to a new path; its relative links are rebased to the new folder, every page that linked the old path links the new one (relinked, one revision each), the old path keeps a page with moved_to, which the page view redirects, and a move back onto that redirect undoes the move. The page at the new path passes every check a create there passes, and a refusal answers the same 422 or 409 with the same message. 409 target exists, 404 missing page, 400 same path, non-HTML or a redirect page',
+				'The one way to move any file in the wiki, an HTML page, an image or a data file such as .csv, .jsonl or .txt; never write a copy and delete the old path. ' +
+					'An HTML page: its relative links are rebased to the new folder, every page that linked the old path links the new one (relinked, one revision each), the old path keeps a page with moved_to, which the page view redirects, and a move back onto that redirect undoes the move. The page at the new path passes every check a create there passes, and a refusal answers the same 422 or 409 with the same message. ' +
+					'Any other file: its bytes move as they are, the revision log gets a row at each path, and since no redirect can stand at its old path, the same call repoints every current page that names it (a tag href or src, a markdown link, a /raw/ URL, its path in the text or a code span); pages in archive/ and closed session folders stay frozen and are named in warnings. ' +
+					'A move into archive/ creates the file there, which archive/ allows, while nothing already in archive/ moves or changes (403). ' +
+					'409 target exists, or a current page names the file in a form the move cannot repoint, such as a CSS url() (pages lists them); 404 missing file, 400 same path, a changed extension, or a redirect page',
 				{ requestBody: body(['path', 'to'], { path: str, to: str, author: str }) },
 			),
 			run: write('move failed', async (c) => {

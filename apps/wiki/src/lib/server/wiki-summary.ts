@@ -6,6 +6,7 @@ import { parseFrontmatter } from './wiki-frontmatter';
 import {
 	extractHtmlHeadings,
 	extractHtmlHrefs,
+	extractHtmlSrcs,
 	extractHtmlTitle,
 	makeHtmlExcerpt,
 	makeSearchText,
@@ -41,6 +42,12 @@ export function summarize(content: string, wikiPath: string, fileStat: Stats): W
 		meta,
 		firstH1Text: isHtml ? (extractHtmlTitle(content) ?? undefined) : undefined,
 	};
+	const srcs = isHtml
+		? extractHtmlSrcs(content)
+				.map((src) => normalizeLinkTarget(src, wikiPath))
+				.filter((target): target is string => Boolean(target))
+		: [];
+	if (srcs.length) summary.srcs = srcs;
 	return JSON.parse(JSON.stringify(summary)) as WikiPageSummary;
 }
 

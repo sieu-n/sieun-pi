@@ -32,6 +32,8 @@ export type WikiPageSummary = {
 	updated: string;
 	headings: string[];
 	links: string[];
+	/** Targets of each tag's `src` and of each non-`<a>` tag's `href`, when the page has any; a file move reads them (wiki-write.ts moveFile). */
+	srcs?: string[];
 	excerpt: string;
 	/** Unique lowercase body tokens — the full-text half of `searchPages`. See `makeSearchText`. */
 	searchText: string;

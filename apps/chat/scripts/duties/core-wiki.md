@@ -32,9 +32,9 @@ This job moves every row whose mover is empty, plus agent factory's own rows, to
 
 The file's `parts` list holds current pages with a `leftover_part`, such as a dated review in the top half. Its mover cuts that part in place.
 
-Move a page with `POST http://127.0.0.1:5184/wiki/api/agent/move` and JSON `{path, to, author}`. The old path keeps a redirect, so old links still open, and the move relinks every page that linked it, so drop a core index's line for a page that left the core.
+Move a page or a data file, such as an image, a `.jsonl` or a `.csv`, with `POST http://127.0.0.1:5184/wiki/api/agent/move` and JSON `{path, to, author}`. A page's old path keeps a redirect, so old links still open, and the move relinks every page that linked it, so drop a core index's line for a page that left the core.
 
-A data file has no move call. Read it from `/wiki/raw/<path>`, write it to the new path with `wiki.put`, read it back, then `DELETE /wiki/api/agent/page?path=<old path>`, and fix the page links that named it.
+A data file moves with its bytes as they are, and the same call repoints every current page that names it. A 409 names each page that names the file in a form the move cannot repoint, such as a CSS `url()`, so fix that page and move again.
 
 ## Non-page files
 

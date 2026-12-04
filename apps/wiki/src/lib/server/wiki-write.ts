@@ -3,7 +3,7 @@
  * The EDITABLE gate lives in the route; this module confines paths to content/, rejects @code/ and allows page extensions only.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { constants as fsConstants, copyFileSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, stat } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -264,7 +264,8 @@ export function assertContentRelative(rel: string): void {
 	);
 }
 
-function resolveWritePath(rawPath: string): { rel: string; full: string } {
+/** A content path of any file type: content-relative, outside the read-only @code/ mirror and inside its root. */
+function resolveContentPath(rawPath: string): { rel: string; full: string } {
 	let rel: string;
 	try {
 		rel = normalizeRequestedPath(rawPath);
@@ -273,11 +274,16 @@ function resolveWritePath(rawPath: string): { rel: string; full: string } {
 	}
 	assertContentRelative(rel);
 	if (rel.startsWith('@code/')) throw new WriteError(403, '@code/ mirrors repo source docs and is read-only');
-	if (!WRITABLE.test(rel)) throw new WriteError(400, 'only .md/.mdx/.txt/.yaml/.yml/.json/.html are writable');
 	const { root, relative } = rootOf(rel);
 	const full = path.resolve(root, relative);
 	if (full !== root && !full.startsWith(`${root}${path.sep}`)) throw new WriteError(400, 'path escapes content root');
 	return { rel, full };
+}
+
+function resolveWritePath(rawPath: string): { rel: string; full: string } {
+	const resolved = resolveContentPath(rawPath);
+	if (!WRITABLE.test(resolved.rel)) throw new WriteError(400, 'only .md/.mdx/.txt/.yaml/.yml/.json/.html are writable');
+	return resolved;
 }
 
 /** The tail of each page's write queue in this process, by content-relative path. */
@@ -292,7 +298,7 @@ const heldPages = new AsyncLocalStorage<ReadonlySet<string>>();
  * where it should have answered 409 stale base. With other timing both would have saved and the second dropped the first.
  */
 export async function withPageLock<T>(rawPath: string, fn: () => Promise<T>): Promise<T> {
-	const { rel } = resolveWritePath(rawPath);
+	const { rel } = resolveContentPath(rawPath);
 	const held = heldPages.getStore();
 	if (held?.has(rel)) return fn();
 	const previous = pageQueues.get(rel) ?? Promise.resolve();
@@ -997,8 +1003,27 @@ async function relinkable(rel: string): Promise<boolean> {
  * pages. Why: on 2026-11-25 a batch of moves under domains/devops/ci-cd-pipeline left hubs that still linked the old paths, so 12
  * pages read as hub orphans until the moving job fixed each link by hand.
  */
-async function relinkSources(sources: string[], from: string, to: string, author: string | undefined): Promise<string[]> {
+function relinkSources(sources: string[], from: string, to: string, author: string | undefined): Promise<{ changed: string[]; failed: string[] }> {
+	return relinkPages(sources, from, to, author, async (before, rel) => {
+		const { byPath } = await getWikiIndex();
+		return rewriteLinks(before, rel, (href) => {
+			const target = normalizeLinkTarget(href, rel);
+			if (!target || (target !== from && resolveLink(target, byPath) !== from)) return null;
+			return hrefFrom(rel, to, /[?#].*$/.exec(href.trim())?.[0] ?? '');
+		});
+	});
+}
+
+/** Write `rewrite`'s copy of each writable page in `sources` under its page lock, one revision each: the pages it changed, and the pages whose write failed. */
+async function relinkPages(
+	sources: string[],
+	from: string,
+	to: string,
+	author: string | undefined,
+	rewrite: (before: string, rel: string) => string | Promise<string>,
+): Promise<{ changed: string[]; failed: string[] }> {
 	const changed: string[] = [];
+	const failed: string[] = [];
 	for (const source of sources) {
 		if (source === from || source === to || !(await relinkable(source))) continue;
 		try {
@@ -1006,41 +1031,38 @@ async function relinkSources(sources: string[], from: string, to: string, author
 				const { rel, full } = resolveWritePath(source);
 				const before = await readForEdit(rel);
 				if (before === null) return;
-				const { byPath } = await getWikiIndex();
-				const content = rewriteLinks(before, rel, (href) => {
-					const target = normalizeLinkTarget(href, rel);
-					if (!target || (target !== from && resolveLink(target, byPath) !== from)) return null;
-					return hrefFrom(rel, to, /[?#].*$/.exec(href.trim())?.[0] ?? '');
-				});
+				const content = await rewrite(before, rel);
 				if (content === before) return;
 				await writeLogged({ rel, full, before, existed: true, content, author, summary: `link to ${from} now names ${to}, where it moved`, baseVersion: null });
 				changed.push(rel);
 			});
 		} catch (error) {
 			console.error(`page API: the move of ${from} to ${to} left the link in ${source} on the old path: ${error}`);
+			failed.push(source);
 		}
 	}
-	return changed;
+	return { changed, failed };
 }
 
 /**
- * Move a page to a new path. The page lands at `to` with its relative links rebased to its new folder, every other page that linked
+ * Move a page or any other file to a new path; a file that is no HTML page goes through moveFile. The page lands at `to` with its relative links rebased to its new folder, every other page that linked
  * the old path links `to` instead (`relinked`), and the old path keeps a short page whose `moved_to` sends a reader on (the page view
  * redirects), so a link the move could not change still opens it. A move onto a page that only redirects back to `rawPath` is
- * allowed, which is how a move is undone, and the path it leaves is then removed instead of redirecting. 409 when `to` holds another page, 404 when the page is missing, 400 for the same path or a
- * page that is itself a redirect.
+ * allowed, which is how a move is undone, and the path it leaves is then removed instead of redirecting. 409 when `to` holds another page, 404 when the page is missing, 400 for the same path, a
+ * `to` without .html or a page that is itself a redirect.
  * The page at `to` passes every check a create of it there passes (checkWrite, then commitPageLocked's gates), and a refusal
  * answers the same status and message. Why: from 14:25Z to 14:31Z on 2026-12-02, 16 moves from agents/api-portal/ to
  * apps/api-portal/ wrote the target with no gate, and the 14:39Z wiki dream precheck read wiki_problems 22 (12 past the
  * core-length line) and dup_unjudged 3.
  */
-export async function movePage(input: { rawPath: string; to: string; author?: string }): Promise<{ path: string; to: string; version: number; moved: true; relinked: string[]; warnings?: string[]; checked: Checked }> {
+export async function movePage(input: { rawPath: string; to: string; author?: string }): Promise<MoveResult> {
+	if (!/\.html?$/i.test(resolveContentPath(input.rawPath).rel)) return moveFile(input);
 	const [first, second] = [input.rawPath, input.to].sort();
 	const moved = await withPageLock(first, () => withPageLock(second, async () => {
 		const from = resolveWritePath(input.rawPath);
 		const to = resolveWritePath(input.to);
 		if (from.rel === to.rel) throw new WriteError(400, 'a page cannot move onto itself');
-		if (!/\.html?$/i.test(from.rel) || !/\.html?$/i.test(to.rel)) throw new WriteError(400, 'only an HTML page moves; give both paths with .html');
+		if (!/\.html?$/i.test(to.rel)) throw new WriteError(400, 'an HTML page moves to a path with .html');
 		await assertRemovable(from.rel);
 		if (isSessionPath(to.rel)) await assertSessionWorkspaceWritable(to.rel);
 		const before = await readForEdit(from.rel);
@@ -1080,7 +1102,7 @@ export async function movePage(input: { rawPath: string; to: string; author?: st
 		});
 		return { path: from.rel, to: to.rel, version: result.version, sources, warnings, checked };
 	}));
-	const relinked = await relinkSources(moved.sources, moved.path, moved.to, input.author);
+	const { changed: relinked } = await relinkSources(moved.sources, moved.path, moved.to, input.author);
 	return {
 		path: moved.path,
 		to: moved.to,
@@ -1097,4 +1119,174 @@ function redirectStub(before: string, from: string, to: string): string {
 	const title = (typeof metaOf(before).title === 'string' ? (metaOf(before).title as string) : null) ?? extractHtmlTitle(before) ?? path.basename(from);
 	const safe = title.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 	return `<!--wiki\n${JSON.stringify({ title, moved_to: to, superseded_by: to })}\n-->\n<h1>${safe}</h1>\n<p>This page moved to <a href="/page/${to.split('/').map(encodeURIComponent).join('/')}">${safe}</a>.</p>\n`;
+}
+
+/** What a move answers: the old and new path, the version at the new path, and the pages whose links it repointed. */
+export type MoveResult = { path: string; to: string; version: number; moved: true; relinked: string[]; warnings?: string[]; checked: Checked };
+
+/** The text files the revision log holds a diff for; every other file moves with an empty diff. */
+const TEXT_FILE = /\.(md|mdx|txt|ya?ml|json)$/i;
+/** A wiki URL that names a content path whole, such as `/wiki/raw/apps/x/chart.png` or `/page/apps/x/notes.html`. */
+const WIKI_URL = /^(\/(?:wiki\/)?(?:raw|page)\/)([^?#]*)/;
+/** Attributes that hold words for a reader, so a file name there is no link, such as a figure's caption. */
+const READER_TEXT_ATTRS = /\s(?:alt|title|caption|aria-label)\s*=\s*(?:"[^"]*"|'[^']*')/gi;
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const encodePath = (rel: string) => rel.split('/').map(encodeURIComponent).join('/');
+
+function decoded(text: string): string | null {
+	try {
+		return decodeURIComponent(text);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Move a file that is no HTML page, such as an image, a .csv, a .jsonl or a .txt, from `rawPath` to `to` with its bytes as they are.
+ * No redirect can stand at a data file's old path, so the same call repoints every current page that names the file: each `href` and
+ * `src` of a tag (`<a>`, `<img>`, `<wiki-figure>`, `<wiki-table>`, `<wiki-cite>`), each markdown link, each `/raw/` or `/page/` URL,
+ * the file's content-root path in the text and a code span that names the file. A current page is one outside archive/ and closed
+ * session folders, which stay frozen. The revision log gets one row at each path, so the history of both stays. 409 when a current page
+ * still names the file in a form the move cannot repoint, such as a CSS url() or a srcset, and the answer names the pages. 409 when
+ * `to` holds a file, 404 when the file is missing, 403 for a file in archive/ or a closed session, 400 for the same path or a new extension.
+ * A move into archive/ creates the file there, which archive/ allows, while a file already in archive/ never moves or changes.
+ */
+async function moveFile(input: { rawPath: string; to: string; author?: string }): Promise<MoveResult> {
+	const [first, second] = [input.rawPath, input.to].sort();
+	const moved = await withPageLock(first, () => withPageLock(second, async () => {
+		const from = resolveContentPath(input.rawPath);
+		const to = resolveContentPath(input.to);
+		if (from.rel === to.rel) throw new WriteError(400, 'a file cannot move onto itself');
+		if (path.posix.extname(from.rel).toLowerCase() !== path.posix.extname(to.rel).toLowerCase())
+			throw new WriteError(400, `a move keeps the file's extension: give ${to.rel} the extension of ${from.rel}`);
+		await assertRemovable(from.rel);
+		if (isSessionPath(to.rel)) await assertSessionWorkspaceWritable(to.rel);
+		const bytes = await readFileBytes(from);
+		if (await stat(to.full).then(() => true, () => false)) throw new WriteError(409, `${to.rel} exists; pick another path`);
+		const text = TEXT_FILE.test(from.rel) ? bytes.toString('utf8') : null;
+		const checked: Checked = /\.mdx?$/i.test(to.rel) && text !== null ? await checkWrite(to.rel, null, text, { [from.rel]: null }) : { held: {}, lint: null };
+		const repoint = repointFile(from.rel, to.rel);
+		const sources: string[] = [];
+		const stuck: string[] = [];
+		const frozen: string[] = [];
+		for (const source of pagesNaming(await getWikiIndex(), from.rel)) {
+			const before = await readForEdit(source);
+			if (before === null) continue;
+			const writable = await relinkable(source);
+			const after = writable ? repoint(before, source) : before;
+			if (namesFile(after, source, from.rel)) (writable ? stuck : frozen).push(source);
+			if (after !== before) sources.push(source);
+		}
+		if (stuck.length)
+			throw new WriteError(
+				409,
+				`${stuck.join(', ')} still name${stuck.length === 1 ? 's' : ''} ${from.rel} in a form the move cannot repoint, such as a CSS url() or a srcset. ` +
+					`Change that reference to an href or src, or remove it, and move again`,
+				{ pages: stuck },
+			);
+		await mkdir(path.dirname(to.full), { recursive: true });
+		const logged = (rel: string, summary: string, arrives: boolean) => {
+			const [before, after] = arrives ? ['', text ?? ''] : [text ?? '', ''];
+			return {
+				path: rel,
+				author: input.author ?? 'agent',
+				summary,
+				baseVersion: null,
+				contentHash: createHash('sha1').update(arrives ? bytes : '').digest('hex'),
+				diff: before === after ? '' : unifiedDiff(before, after, rel),
+				...changeStats(before, after),
+				bytesBefore: arrives ? 0 : bytes.length,
+				bytesAfter: arrives ? bytes.length : 0,
+			};
+		};
+		const version = addRevision(logged(to.rel, `moved from ${from.rel}`, true), {
+			write: () => relocate(from.full, to.full),
+			restore: () => relocate(to.full, from.full),
+		});
+		addRevision(logged(from.rel, `moved to ${to.rel}`, false), { write: () => undefined, restore: () => undefined });
+		await indexWrittenPage(from.rel);
+		await indexWrittenPage(to.rel);
+		return { path: from.rel, to: to.rel, version, sources, frozen, checked };
+	}));
+	const { changed, failed } = await relinkPages(moved.sources, moved.path, moved.to, input.author, repointFile(moved.path, moved.to));
+	const warnings = [
+		...failed.map((page) => `${page} still names ${moved.path}: its relink write failed, so fix that reference by hand`),
+		...moved.frozen.map((page) => `${page} still names ${moved.path}, and its folder is frozen, so that link now opens nothing`),
+	];
+	return { path: moved.path, to: moved.to, version: moved.version, moved: true, relinked: changed, ...(warnings.length ? { warnings } : {}), checked: moved.checked };
+}
+
+/** The bytes of the file to move: 404 when it is missing, 400 for a folder. */
+async function readFileBytes(file: { rel: string; full: string }): Promise<Buffer> {
+	try {
+		return await readFile(file.full);
+	} catch (error) {
+		const code = (error as { code?: string }).code;
+		if (code === 'ENOENT') throw new WriteError(404, `file not found: ${file.rel}`);
+		if (code === 'EISDIR') throw new WriteError(400, `${file.rel} is a folder; move each file in it`);
+		throw error;
+	}
+}
+
+/** Rename a file, or copy it and remove the old one when the two paths sit on different disks, as a mount such as agents/ may. */
+function relocate(from: string, to: string): void {
+	try {
+		renameSync(from, to);
+	} catch (error) {
+		if ((error as { code?: string }).code !== 'EXDEV') throw error;
+		copyFileSync(from, to, fsConstants.COPYFILE_EXCL);
+		rmSync(from);
+	}
+}
+
+/**
+ * The pages that may name the file `rel`: a link or a tag's src that opens it, or its file name in the page's words. The index holds no
+ * tag attributes in `searchText`, so `srcs` covers an `<img>` or `<wiki-figure>`, and the caller reads each page to decide.
+ */
+function pagesNaming(index: WikiIndex, rel: string): string[] {
+	const name = path.posix.basename(rel).toLowerCase();
+	return index.pages
+		.filter((page) => page.path !== rel && (page.links.includes(rel) || page.srcs?.includes(rel) || page.searchText.includes(name)))
+		.map((page) => page.path);
+}
+
+/** A page's bytes with every reference to the file `from` repointed to `to`, as moveFile lists them; a page with none comes back unchanged. */
+function repointFile(from: string, to: string): (content: string, rel: string) => string {
+	const exact = new RegExp(`(?<![\\w.~@%+-])${escapeRegExp(from)}(?![\\w-]|\\.\\w)`, 'g');
+	const inText = (text: string) =>
+		text.replace(exact, (whole: string, offset: number, all: string) => {
+			const lead = all.slice(Math.max(0, offset - 32), offset);
+			return lead.endsWith('/') && !/(?:\/raw|\/page|llm-wiki\/content)\/$/.test(lead) ? whole : to;
+		});
+	return (content, rel) => {
+		const linked = rewriteLinks(content, rel, (href) => {
+			const suffix = /[?#].*$/.exec(href.trim())?.[0] ?? '';
+			const url = WIKI_URL.exec(href.trim());
+			if (url) return decoded(url[2]) === from ? `${url[1]}${encodePath(to)}${suffix}` : null;
+			return normalizeLinkTarget(href, rel) === from ? hrefFrom(rel, to, suffix) : null;
+		});
+		const relative = path.posix.relative(path.posix.dirname(rel), to);
+		const code = (inner: string) => (/^\S+$/.test(inner.trim()) && inner.trim() !== from && normalizeLinkTarget(inner.trim(), rel) === from ? relative : inner);
+		const spans = /\.html?$/i.test(rel)
+			? linked.replace(/(<code\b[^>]*>)([^<]*)(<\/code>)/gi, (_whole, open: string, inner: string, close: string) => open + code(inner) + close)
+			: linked.replace(/(`)([^`\n]+)(`)/g, (_whole, open: string, inner: string, close: string) => open + code(inner) + close);
+		if (!/\.html?$/i.test(rel)) return inText(spans);
+		return spans.replace(/<[^>]*>|[^<]+/g, (part) => (part.startsWith('<') ? part : inText(part)));
+	};
+}
+
+/**
+ * True when a tag on the page still names the file `rel` in any attribute but a reader's words, such as a CSS url() or a srcset that
+ * repointFile leaves alone. A file name in the page's own words is no link, so it does not count.
+ */
+function namesFile(content: string, page: string, rel: string): boolean {
+	const token = new RegExp(`[\\w./%~@+-]*${escapeRegExp(path.posix.basename(rel))}(?![\\w-]|\\.\\w)`, 'g');
+	for (const [tag] of content.matchAll(/<[a-zA-Z][^>]*>/g)) {
+		for (const [name] of tag.replace(READER_TEXT_ATTRS, ' ').matchAll(token)) {
+			const rooted = decoded(name.replace(/^.*?(?:\/raw\/|\/page\/|llm-wiki\/content\/)/, ''));
+			if (rooted === rel || normalizeLinkTarget(name, page) === rel) return true;
+		}
+	}
+	return false;
 }
