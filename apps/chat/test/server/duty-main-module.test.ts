@@ -79,7 +79,7 @@ test("an agent on another box has its folder read through the chat server's fold
   assert.equal(review.n, 3);
   assert.deepEqual(review.lights, [{ label: "corrections not in memory", value: 1, target: "at most 0", color: "red" }]);
   const none = reviewOf({ agent, corrections: [{ id: "c1", rule: "another agent's", chat: { name: "vent" } }], posts: [], folder: mac, now });
-  assert.deepEqual(none.lights, [{ label: "corrections not in memory", value: "not measured", target: "at most 0", color: "amber" }], "no correction came from its rooms, so the count is over nothing");
+  assert.deepEqual(none.lights, [{ label: "corrections not in memory", value: 0, target: "at most 0", color: "green" }], "an agent with no correction of its own has none missing, so its light reads 0 and never stays not measured");
   assert.equal(none.metrics.corrections_read, 0);
   const away = await remoteFolder("http://chat", { id: "ag_5180-designer", host: "mac" }, (async () => { throw new Error("connect ECONNREFUSED"); }) as typeof fetch);
   assert.deepEqual(away, { away: "mac" });

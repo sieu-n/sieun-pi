@@ -236,11 +236,12 @@ export async function remoteFolder(server: string, agent: { id: string; host?: s
 }
 
 /**
- * The review's one light, its headline: the owner's corrections the agent's memory names nowhere. It is amber when its folder was not read
- * and when the ledger holds no correction of the agent's (`corrections_read` 0): on 11-30 enrichment researcher's light read 0 and
- * green over 0 of the 254 corrections in force.
+ * The review's one light, its headline: the owner's corrections the agent's memory names nowhere. It is amber only when its folder was not
+ * read. An agent the ledger holds no correction of (`corrections_read` 0) reads 0, since none of its corrections can be missing: from 11-29
+ * (p463) to 12-04 that case read not measured, and product analytics bot, knowledge manager, enrichment researcher and contact finder
+ * showed an amber light in every run with nothing for them to fix (p569). `corrections_read` stays in the metrics beside it.
  */
-const unsavedLight = (metrics: Readonly<Record<string, number>>): Light => light("corrections not in memory", metrics.corrections_unsaved, "<=", 0, "", metrics.corrections_read);
+const unsavedLight = (metrics: Readonly<Record<string, number>>): Light => light("corrections not in memory", metrics.corrections_unsaved, "<=", 0);
 
 /**
  * The review with its folder read: the measure, with its light and `n`, the memory entries and folder files it read. When the agent's box
