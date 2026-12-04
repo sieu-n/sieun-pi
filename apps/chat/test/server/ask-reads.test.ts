@@ -301,9 +301,9 @@ test("a wiki page write in any kind of ask needs the wiki skill read first, in t
   assert.ok(doc.parts.some(part => part.tokens.includes("wiki")), "the wiki skill is a firm read of a doc ask");
   const when = live.whens.find(one => one.trigger.tokens.includes("a wiki page write"));
   assert.ok(when, "ask-reads.md has a section with the line When: `a wiki page write`");
-  assert.deepEqual(when.parts.map(part => part.tokens), [["wiki"]]);
+  assert.deepEqual(when.parts.map(part => part.tokens), [["wiki", "the core wiki rule in a tool result"]]);
   assert.ok(!live.kinds.some(kind => kind.name === when.name), "a When section is no kind");
-  assert.deepEqual(pageRows(live).whens, [{ name: when.name, when: "`a wiki page write`", before: "the skill `wiki`", from: when.from }]);
+  assert.deepEqual(pageRows(live).whens, [{ name: when.name, when: "`a wiki page write`", before: "the skill `wiki`, or `the core wiki rule in a tool result`", from: when.from }]);
 
   const write = markOf(live, when.trigger, "a wiki page write")!;
   for (const text of [
@@ -332,4 +332,12 @@ test("a wiki page write in any kind of ask needs the wiki skill read first, in t
   assert.deepEqual([parent.done, parent.writers], [false, [{ who: "t:3", kind: "job", read: false }]], "the work thread's read does not count for a job that writes");
   const same = whenParts(live, [row("t:2", 5, read, 10405), row("t:2", 5, "wiki.write('a.html', h)")])[0]!;
   assert.equal(same.done, false, "calls of one message run side by side");
+
+  const rule = "The core wiki (apps/, domains/, projects/, experiments/) holds only";
+  assert.deepEqual(markOf(live, when.parts[0]!, "the core wiki rule in a tool result"), { how: "shows", text: rule });
+  const shown = (who: string, entry: number, text: string): CallRow => ({ ...row(who, entry, text, 400), call: { ...row(who, entry, text, 400).call, shows: [rule] } });
+  assert.equal(whenParts(live, [shown("t:2", 3, "help(wiki)"), row("t:2", 5, "wiki.publish('apps/x/index.html', h)")])[0]!.done, true, "the module's docstring showed the rule before the write");
+  assert.equal(whenParts(live, [shown("t:2", 5, "wiki.publish('apps/x/index.html', h)")])[0]!.done, false, "the rule the first write prints does not count for that write");
+  assert.equal(whenParts(live, [shown("t:1", 3, "help(wiki)"), row("t:2", 5, "wiki.write('a.html', h)")])[0]!.done, false, "the rule in another conversation's result did not reach the writer");
+  assert.equal(whenParts(live, [row("t:2", 3, "help(wiki)", 400), row("t:2", 5, "wiki.write('a.html', h)")])[0]!.done, false, "a docstring that lacks the rule is no read");
 });

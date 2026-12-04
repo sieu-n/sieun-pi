@@ -95,7 +95,7 @@ He wants a document, wiki page, diagram, table or list written, rewritten or fix
 - "also Console for Convex. 이 console들 싹 모아져있는 문서 만들어봐" (#dev-app-search-prospect p29, 11-22)
 - "can you make a wiki page explaining the system? have a look at other docs & open-source-Grokbot projects" (#sw-factory-build p77, 11-20)
 
-Before the answer: the page written by `a job of its own`; the skill `wiki`.
+Before the answer: the page written by `a job of its own`; the skill `wiki`, or `the core wiki rule in a tool result`.
 From: c20, c247, c243, c245, c283.
 
 ## change: Change something that is not a screen
@@ -130,10 +130,10 @@ From: c86, c81. The refine-harness skill puts a rule about one repo's code, scre
 
 ## Any ask whose work writes a wiki page
 
-He wrote "make sure these agents actually read them" of the md and skill files that guide agents on the wiki, so the core wiki holds no agent leftovers (#dev-api-portal p101, mx9cf0s5, 12-05, c283). Whatever the kind of the ask, each thread or job that writes a wiki page reads the wiki skill before its first page write. A page in the agent's own folder counts too, because the skill's folder rules and its writing.md hold for every page.
+He wrote "make sure these agents actually read them" of the md and skill files that guide agents on the wiki, so the core wiki holds no agent leftovers (#dev-api-portal p101, mx9cf0s5, 12-05, c283). Whatever the kind of the ask, each thread or job that writes a wiki page reads the wiki skill before its first page write. A page in the agent's own folder counts too, because the skill's folder rules and its writing.md hold for every page. The wiki module's docstrings and its first core write in a kernel print the skill's core wiki rule, so a tool result that shows it before the write counts as the rule reaching the writer.
 
 When: `a wiki page write`.
-Before the first such call: the skill `wiki`.
+Before the first such call: the skill `wiki`, or `the core wiki rule in a tool result`.
 From: c283, c20, c243.
 
 ## Where the right number lives
@@ -148,6 +148,7 @@ A read that happens can still read the wrong place. On 11-30 three fresh agents 
 A mark is what a session's transcript shows when the read happened. A skill name counts when a tool call reads its SKILL.md or one of its files, or runs `read-skill` on it, and gets the text back. It also counts when `read-skill` printed it whole after the repo skill it was run on, as `workflows/virev-design` prints `frontend-design` and `workflows/frontend-implementation` prints `modern-web-guidance` since p548 (12-03). A tool name counts when the tool is called. A path or address in backticks above, such as `/dev/design`, counts when a call that is no message and no job brief holds it. Every other name is listed below with the words the check looks for in a call's name, code or arguments, where `tool:read` means a call of the tool named read. A word that joins parts with ` & ` counts only when one call holds every part, so a skill path counts there only beside a write. The words are candidates: a miss names the read, and the agent or a person decides.
 
 - `open the screenshot file`: built in, an image came into the model's context through attach_image or a read of an image file.
+- `the core wiki rule in a tool result`: built in, a tool result shows "The core wiki (apps/, domains/, projects/, experiments/) holds only", the line the wiki module's docstrings open with and its first core write prints.
 - `open the page in a browser`: aside_browser, open_tab, goto(, snapshot(, screenshot(, playwright, puppeteer
 - `a query, a log or an API call`: sqlite3, select , clickhouse, psql, convex , posthog, curl , journalctl, systemctl status, docker logs, docker ps, .log, /api/, gh run, gh api, ssh , os.listdir, glob(, wc -l, httpx, requests., urlopen, tool:search_messages, tool:search_history, tool:chat_board
 - `read the code or the config`: tool:read, rg , grep , git log, git show, git diff, git blame, cat , sed -n

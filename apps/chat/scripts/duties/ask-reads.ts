@@ -5,7 +5,7 @@
  * `Before the answer` line, and a Marks section with the words a transcript shows for each read. This file holds no second copy of the
  * kinds, the reads or the mark words. Three things are built in: a skill name (a call that reads the skill's files and gets over 1,000
  * characters back), a tool name (a call of that tool) and the mark whose Marks line starts with "built in" (an image came back in a tool
- * result). A Marks word that joins words with " & " counts only when the call holds every one of them, such as a skill path and a write. A
+ * result, or with `built in, a tool result shows "<text>"` a result held that text). A Marks word that joins words with " & " counts only when the call holds every one of them, such as a skill path and a write. A
  * backticked name with a `/`, a `.` or a port and no Marks line is an address, which counts in any call that is no message, no job brief
  * and no post. A port alone, such as `:5184`, counts only where a page is opened: with a path after it that is no `/api/`, or in a call that
  * drives a browser. Any other name has no mark: the helper prints it and exits 1.
@@ -72,9 +72,12 @@ export interface Kind {
  * the first page write (c283). Each thread or job whose call shows the trigger's mark makes the parts itself, before its first such call.
  */
 export interface When { name: string; trigger: Part; parts: Part[]; from: string | null }
-export interface Definition { kinds: Kind[]; marks: Map<string, string[] | "built in">; rightSources: string[]; whens: When[] }
+/** A Marks line: its words, "built in" for an image in a tool result, or the text a tool result must show. */
+export type MarkLine = string[] | "built in" | { shows: string };
+export interface Definition { kinds: Kind[]; marks: Map<string, MarkLine>; rightSources: string[]; whens: When[] }
 export type Mark =
   | { how: "image" }
+  | { how: "shows"; text: string }
   | { how: "skill"; skill: string }
   | { how: "tool"; tool: string }
   | { how: "address"; text: string }
@@ -94,7 +97,7 @@ const RIGHT_SOURCES = "Where the right number lives";
  */
 export function parseDefinition(text: string): Definition {
   const kinds: Kind[] = [];
-  const marks = new Map<string, string[] | "built in">();
+  const marks = new Map<string, MarkLine>();
   let rightSources: string[] = [];
   const whens: When[] = [];
   for (const block of text.split(/^## /m).slice(1)) {
@@ -105,7 +108,8 @@ export function parseDefinition(text: string): Definition {
         const row = /^- `([^`]+)`: (.*)$/.exec(line);
         if (!row) continue;
         // A word keeps its trailing space: "select " and "ssh " are in the file to keep "selected" and "sshd" out.
-        marks.set(row[1]!, row[2]!.startsWith("built in") ? "built in" : row[2]!.split(",").map(word => word.replace(/^\s+/, "")).filter(word => word.trim()));
+        const shows = /^built in, a tool result shows "([^"]+)"/.exec(row[2]!)?.[1];
+        marks.set(row[1]!, shows ? { shows } : row[2]!.startsWith("built in") ? "built in" : row[2]!.split(",").map(word => word.replace(/^\s+/, "")).filter(word => word.trim()));
       }
       continue;
     }
@@ -143,7 +147,8 @@ const BROWSER_MARK = "open the page in a browser";
 export function markOf(def: Definition, part: Part, token: string): Mark | null {
   const listed = def.marks.get(token);
   if (listed === "built in") return { how: "image" };
-  if (listed) return { how: "words", words: listed };
+  if (Array.isArray(listed)) return { how: "words", words: listed };
+  if (listed) return { how: "shows", text: listed.shows };
   if (new RegExp(`\\bskill \`${escaped(token)}\``).test(part.text)) return { how: "skill", skill: token };
   if (/^:\d+$/.test(token)) { const browser = def.marks.get(BROWSER_MARK); return { how: "port", text: token, browser: Array.isArray(browser) ? browser : [] }; }
   if (/[/.]|:\d/.test(token)) return { how: "address", text: token };
@@ -172,7 +177,8 @@ const marksOf = (def: Definition, how: "skill" | "address"): string[] =>
 export function agentsTable(def: Definition): string[] {
   const rows = def.kinds.flatMap(kind => {
     if (!kind.inRule13) return [];
-    const parts = kind.parts.filter(part => part.tokens.some(token => markOf(def, part, token)?.how !== "skill"));
+    // A skill's description says when to read it, and a text a tool result shows is no read the agent makes.
+    const parts = kind.parts.filter(part => part.tokens.some(token => !["skill", "shows"].includes(markOf(def, part, token)?.how ?? "")));
     if (!parts.length) return [];
     const cell = parts.map(part => part.text.replace(/`([^`]+)`/g, (whole, token: string) => (def.marks.has(token) ? token : whole))).join("; ");
     return [`| ${kind.name} | ${cell.replaceAll("|", "\\|")}. |`];
@@ -190,7 +196,11 @@ export const pageRows = (def: Definition): { rows: object[]; whens: object[]; ri
 
 export type ThreadKind = "comm" | "work" | "job";
 /** One tool call of a transcript: `text` is its code, its command or its arguments as JSON, and `result` is kept only where a rule reads it. */
-export interface Call { id: string; name: string; text: string; resultChars: number; images: number; ts: number; entry: number; resultTs?: number; result?: string; printed?: string[] }
+export interface Call {
+  id: string; name: string; text: string; resultChars: number; images: number; ts: number; entry: number; resultTs?: number; result?: string; printed?: string[];
+  /** The texts of `ThreadFile.shownTexts` that the call's result holds. */
+  shows?: string[];
+}
 
 /**
  * The line the app repo's `scripts/skills/read-skill.mjs` prints before a general skill it prints after the repo skill read: virev-design
@@ -295,6 +305,7 @@ function loopReads(text: string, skill: string): boolean {
 export function callMatches(mark: Mark, call: Call, addresses: readonly string[] = []): boolean {
   switch (mark.how) {
     case "image": return call.images > 0;
+    case "shows": return call.shows?.includes(mark.text) === true;
     case "tool": return call.name === mark.tool;
     case "skill": {
       if (isText(call) || call.resultChars <= SKILL_RESULT_CHARS) return false;
@@ -333,6 +344,8 @@ const textOf = (content: unknown): string =>
 /** One thread's sqlite file, read-only. Conversation 1 is the thread, and a job is another conversation of its work thread's file. */
 export class ThreadFile {
   private static readonly open = new Map<string, ThreadFile | undefined>();
+  /** The texts a Marks line asks a tool result to show (`shownTexts` of the definition), looked for in every result as it is read. */
+  static shownTexts: readonly string[] = [];
   private readonly db: DatabaseSync;
   private readonly subsBy = new Map<number, Sub[]>();
   private readonly kidsBy = new Map<number, Kid[]>();
@@ -444,6 +457,8 @@ export class ThreadFile {
           call.resultTs = message.timestamp;
           const printed = printedSkills(result);
           if (printed.length) call.printed = printed;
+          const shows = ThreadFile.shownTexts.filter(text => result.includes(text));
+          if (shows.length) call.shows = shows;
           call.images = Array.isArray(message.content) ? message.content.filter(part => (part as { type?: string }).type === "image").length : 0;
           if (call.name === "edit_message" || SENDS.test(call.text)) call.result = result;
         }
@@ -1038,6 +1053,7 @@ if (isMain(import.meta.url)) {
   } });
   const definitionFile = resolve(values.definition ?? DEFINITION_FILE);
   const def = parseDefinition(readFileSync(definitionFile, "utf8"));
+  ThreadFile.shownTexts = [...def.marks.values()].flatMap(line => (typeof line === "object" && !Array.isArray(line) ? [line.shows] : []));
   const noMark = unmarked(def);
   if (noMark.length) {
     process.stderr.write(`red: ${noMark.length} name${noMark.length === 1 ? "" : "s"} in ${definitionFile} that nothing can check: ${noMark.join(", ")}. Give each a line in the Marks section, or write a skill as "the skill \`name\`".\n`);
