@@ -31,7 +31,7 @@ interface StoreJob {
 }
 
 /** A root input's digest or update (`nextDelivery`). `recent` holds the context's message texts; only the last four count. */
-export type DeliveryJob = StoreJob & { kind: "delivery"; input: string[]; recent: string[]; goal?: string; delivered: DigestDelivery[]; after: number; now: number };
+export type DeliveryJob = StoreJob & { kind: "delivery"; input: string[]; recent: string[]; goal?: string; delivered: DigestDelivery[]; after: number; now: number; cold?: boolean };
 /** A job prompt's `harness` section, ranked by `query`, the job's task, when there is one. */
 export type DigestJob = StoreJob & { kind: "digest"; query?: string };
 /**

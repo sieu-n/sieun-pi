@@ -193,6 +193,25 @@ test("an entry the context holds is not sent again until its text changes and an
   assert.deepEqual(s.sent(s.next(asked, [s.first, shown!])), ["saddle_invoice"], "a changed title");
 });
 
+test("a cold request of a comm root gets the full digest again, ranked for its input, and a warm one or a work thread's cold one does not", () => {
+  const s = agentStore("cold-comm");
+  const flags = digestFlags(PRIME_TOOLS, [{ name: "refine" }]);
+  const at = Date.parse("2026-11-29T00:00:00.000Z");
+  const input = "What does a GeoNode top-up cost?";
+  const ask = (extra: { comm?: boolean; cold?: boolean }, words = "The violet umbrella arrived yesterday afternoon.") =>
+    nextDelivery({ state: s.state, flags, input: [words], recent: [], delivered: [s.first], after: 9, now: at + 9 * 86_400_000, agent: "test agent", memoryDir: s.local, ...extra });
+  assert.equal(ask({ comm: true, cold: false }), undefined, "a warm comm request with no change and no match gets nothing");
+  assert.equal(ask({ cold: true }), undefined, "a work thread keeps its digest, since nothing drops the old one there");
+  // The store lost an entry since the first digest; the fingerprint does not see the memory store, so only the cold rule sends a new one.
+  const gone = s.sent(s.first)[0]!;
+  deleteMemory(s.local, [gone]);
+  const renewed = ask({ comm: true, cold: true }, input);
+  assert.ok(renewed?.stacked && renewed.text.startsWith(digestPrefix("test agent")) && renewed.text.endsWith(HARNESS_DIGEST_SUFFIX));
+  assert.equal(renewed.after, 9);
+  assert.ok(!s.sent(renewed).includes(gone), `the new digest no longer names ${gone}, deleted since the first`);
+  assert.match(renewed.text, /^- \[agent:geonode_terms\] /m);
+});
+
 test("a refine run alone puts no update before an agent's next input", () => {
   const s = agentStore("refined");
   const refined = { ...s.state, refinements: [{ id: "refine_1", trigger: "Add one memory", changes: ["create memory:geonode_terms"], evidence: "test", outcome: "Kept", created_at: "2026-11-29T00:00:30.000Z" }] };

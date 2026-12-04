@@ -227,7 +227,7 @@ const cutArgs = (value: unknown): unknown =>
  * old search result or hand-over script does nothing for its next post: on 11-22 its earlier turns' thinking, tool results and tool calls
  * were 1.08M, 0.93M and 0.48M of the 3.0M characters of real comm threads' histories, and cold comm turns cost $1.16 on average.
  * The turn the point falls in stays whole, since Anthropic needs a running tool loop's thinking. The earlier turns lose their digest updates,
- * and of them only the newest that fit KEEP_CHARS stay (`keepRecent`).
+ * and their full digests when that turn's input brought a new one, and of them only the newest that fit KEEP_CHARS stay (`keepRecent`).
  */
 export function leanHistory(messages: readonly Message[], now: number): readonly Message[] {
   const point = foldPoint(messages, now);
@@ -257,18 +257,22 @@ export function leanHistory(messages: readonly Message[], now: number): readonly
     return message;
   });
   // A digest update ranked memory for an input the thread already answered, and the full digest it updates is often gone (`keepRecent`).
-  const isUpdate = (message: Message): boolean => {
+  const opens = (message: Message, head: string): boolean => {
     if (message.role !== "user") return false;
     const first = typeof message.content === "string" ? message.content : message.content[0];
-    return typeof first === "string" ? first.startsWith(DIGEST_UPDATE_HEAD) : first?.type === "text" && first.text.startsWith(DIGEST_UPDATE_HEAD);
+    return typeof first === "string" ? first.startsWith(head) : first?.type === "text" && first.text.startsWith(head);
   };
-  // The update that rides on the input at `start` goes with that turn.
+  const isUpdate = (message: Message): boolean => opens(message, DIGEST_UPDATE_HEAD);
+  const isDigest = (message: Message): boolean => opens(message, DIGEST_HEAD);
+  // The digest or update that rides on the input at `start` goes with that turn. When it is a full digest, the cold request that brought
+  // it ranked the store again (`prime-harness.ts` nextDelivery), so the full digests of earlier turns go too.
   let own = start;
-  while (own > 1 && isUpdate(mapped[own - 1]!)) own--;
-  const stale = (message: Message, index: number): boolean => index < own && isUpdate(message);
+  while (own > 1 && (isUpdate(mapped[own - 1]!) || isDigest(mapped[own - 1]!))) own--;
+  const renewed = mapped.slice(own, start).some(isDigest);
+  const stale = (message: Message, index: number): boolean => index < own && (isUpdate(message) || (renewed && isDigest(message)));
   const dropped = mapped.filter(stale).length;
-  if (!changed && !dropped) return keepRecent(messages, start);
-  return keepRecent(dropped ? mapped.filter((message, index) => !stale(message, index)) : mapped, start - dropped);
+  if (!changed && !dropped) return keepRecent(messages, start, own);
+  return keepRecent(dropped ? mapped.filter((message, index) => !stale(message, index)) : mapped, start - dropped, own - dropped);
 }
 
 /**
@@ -276,6 +280,8 @@ export function leanHistory(messages: readonly Message[], now: number): readonly
  * of each cold request, 12,626 of the 60,000 characters `keepRecent` keeps, each saying it changed a digest the request no longer held (d10, 12-03).
  */
 const DIGEST_UPDATE_HEAD = "[harness-digest update]";
+/** The first line of a full digest (`prime-harness.ts` digestPrefix). An update's first line does not start with it. */
+const DIGEST_HEAD = "[harness-digest]\n";
 
 /**
  * About how much of a comm thread's earlier turns a cold request keeps, in characters of their messages after the trim, about 17k tokens.
@@ -291,19 +297,21 @@ const sizeOf = (message: Message): number => message.role === "system" ? 0 : JSO
 /**
  * `messages` without the earlier turns before `start` that do not fit KEEP_CHARS, newest kept first and cut only where a turn starts, so a tool
  * call keeps its result. System messages stay in place, since the fold reads them. The first kept turn's input opens with LEFT_OUT_NOTE.
+ * The digest messages from `own` to `start` ride on the current input and do not count: a full digest there is about 32,000 characters,
+ * and counting it would keep half as many earlier turns.
  */
-function keepRecent(messages: readonly Message[], start: number): readonly Message[] {
+function keepRecent(messages: readonly Message[], start: number, own = start): readonly Message[] {
   let size = 0;
   let from = start;
-  for (let index = start - 1; index >= 1; index--) {
+  for (let index = own - 1; index >= 1; index--) {
     size += sizeOf(messages[index]!);
     if (size > KEEP_CHARS) break;
     if (messages[index]!.role === "user") from = index;
   }
-  const dropped = messages.slice(1, from).some(message => message.role !== "system");
+  const dropped = messages.slice(1, Math.min(from, own)).some(message => message.role !== "system");
   if (!dropped) return messages;
   return messages.flatMap((message, index): Message[] => {
-    if (index === 0 || message.role === "system" || index > from) return [message];
+    if (index === 0 || message.role === "system" || index > from || (index >= own && index < start)) return [message];
     if (index < from) return [];
     const user = message as Extract<Message, { role: "user" }>;
     const content = typeof user.content === "string" ? [{ type: "text" as const, text: user.content }] : user.content;

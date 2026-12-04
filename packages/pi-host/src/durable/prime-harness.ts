@@ -128,6 +128,11 @@ export function digestQueryTerms(input: readonly string[], recent: readonly stri
  * In an agent's thread (`memory` set) a later input brings only the memory entries that match its own words (`turnRecall`), and an input
  * that matches none brings no update: Prime's lists of added, changed and removed entries, its refinement log and its totals line are
  * left out there (`storeDelta`).
+ *
+ * A cold request of a comm root (`comm` and `cold`) gets the full digest again, ranked for its input, and `leanHistory` drops the older
+ * full digest from its earlier turns. Before 12-04 a comm root kept its first digest for good, since an agent's update holds no change
+ * and comm roots seldom compact: on 12-04 the 89 live comm roots each held 1 full digest, 9.2 days old at the median, and 47 of 79 named
+ * entries the store no longer held (d10, ~/work/d10-261204/dm-comm-vp-of-gtm.md). The cold request writes its whole prefix anyway.
  */
 export function nextDelivery(input: {
   state: HarnessState; flags: DigestFlags; input: readonly string[]; recent: readonly string[]; delivered: readonly DigestDelivery[]; after: number; now: number;
@@ -141,21 +146,24 @@ export function nextDelivery(input: {
   job?: boolean;
   /** The root of an agent's comm thread, whose digest goes without the refinement log and the call contract (`formatDigest`). */
   comm?: boolean;
+  /** Whether the request this input starts finds the cache gone (`cache-shape.ts` coldAt). */
+  cold?: boolean;
 }): DigestDelivery | undefined {
   const stateFingerprint = harnessDigestFingerprint(input.state, input.flags);
   const latest = input.delivered.at(-1);
   const memory = input.agent && input.memoryDir ? { dir: input.memoryDir, query: memoryQuery(input.input, input.recent, input.goal) } : undefined;
-  const recall = memory && latest ? turnRecall(memory.dir, input.input, input.delivered) : [];
+  const renew = Boolean(latest && memory && input.comm && input.cold);
+  const recall = memory && latest && !renew ? turnRecall(memory.dir, input.input, input.delivered) : [];
   // Ranking a large store takes most of a second, so a fresh context skips it; Prime renders first and compares after, with the same result.
-  if (latest?.stateFingerprint === stateFingerprint && !recall.length) return undefined;
+  if (!renew && latest?.stateFingerprint === stateFingerprint && !recall.length) return undefined;
   const deliveredTexts = input.delivered.map(delivery => delivery.text);
-  const delta = !latest || latest.stateFingerprint === stateFingerprint ? undefined
+  const delta = renew || !latest || latest.stateFingerprint === stateFingerprint ? undefined
     : memory ? storeDelta(input.state, deliveredTexts, latest.at) : formatHarnessDigestDelta(input.state, deliveredTexts, latest.at);
-  if (delta === "" && !recall.length) return undefined;
+  if (!renew && delta === "" && !recall.length) return undefined;
   const digest = formatDigest(input.state, { ...input.flags, queryTerms: digestQueryTerms(input.input, input.recent, input.goal) }, input.agent, memory, input.job, input.comm);
   const full = digestPrefix(memory && input.agent) + digest + HARNESS_DIGEST_SUFFIX;
   if (!latest) return { after: input.after, at: input.now, text: full, digest, stateFingerprint };
-  if (delta === undefined && latest.stateFingerprint !== stateFingerprint) return { after: input.after, at: input.now, text: full, digest, stateFingerprint, stacked: true };
+  if (renew || (delta === undefined && latest.stateFingerprint !== stateFingerprint)) return { after: input.after, at: input.now, text: full, digest, stateFingerprint, stacked: true };
   const recallText = recall.length ? [`Agent ${input.agent}'s memory entries that match this input:`, ...recall.map(entry => agentLine(entry))].join("\n") : "";
   // An agent's recall is no change, and keepRecent may have dropped the digest, so it leaves out Prime's line about the digest above.
   const text = memory && !delta ? RECALL_PREFIX + recallText + HARNESS_DIGEST_DELTA_SUFFIX

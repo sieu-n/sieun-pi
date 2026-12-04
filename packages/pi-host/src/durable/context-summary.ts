@@ -35,7 +35,12 @@ export interface ContextSummary {
   readonly recent: readonly string[];
   /** Entries an edit in the context targets. */
   readonly edited: ReadonlySet<number>;
+  /** The newest assistant message's timestamp, which tells whether the next request finds the cache gone (`cache-shape.ts` COLD_MS). */
+  readonly lastAssistantAt: number | undefined;
 }
+
+const newestAssistant = (messages: readonly Message[], since: number | undefined): number | undefined =>
+  messages.reduce<number | undefined>((top, message) => message.role === "assistant" && (top === undefined || message.timestamp > top) ? message.timestamp : top, since);
 
 const contribution = (entry: EntryRecord): readonly Message[] =>
   (entry.model ?? []).filter(message => message.role !== "assistant" || !EXCLUDED_STOP_REASONS.has((message as { stopReason?: string }).stopReason ?? ""));
@@ -44,7 +49,9 @@ const contribution = (entry: EntryRecord): readonly Message[] =>
 export function summarize(view: ContextView): ContextSummary {
   const edited = new Set<number>();
   const texts: string[] = [];
+  let lastAssistantAt: number | undefined;
   view.entries.forEach((entry, index) => {
+    lastAssistantAt = newestAssistant(view.contributions[index] ?? [], lastAssistantAt);
     for (const edit of entry.edits ?? []) edited.add(edit.target as number);
     for (const message of view.contributions[index] ?? []) {
       const text = queryText(entry, message);
@@ -58,6 +65,7 @@ export function summarize(view: ContextView): ContextSummary {
     assistants: view.contributions.map(messages => messages.filter(message => message.role === "assistant").length),
     recent: texts.slice(-RECENT_TEXTS),
     edited,
+    lastAssistantAt,
   };
 }
 
@@ -65,8 +73,10 @@ export function summarize(view: ContextView): ContextSummary {
 function extend(summary: ContextSummary, added: readonly EntryRecord[]): ContextSummary {
   const texts = [...summary.recent];
   const assistants = [...summary.assistants];
+  let lastAssistantAt = summary.lastAssistantAt;
   for (const entry of added) {
     const messages = contribution(entry);
+    lastAssistantAt = newestAssistant(messages, lastAssistantAt);
     assistants.push(messages.filter(message => message.role === "assistant").length);
     for (const message of messages) {
       const text = queryText(entry, message);
@@ -80,6 +90,7 @@ function extend(summary: ContextSummary, added: readonly EntryRecord[]): Context
     assistants,
     recent: texts.slice(-RECENT_TEXTS),
     edited: summary.edited,
+    lastAssistantAt,
   };
 }
 

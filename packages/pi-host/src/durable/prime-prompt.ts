@@ -40,7 +40,7 @@ import { rulesFor } from "./global-rules.ts";
 import { COMM_BRIEF } from "./room-post.ts";
 import { WORK_BRIEF } from "./work-brief.ts";
 import { agentHarnessDir, agentName, briefFile, conversationHarnessDir, globalHarnessOf, harnessSessionOf, threadAgent, type AgentRef } from "./agent-profile.ts";
-import { BRIEF_SECTION, coldAt, TASK_CORRECTIONS_SECTION, THREAD_SECTION } from "./cache-shape.ts";
+import { BRIEF_SECTION, COLD_MS, coldAt, TASK_CORRECTIONS_SECTION, THREAD_SECTION } from "./cache-shape.ts";
 import { skillsListText } from "./skill-lists.ts";
 import { withFolderFiles, type ContextFile } from "./context-files.ts";
 import { goalObjective } from "./goal.ts";
@@ -1068,7 +1068,7 @@ export async function deliverHarnessDigest(options: PrimePromptOptions & { threa
     ...(agent?.harnessGlobal ? { globalDir: globalHarnessOf(agent, getGlobalHarnessStateDir(options.agentDir)) } : {}),
     input: [input.text], recent: [...summary.recent], goal, delivered: keptDeliveries(summary.head?.id, held),
     after: summary.tail, now, ...(agent ? { agent: agentName(agent) } : {}), ...(agent?.role === "job" ? { job: true } : {}),
-    ...(agent?.role === "comm" ? { comm: true } : {}),
+    ...(agent?.role === "comm" ? { comm: true, cold: summary.lastAssistantAt !== undefined && now - summary.lastAssistantAt >= COLD_MS } : {}),
   }, options.log);
   await conversation.commit(async tx => {
     const doc = await tx.doc(HarnessDigestDoc, conversationId);

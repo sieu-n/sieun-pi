@@ -149,6 +149,31 @@ test("a cold comm request drops the digest updates of earlier turns and keeps th
   assert.deepEqual(leanHistory(next, cold + 5 * MIN).slice(0, lean.length), lean, "the next request drops the same update");
 });
 
+test("a cold comm request whose input brought a new full digest drops the earlier full digest, and the new one does not count against KEEP_CHARS", () => {
+  const block = (text: string): Message => ({ role: "user", content: [{ type: "text", text }] } as unknown as Message);
+  const full = (text: string) => block(`[harness-digest]\n\nAgent test's memory and the global entries every agent shares:\n\n<harness_state>\n${text}`);
+  const update = (text: string) => block(`[harness-digest update]\n\n<harness_update>\n${text}`);
+  const cold = t0 + 3 * 60 * MIN;
+  const now: Message[] = [head, full("11-26"), user("one", t0), answer("done", t0 + 2000), update("u"), user("two", t0 + 3000), answer("ok", t0 + 4000), full("12-04"), user("three", cold)];
+  const lean = leanHistory(now, cold + 1000);
+  assert.deepEqual(lean, [head, user("one", t0), answer("done", t0 + 2000), user("two", t0 + 3000), answer("ok", t0 + 4000), full("12-04"), user("three", cold)]);
+  const next = [...now, answer("ok", cold + 2000), user("four", cold + 5 * MIN)];
+  assert.deepEqual(leanHistory(next, cold + 5 * MIN).slice(0, lean.length), lean, "the next request drops the same digest");
+  // With no new full digest on the current input, the earlier one stays.
+  const plain = [head, full("11-26"), user("one", t0), answer("done", t0 + 2000), user("two", cold)];
+  assert.deepEqual(leanHistory(plain, cold + 1000), plain);
+
+  // A 32,000-character digest on the current input leaves the earlier turns KEEP_CHARS keeps as they were without it.
+  const big = "y".repeat(1000);
+  const turns: Message[] = [];
+  for (let n = 0; n < 200; n++) turns.push(user(`ask ${n} ${big}`, t0 + n * 1000), answer(`answer ${n}`, t0 + n * 1000 + 500));
+  const fresh = full("z".repeat(32_000));
+  const without = leanHistory([head, full("old"), ...turns, user("latest", cold)], cold);
+  const withDigest = leanHistory([head, full("old"), ...turns, fresh, user("latest", cold)], cold);
+  assert.deepEqual(withDigest, [...without.slice(0, -1), fresh, without.at(-1)]);
+  assert.ok(!withDigest.some(message => message.role === "user" && JSON.stringify(message.content).includes("old")), "the old digest is gone");
+});
+
 /** A whole 1x1 PNG. */
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 const TIFF = Buffer.from("MM\0*\0\0\0\x08rest", "latin1").toString("base64");

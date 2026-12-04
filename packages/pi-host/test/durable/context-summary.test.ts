@@ -82,6 +82,7 @@ test("a summary extended by added entries equals the summary of a whole read, th
     assert.equal(seen.whole, 1, "only the check's own whole read in `whole`; the summary read the added entries");
     assert.deepEqual(extended.recent.slice(-3), ["more", "re: more", "stopped"], "a stopped answer adds no text");
     assert.equal(assistantsAfter(extended, ids.at(-1)!), 1, "the aborted answer is not a turn");
+    assert.equal(extended.lastAssistantAt, clock - 3, "the newest answer the context holds is \"re: more\", since the aborted one drops out");
     await append(harness, [{ kind: "pi.edit", edits: [{ target: ids[3] as unknown as EntryId, action: "omit" }] }]);
     await check("an edit");
     await append(harness, turn("after the edit"));
