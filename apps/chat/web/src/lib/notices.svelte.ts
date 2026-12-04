@@ -68,7 +68,7 @@ const VIEW_LABELS: Record<string, string> = { new: "New message", "for-you": "Fo
 function placeLabel(): string {
   const id = router.conversationId;
   if (id) {
-    const row = conversations.byId(id);
+    const row = conversations.find(id);
     return row ? (row.kind === "channel" ? `#${row.name}` : row.name) : "Messages";
   }
   const view = router.messagesView;

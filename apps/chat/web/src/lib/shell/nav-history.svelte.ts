@@ -109,7 +109,7 @@ const VIEW_LABELS: Record<string, { label: string; icon: string }> = {
   drafts: { label: "Drafts", icon: "edit" },
 };
 
-/** The name and icon a History row shows for a place, from the live conversation list. */
+/** The name and icon a History row shows for a place, from the conversation list, or the server for a job the list leaves out. */
 export function describePlace(hash: string): { label: string; icon: string } {
   const route: Route = parseHash(hash);
   const head = route.rest[0];
@@ -117,7 +117,7 @@ export function describePlace(hash: string): { label: string; icon: string } {
     if (!head) return { label: "Messages", icon: "messages" };
     const view = VIEW_LABELS[head];
     if (view) return view;
-    const row = conversations.byId(head);
+    const row = conversations.find(head);
     if (!row) return { label: "Conversation", icon: "messages" };
     if (row.kind === "channel") return { label: `#${row.name}`, icon: "hash" };
     if (row.kind === "dm") return { label: row.name, icon: "robot" };

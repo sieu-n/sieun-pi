@@ -30,7 +30,7 @@ import { boardAfterDelta, boardKey, boardsParam } from "./shared/board-delta.ts"
 import { sidebarAfter } from "./shared/sidebar-rows.ts";
 import { applyDelta, ENTRY_PARAM, entryDigests, PART_PARAM, partDigest } from "./shared/hello-parts.ts";
 import { AwayJobs } from "./away-threads.ts";
-import { OlderJobs } from "./older-jobs.svelte.ts";
+import { OlderJobs, OlderRows } from "./older-jobs.svelte.ts";
 import { SvelteMap } from "svelte/reactivity";
 import type {
   AgentId, AgentSummary, AwayBox, BoardOp, BoardView, ConversationHeader, ConversationId, ConversationSummary, ImageRef, Item, Me,
@@ -828,6 +828,7 @@ class Global {
           break;
         case "conversation":
           this.sinceHello?.touched.add(event.conversation.id);
+          olderConversations.forget(event.conversation.id);
           this.conversationBurst.put(event.conversation, this.conversationsById);
           this.settleSoon();
           break;
@@ -1019,15 +1020,27 @@ export const jobs = {
   },
 };
 
-/** Every solo thread, DM, job and channel, live, for search, typeahead and headers. */
+/** The job conversations the hello left out, read one at a time (older-jobs.svelte.ts). */
+const olderConversations = new OlderRows<ConversationSummary>((id) => api.conversation(id));
+
+/**
+ * Every DM, channel, Solo room and root chat, and the job rows the hello keeps: those of runs that are not idle and of idle jobs changed in
+ * the last 72 h (server/hello-lists.ts `helloConversations`). A view that names one conversation that may be an older job reads it with `find`.
+ */
 export const conversations = {
   get list() {
     global.start();
     return global.now.conversations;
   },
+  /** A row of the live list. */
   byId(id: ConversationId): ConversationSummary | undefined {
     global.start();
     return global.now.conversationsById.get(id);
+  },
+  /** Any conversation by id: a row of the live list, else the server's row, read at the first ask and drawn when it comes. */
+  find(id: ConversationId): ConversationSummary | undefined {
+    global.start();
+    return global.now.conversationsById.get(id) ?? olderConversations.row(id);
   },
 };
 

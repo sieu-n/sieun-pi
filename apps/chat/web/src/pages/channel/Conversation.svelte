@@ -69,7 +69,7 @@
   const header = $derived(store.header);
   const summary = $derived(header?.summary ?? null);
   /** The sidebar's row names the kind and a DM's agent before the header is in, so the header's menu does not change when it lands. */
-  const listed = $derived(conversations.byId(id));
+  const listed = $derived(conversations.find(id));
   const kind = $derived(summary?.kind ?? listed?.kind ?? (id.startsWith("ch_") ? "channel" : id.startsWith("dm_") ? "dm" : "solo"));
   const isChannel = $derived(kind === "channel");
   const isDm = $derived(kind === "dm");

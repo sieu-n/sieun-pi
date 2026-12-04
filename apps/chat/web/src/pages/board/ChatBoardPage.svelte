@@ -8,7 +8,7 @@
 
   let { chatId, focus = null }: { chatId: string; focus?: string | null } = $props();
   boards.start();
-  const name = $derived(agents.byId(chatId)?.name ?? conversations.byId(chatId)?.name ?? boards.row(chatId)?.chatName ?? "Board");
+  const name = $derived(agents.byId(chatId)?.name ?? conversations.find(chatId)?.name ?? boards.row(chatId)?.chatName ?? "Board");
 </script>
 
 <div class="page">

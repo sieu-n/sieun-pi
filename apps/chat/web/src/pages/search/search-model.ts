@@ -109,6 +109,11 @@ export type SearchInput = {
   current?: string | undefined;
   sort: Sort;
   conversations: readonly Conversation[];
+  /**
+   * Any conversation by id, a job row the list leaves out too (stores.svelte.ts `conversations.find`), for the conversation he is in and a
+   * search's `in`; the list's own row without it.
+   */
+  place?: ((id: string) => Conversation | undefined) | undefined;
   people: readonly Person[];
   messages: Messages;
   now: Date;
@@ -117,6 +122,9 @@ export type SearchInput = {
   /** Past searches, newest first, which an empty field lists above the recent activity (recent-searches.svelte.ts). */
   recent?: readonly RecentSearch[] | undefined;
 };
+
+const placeOf = (input: SearchInput, id: string): Conversation | undefined =>
+  input.place ? input.place(id) : input.conversations.find(conversation => conversation.id === id);
 
 /** A search the owner ran: its words and filters, as the full results page's address holds them. */
 export type RecentSearch = { q: string; filters: Filters };
@@ -139,7 +147,7 @@ const RECENT_SEARCH_ROWS = 5;
 /** The filters of a recent search in words, such as "from Vent · in #pi-cutover · Threads · Last 7 days". */
 function filterWords(filters: Filters, input: SearchInput): string {
   const person = (id: string) => (id === "agents" ? "agents" : id === "owner" ? "you" : (input.people.find(one => one.id === id)?.name ?? id));
-  const place = input.conversations.find(conversation => conversation.id === filters.in);
+  const place = filters.in ? placeOf(input, filters.in) : undefined;
   return [
     filters.from.length ? `from ${filters.from.map(person).join(", ")}` : undefined,
     filters.in ? `in ${place ? (place.kind === "channel" ? `#${place.name.replace(/^#/, "")}` : place.name) : filters.in}` : undefined,
@@ -462,7 +470,7 @@ export function buildGroups(input: SearchInput): Group[] {
   // Filters with no words list every message they keep, newest first, as Slack's `from:@vent` alone does.
   if (input.filters.in || (filtered && !text)) return [seeAll(input), messages];
 
-  const current = input.current ? input.conversations.find(conversation => conversation.id === input.current) : undefined;
+  const current = input.current ? placeOf(input, input.current) : undefined;
   // One slim row with no heading, under See all results when something is typed.
   const thisConversation: Group[] = current
     ? [{

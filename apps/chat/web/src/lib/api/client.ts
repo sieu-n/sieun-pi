@@ -941,6 +941,8 @@ export const api = {
   /** Sends this browser's old localStorage copies once, which the server merges (shared/owner-settings.ts `mergeOld`). */
   importOwnerSettings: (old: Partial<OwnerSettings>) => twice<SavedSettings>("POST", "/api/owner-settings/import", old),
   conversations: (opts: { archived?: boolean } = {}) => call<ConversationSummary[]>("GET", `/api/conversations${query({ archived: opts.archived ? 1 : undefined })}`),
+  /** One conversation by id, archived too, none when no such row is listed. The hello lists only recent job rows (server/hello-lists.ts `helloConversations`). */
+  conversation: (id: ConversationId) => call<ConversationSummary[]>("GET", `/api/conversations${query({ id, archived: 1 })}`).then((rows) => rows[0]),
 
   jobs: (opts: { archived?: boolean } = {}) => call<AgentSummary[]>("GET", `/api/jobs${query({ archived: opts.archived ? 1 : undefined })}`),
   /** One job of an agent by id, none when no such job is listed. The hello lists only recent jobs (server/hello-lists.ts `helloJobs`). */

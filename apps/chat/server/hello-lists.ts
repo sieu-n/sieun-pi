@@ -233,6 +233,16 @@ export function helloJobs(jobs: readonly AgentSummary[], windowMs: number, now =
   return jobs.filter(job => job.status !== "idle" || now - job.updatedAt < windowMs);
 }
 
+/**
+ * The conversations a hello lists: every DM, channel, Solo room and root chat, and of the job rows (work threads, job threads and their
+ * jobs) the ones `helloJobs` would keep, by the same window, plus any he starred or that reads unread. On 12-05 the live list held 13,786
+ * rows in 4.9 MB of JSON, 13,676 of them job rows, and 7,420 of those had not changed in 72 h. A page reads an older one by id
+ * (`GET /api/conversations?id=`); one that changes comes back as a `conversation` event, and one that ages out leaves at the next hello.
+ */
+export function helloConversations(conversations: readonly ConversationSummary[], windowMs: number, now = Date.now()): ConversationSummary[] {
+  return conversations.filter(c => c.kind !== "job" || c.status !== "idle" || now - c.lastActivityAt < windowMs || c.unread > 0 || c.hasNew || c.starred);
+}
+
 /** A run status at rest, whose row the first screen does not need (`firstCut`). */
 const atRest = (status: unknown): boolean => status === "idle" || status === "failed";
 

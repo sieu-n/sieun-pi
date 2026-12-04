@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Server as NetServer, Socket, type AddressInfo } from "node:net";
 import { extname, join, normalize } from "node:path";
-import type { AgentId, ConversationPatch, DutyAction, LaterPatch, MemoryInput, ReadPoint, RoomAfterRemove, RoomInput, RoomPatch, SendRequest } from "../web/src/lib/api/types.ts";
+import type { AgentId, ConversationId, ConversationPatch, DutyAction, LaterPatch, MemoryInput, ReadPoint, RoomAfterRemove, RoomInput, RoomPatch, SendRequest } from "../web/src/lib/api/types.ts";
 import { parseDutyInput, parseSchedule } from "../web/src/lib/api/shared/duty.ts";
 import { VIEW_CARD, cardAnswer } from "../web/src/lib/api/shared/duty-card.ts";
 import { NOTES_OPEN, finishedNote, finishedNotes, openNotesAnswer } from "../web/src/lib/api/shared/board-notes.ts";
@@ -336,7 +336,16 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
     route("PATCH", "/api/owner-settings", async (_r, _p, _q, body) => app.ownerSettings.patch(await body())),
     route("PUT", "/api/owner-settings", async (_r, _p, _q, body) => app.ownerSettings.replace(await body())),
     route("POST", "/api/owner-settings/import", async (_r, _p, _q, body) => app.ownerSettings.importOld(await body())),
-    route("GET", "/api/conversations", async (_r, _p, q) => app.threads.conversations().filter(c => q.get("archived") === "1" || !c.archived)),
+    route("GET", "/api/conversations", async (_r, _p, q) => {
+      const archived = q.get("archived") === "1";
+      // A page reads a job row the hello left out by its id (hello-lists.ts `helloConversations`), built alone.
+      const id = q.get("id");
+      if (id !== null) {
+        const row = app.threads.listedConversation(id as ConversationId);
+        return row && (archived || !row.archived) ? [row] : [];
+      }
+      return app.threads.conversations().filter(c => archived || !c.archived);
+    }),
     route("GET", "/api/directory", async () => ({ agents: app.threads.agents(), jobs: app.threads.jobList(), rooms: app.groups.list() })),
     route("GET", "/api/models", async () => MODELS),
     // One prompt, one reply, on this box's account pool with no thread, tools or agent prompt (pi-host durable/complete.ts): a check's model call.

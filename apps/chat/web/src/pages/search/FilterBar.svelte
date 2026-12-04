@@ -57,7 +57,7 @@
       .map(agent => ({ id: agent.id, label: agent.name, group: agent.archived ? "Archived agents" : "Agents", avatar: { name: agent.name, kind: "agent" as const, seed: agent.id } })),
   ]);
 
-  const inConversation = $derived(filters.in ? conversations.byId(filters.in) : undefined);
+  const inConversation = $derived(filters.in ? conversations.find(filters.in) : undefined);
   const inName = $derived(inConversation ? (inConversation.kind === "channel" ? `#${inConversation.name.replace(/^#/, "")}` : inConversation.name) : filters.in);
   /** Channels only (owner p285: "In should be channels only"), each as its sidebar row reads: the hash or the channel's emoji, then the name. */
   const inItems = $derived<PickerItem[]>([

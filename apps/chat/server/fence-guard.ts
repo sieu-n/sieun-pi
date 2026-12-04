@@ -100,7 +100,8 @@ export function ownList(deps: OwnListDeps, path: string, query: URLSearchParams,
   if (path === "/api/rooms") return deps.rooms(scope.rooms, archived);
   if (path === "/api/dms") return deps.dm(scope.agent);
   if (path === "/api/conversations") {
-    return [...deps.dm(scope.agent), ...deps.threadRows(scope.threads), ...deps.roomRows(scope.rooms)].filter(row => archived || !row.archived);
+    const id = query.get("id");
+    return [...deps.dm(scope.agent), ...deps.threadRows(scope.threads), ...deps.roomRows(scope.rooms)].filter(row => (archived || !row.archived) && (id === null || row.id === id));
   }
   if (path === "/api/directory") return { agents: agents(false), jobs: deps.jobs(scope.agent, false), rooms: deps.rooms(scope.rooms, false) };
   return [];

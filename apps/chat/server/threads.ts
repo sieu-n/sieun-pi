@@ -1271,6 +1271,17 @@ export class Threads {
     return (row ? this.rowConversation(row, id) : undefined) ?? this.conversations().find(c => c.id === id);
   }
 
+  /**
+   * One row of `conversations()` by id, built alone (`rowConversation`), none for a comm or test thread's: GET /api/conversations?id=, which a
+   * page reads a job row with that its hello left out (hello-lists.ts `helloConversations`).
+   */
+  listedConversation(id: ConversationId): ConversationSummary | undefined {
+    const thread = parseConversationId(id).thread;
+    const row = this.list.get(thread);
+    if (row) return this.isComm(thread) || this.agentRecords?.store.isTest(thread) ? undefined : this.rowConversation(row, id);
+    return [...this.roomSummaries(), ...this.groupSummaries()].find(c => c.id === id);
+  }
+
   /** The conversation `id` of the thread `row`, built alone: agent factory's work thread has 390 jobs, and a search hit needs one of them. */
   private rowConversation(row: DurableThread, id: ConversationId): ConversationSummary | undefined {
     if (id === row.id) return this.rootConversation(row, this.agentsOf(row));

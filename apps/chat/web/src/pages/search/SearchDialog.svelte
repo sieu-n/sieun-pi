@@ -289,6 +289,7 @@
       current: router.conversationId ?? undefined,
       sort,
       conversations: conversations.list,
+      place: id => conversations.find(id),
       people,
       messages,
       now,

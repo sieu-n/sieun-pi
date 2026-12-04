@@ -27,7 +27,7 @@
   /** The thread's name and model, from the agent, job or DM that holds it. */
   const threadInfo = $derived.by(() => {
     if (!thread) return null;
-    const conversation = conversations.byId(thread as never);
+    const conversation = conversations.find(thread);
     const agentId = conversation?.agent ?? thread;
     const agent = agents.byId(agentId as never) ?? jobs.find(agentId);
     return { name: agent?.name ?? conversation?.name ?? thread, model: agent?.model ?? null };

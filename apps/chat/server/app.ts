@@ -71,7 +71,7 @@ import {
   ENTRY_PARAM, ENTRY_PARTS, HELLO_PARTS, PART_PARAM, parseEntries, partDelta, partDigest, type HelloPart, type PartDelta,
 } from "../web/src/lib/api/shared/hello-parts.ts";
 import type { HeapSampler } from "./heap-report.ts";
-import { bucketItems, firstCut, helloJobs, helloLists, JOB_HELLO_WINDOW_MS, seenRows, type HelloBase, type HelloLists } from "./hello-lists.ts";
+import { bucketItems, firstCut, helloConversations, helloJobs, helloLists, JOB_HELLO_WINDOW_MS, seenRows, type HelloBase, type HelloLists } from "./hello-lists.ts";
 import { ROW_MARKS, RowMarks } from "./row-marks.ts";
 import { type ClientVia, viaOf } from "./request-log.ts";
 import { PageEvents } from "./page-events.ts";
@@ -2346,12 +2346,16 @@ export class App {
   private readonly hello: { base?: HelloBase } = {};
   /** The most characters of list items one hello message carries (`helloMessages`); a spec sets it lower to split a fixture's hello. */
   helloPartChars = HELLO_PART_CHARS;
-  /** How long an idle job stays in a hello's job list after its last change (hello-lists.ts `helloJobs`); a test sets it lower. */
+  /** How long an idle job stays in a hello's job and conversation lists after its last change (hello-lists.ts `helloJobs`, `helloConversations`); a test sets it lower. */
   helloJobWindowMs = JOB_HELLO_WINDOW_MS;
 
-  /** The lists every hello, `lists` and `buckets` answer and the marks' save read: the recent jobs (`helloJobs`) and every conversation. */
+  /**
+   * The lists every hello, `lists` and `buckets` answer and the marks' save read: the recent jobs (`helloJobs`) and the conversations with
+   * only the recent job rows (`helloConversations`), both by `helloJobWindowMs`.
+   */
   private helloSource(): { jobs: AgentSummary[]; conversations: ConversationSummary[] } {
-    return { jobs: helloJobs(this.threads.jobList(), this.helloJobWindowMs), conversations: this.threads.conversations() };
+    const now = Date.now();
+    return { jobs: helloJobs(this.threads.jobList(), this.helloJobWindowMs, now), conversations: helloConversations(this.threads.conversations(), this.helloJobWindowMs, now) };
   }
   /** The events this server has sent, counted, with the count at the last one of each type (shared/event-marks.ts). */
   private readonly sent: EventsSent & { count: number } = { boot: randomUUID().slice(0, 8), count: 0, last: {} };
