@@ -26,9 +26,13 @@ Run every command from `~/.local/share/sieun-pi-apps-chat/current/apps/chat`.
 
 ## Who moves a leftover
 
-The merge writes the leftover rows to `~/.pi/agent/chat/agents/ag_agent-factory/wiki-leftovers.json`. Each agent's Area review reads its own rows there and moves its pages in its tidy, so this job moves only agent factory's own pages.
+The merge writes the leftover rows to `~/.pi/agent/chat/agents/ag_agent-factory/wiki-leftovers.json`, each with its `mover`. The mover is the writer when it is a sw factory agent, else the agent the reader named from the agents' briefs as the folder's owner. Each agent's Area review reads its rows there and moves those pages in its tidy.
 
-Move a page with `POST http://127.0.0.1:5184/wiki/api/agent/move` and JSON `{path, to, author}`. The old path keeps a redirect, so old links still open.
+This job moves every row whose mover is empty, plus agent factory's own rows, to the row's `move_to`.
+
+Move a page with `POST http://127.0.0.1:5184/wiki/api/agent/move` and JSON `{path, to, author}`. The old path keeps a redirect, so old links still open, and the move relinks every page that linked it, so drop a core index's line for a page that left the core.
+
+A data file has no move call. Read it from `/wiki/raw/<path>`, write it to the new path with `wiki.put`, read it back, then `DELETE /wiki/api/agent/page?path=<old path>`, and fix the page links that named it.
 
 ## Where each cause gets fixed
 

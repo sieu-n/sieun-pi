@@ -60,16 +60,17 @@ test("plan reads every changed or unread page, then the oldest reads up to a sev
   assert.deepEqual(chunks.map(chunk => [chunk.unit, chunk.pages.length, chunk.data.length]), [["apps/a", 12, 0], ["apps/a", 12, 0], ["apps/a", 12, 0], ["apps/a", 12, 0], ["apps/a", 12, 0], ["apps/a", 10, 0], ["apps/b", 1, 1]]);
 });
 
-test("merge keeps a leftover's first-seen and told days, drops pages that left the core wiki and names planned paths with no row", () => {
+test("merge keeps a leftover's first-seen and told days, takes the reader's folder owner only when it is an agent, drops pages that left the core wiki and names planned paths with no row", () => {
   const before = ledger([row("apps/a/s.html", "leftover", 30, { first_seen_leftover: iso(30), told_at: iso(30) }), row("apps/a/gone.html", "current")], 30);
   const at = iso(0);
   const next = mergeRound(before, [
     { path: "apps/a/s.html", verdict: "leftover", writer: "api-portal (t:9)", kind: "survey", why: "w.", move_to: { where: "writer folder", path: "agents/api-portal/notes/s.html" } },
-    { path: "apps/a/n.html", verdict: "leftover", writer: "unknown", kind: "job report", why: "w." },
+    { path: "apps/a/n.html", verdict: "leftover", writer: "unknown", kind: "job report", why: "w.", mover: "api-portal" },
+    { path: "apps/a/o.html", verdict: "leftover", writer: "prime", kind: "survey", why: "w.", mover: "made-up" },
     { path: "apps/a/bad.html", verdict: "maybe" },
-  ], ["apps/a/s.html", "apps/a/n.html", "apps/a/q.html"], [page("apps/a/s.html"), page("apps/a/n.html"), page("apps/a/q.html")], at, "r2", new Set(["api-portal"]), { apps: "crawler-guy", "apps/a": "search-product-misc" });
-  assert.deepEqual(next.rows.map(one => [one.path, one.writer, one.mover, one.first_seen_leftover, one.told_at]), [["apps/a/n.html", "unknown", "search-product-misc", at, at], ["apps/a/s.html", "api-portal", "api-portal", iso(30), iso(30)]]);
-  assert.equal(moverOf("projects/x/a.html", "prime", new Set(["api-portal"]), { apps: "crawler-guy" }), "unassigned");
+  ], ["apps/a/s.html", "apps/a/n.html", "apps/a/q.html"], [page("apps/a/s.html"), page("apps/a/n.html"), page("apps/a/o.html"), page("apps/a/q.html")], at, "r2", new Set(["api-portal"]));
+  assert.deepEqual(next.rows.map(one => [one.path, one.writer, one.mover, one.first_seen_leftover, one.told_at]), [["apps/a/n.html", "unknown", "api-portal", at, at], ["apps/a/o.html", "prime", "", at, at], ["apps/a/s.html", "api-portal", "api-portal", iso(30), iso(30)]]);
+  assert.equal(moverOf("api-portal", "crawler-guy", new Set(["api-portal", "crawler-guy"])), "api-portal", "a writer that is an agent moves its own page");
   assert.deepEqual(next.round!.missing, ["apps/a/q.html"]);
   assert.equal(writerSlug("wiki-dream"), "wiki-dream");
   assert.equal(writerSlug(null), "unknown");

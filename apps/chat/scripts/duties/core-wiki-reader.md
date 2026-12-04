@@ -54,6 +54,16 @@ Pick one, and give a path.
 - The archive, `archive/<old path>`, for a built or dropped proposal or an old snapshot nobody needs.
 - Fold into a current page, naming that page's path, when a few lines of it still hold and belong there.
 
+## Who moves a leftover
+
+For each leftover, set `mover` to the sw factory agent that should move it.
+
+1. When the writer is a sw factory agent, the mover is the writer. The chunk file's `agents` lists every agent by slug.
+2. Else read the briefs of the agents whose work may cover the folder, at `http://127.0.0.1:5184/wiki/raw/agents/<slug>/brief.md`, and look at what each keeps under `agents/<slug>/`. Name the one agent whose brief says it owns the app, domain or project the page is about.
+3. When no brief claims it, leave `mover` empty. Never pick the nearest agent by guess.
+
+Writers such as "agent", "prime", "codex", "unknown" or a job name are no sw factory agent.
+
 ## What let it through
 
 For each leftover, write `cause_hint`: one sentence with evidence of why it sits in the core wiki. Look at the history summaries and the page text. Examples: a revision summary says it was moved from the agent's folder into the app folder; the page names a duty or a board step that asked for it; the writer published it straight into apps/ from a job; nothing in the history says.
@@ -69,10 +79,11 @@ Write a JSON file at `<round>/rows/<id>.json`:
    "kind": "current reference | decision record | runbook | index | experiment record | project record | one-off study | survey | question answer | job report | dated snapshot | built or dropped proposal | duplicate | raw data",
    "why": "<one sentence a person reads>",
    "move_to": null,
-   "cause_hint": null}
+   "cause_hint": null,
+   "mover": ""}
 ]}
 ```
 
-For a leftover, `verdict` is "leftover", `move_to` is `{"where": "writer folder | job folder | archive | fold into", "path": "<target path>"}` and `cause_hint` is one sentence. Write one row for every page and every data file in your chunk, none skipped. Never guess a writer: keep the chunk file's value, or "unknown".
+For a leftover, `verdict` is "leftover", `move_to` is `{"where": "writer folder | job folder | archive | fold into", "path": "<target path>"}`, `cause_hint` is one sentence and `mover` is an agent slug or empty. Write one row for every page and every data file in your chunk, none skipped. Never guess a writer: keep the chunk file's value, or "unknown".
 
 Then send your parent one short message with `await agent_message.send(..., receiver_role="parent")`: the rows file path, how many rows, how many leftovers, and any page you could not read.

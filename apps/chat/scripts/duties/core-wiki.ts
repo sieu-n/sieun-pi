@@ -38,7 +38,7 @@ export interface Row {
   path: string; title: string | null; writer: string; writer_raw: string | null; last_change: string | null;
   verdict: Verdict; kind: string; why: string; move_to: { where: string; path: string } | null; cause_hint: string | null;
   read_at: string; first_seen_leftover: string | null; told_at: string | null;
-  /** The agent that moves the page: the writer when it is a sw factory agent, else the agent that owns the folder, else "unassigned". */
+  /** The agent that moves the page (`moverOf`), "" when no agent owns its folder. */
   mover: string;
 }
 export interface Ledger { at: string; pages: number; round?: { at: string; dir: string; planned: number; read: number; missing: string[] }; rows: Row[] }
@@ -47,13 +47,12 @@ export interface LivePage { path: string; title: string | null; updated: number 
 const ms = (iso: string | null | undefined): number => (iso ? Date.parse(iso) : NaN);
 
 /**
- * Who moves a leftover. Many core pages were written by a Prime chat, an old session stamped "agent" or straight to disk, and none of those
- * runs a tidy, so such a page goes to the agent that owns its folder in `<dir>/audit/folder-owners.json` (the longest matching prefix).
+ * Who moves a leftover: the writer when it is a sw factory agent; else the agent the round's reader named as the folder's owner from the
+ * agents' briefs and homes (`mover` on its row), when that is a sw factory agent; else nobody (""), and agent factory's d13 job moves it.
  */
-export function moverOf(path: string, writer: string, agents: ReadonlySet<string>, owners: Readonly<Record<string, string>>): string {
+export function moverOf(writer: string, judged: string | undefined, agents: ReadonlySet<string>): string {
   if (agents.has(writer)) return writer;
-  const prefix = Object.keys(owners).filter(folder => path.startsWith(`${folder}/`)).sort((a, b) => b.length - a.length)[0];
-  return prefix ? owners[prefix]! : "unassigned";
+  return judged && agents.has(judged) ? judged : "";
 }
 
 /** "api-portal (6fad56ba-...:283916)" is api-portal; a bare name such as "wiki-dream" stays; no author is unknown. */
@@ -88,7 +87,8 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
   const metrics = { leftovers: leftovers.length, leftovers_not_tidied: old.length, pages_without_verdict: unread.length };
   const n = { leftovers: pages.length, leftovers_not_tidied: leftovers.length || pages.length, pages_without_verdict: pages.length };
   const byWriter = new Map<string, number>();
-  for (const row of leftovers) byWriter.set(row.mover ?? row.writer, (byWriter.get(row.mover ?? row.writer) ?? 0) + 1);
+  const who = (row: Row): string => row.mover || "no owner";
+  for (const row of leftovers) byWriter.set(who(row), (byWriter.get(who(row)) ?? 0) + 1);
   const writers = [...byWriter].sort((a, b) => b[1] - a[1]).map(([writer, count]) => `${writer} ${count}`).join(", ");
   const first = light(labels[0]!, metrics.leftovers, "<=", 0, "", n.leftovers);
   return {
@@ -99,7 +99,7 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
     ],
     metrics, n,
     flagged: [
-      ...leftovers.map(row => ({ kind: "leftover", item: row.path, excerpt: `${row.mover ?? row.writer}: ${row.kind}, ${row.why} Move to ${row.move_to?.where ?? "?"} ${row.move_to?.path ?? ""}`.trim() })),
+      ...leftovers.map(row => ({ kind: "leftover", item: row.path, excerpt: `${row.mover || "no owner"}: ${row.kind}, ${row.why} Move to ${row.move_to?.where ?? "?"} ${row.move_to?.path ?? ""}`.trim() })),
       ...unread.slice(0, 50).map(page => ({ kind: "no_verdict", item: page.path, excerpt: byPath.has(page.path) ? "changed or older than the full pass since its last read" : "never read" })),
     ],
     info: { round_at: ledger!.round?.at ?? ledger!.at, round_age_h: Math.round(age * 10) / 10, live_pages: pages.length, stubs: live!.length - pages.length },
@@ -142,14 +142,14 @@ export function chunkPaths(paths: readonly string[]): { unit: string; pages: str
   return chunks;
 }
 
-export interface ReadRow { path: string; title?: string | null; writer?: string; verdict?: string; kind?: string; why?: string; move_to?: Row["move_to"]; cause_hint?: string | null; last_change?: string | null; writer_raw?: string | null }
+export interface ReadRow { path: string; title?: string | null; writer?: string; verdict?: string; kind?: string; why?: string; move_to?: Row["move_to"]; cause_hint?: string | null; last_change?: string | null; writer_raw?: string | null; mover?: string }
 
 /**
  * The ledger after a round: each row a reader wrote replaces the old one, a row whose page left the core wiki (moved, archived, deleted)
  * drops out, and a leftover keeps the day it was first seen and first listed for its writer. `missing` names planned paths no reader wrote.
  */
 export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], planned: readonly string[], live: readonly LivePage[], at: string, dir: string,
-  agents: ReadonlySet<string> = new Set(), owners: Readonly<Record<string, string>> = {}): Ledger {
+  agents: ReadonlySet<string> = new Set()): Ledger {
   const pages = seen(live);
   const livePaths = new Set(pages.map(page => page.path));
   const rows = new Map((old?.rows ?? []).map(row => [row.path, row]));
@@ -168,7 +168,7 @@ export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], pl
       move_to: leftover ? one.move_to ?? null : null, cause_hint: leftover ? one.cause_hint ?? null : null, read_at: at,
       first_seen_leftover: leftover ? (wasLeftover ? before!.first_seen_leftover : at) : null,
       told_at: leftover ? (wasLeftover ? before!.told_at ?? at : at) : null,
-      mover: moverOf(one.path, writer, agents, owners),
+      mover: leftover ? moverOf(writer, one.mover, agents) : "",
     });
   }
   const kept = [...rows.values()].filter(row => livePaths.has(row.path)).sort((a, b) => a.path.localeCompare(b.path));
@@ -229,6 +229,8 @@ if (isMain(import.meta.url)) {
   if (mode === "plan") {
     const live = await livePages(server);
     const paths = planPaths(ledger, live);
+    const roster = await getJson(`${server}/api/agents`) as { agents?: { id: string; name?: string }[] };
+    const agents = (roster.agents ?? []).map(agent => ({ slug: agent.id.replace(/^ag_/, ""), name: agent.name ?? "", brief: `agents/${agent.id.replace(/^ag_/, "")}/brief.md` }));
     const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, "");
     const round = join(dir, "rounds", stamp);
     const metaOf = new Map(live.map(page => [page.path, page]));
@@ -236,7 +238,7 @@ if (isMain(import.meta.url)) {
     for (const [i, chunk] of chunks.entries()) {
       const id = String(i).padStart(3, "0");
       const rowOf = async (path: string) => ({ path, title: metaOf.get(path)?.title ?? null, ...(await history(server, path)) });
-      writeAtomic(join(round, "chunks", `${id}.json`), { chunk: id, unit: chunk.unit, pages: await Promise.all(chunk.pages.map(rowOf)), data_files: await Promise.all(chunk.data.map(rowOf)) });
+      writeAtomic(join(round, "chunks", `${id}.json`), { chunk: id, unit: chunk.unit, agents, pages: await Promise.all(chunk.pages.map(rowOf)), data_files: await Promise.all(chunk.data.map(rowOf)) });
     }
     writeAtomic(join(round, "plan.json"), { at: new Date().toISOString(), planned: paths, chunks: chunks.length });
     process.stdout.write(`${round}\n${chunks.length} chunks, ${paths.length} files\n`);
@@ -248,8 +250,8 @@ if (isMain(import.meta.url)) {
     const read = readdirSync(rowsDir).filter(name => name.endsWith(".json")).flatMap(name => readJson<{ rows?: ReadRow[] }>(join(rowsDir, name))?.rows ?? []);
     const roster = await getJson(`${server}/api/agents`) as { agents?: { id: string }[] };
     const agents = new Set((roster.agents ?? []).map(agent => agent.id.replace(/^ag_/, "")));
-    const owners = readJson<Record<string, string>>(join(dir, "audit", "folder-owners.json")) ?? {};
-    const next = mergeRound(ledger, read, plan.planned, await livePages(server), new Date().toISOString(), roundArg, agents, owners);
+    if (!agents.size) { process.stderr.write("core-wiki: the agent list came back empty\n"); process.exit(1); }
+    const next = mergeRound(ledger, read, plan.planned, await livePages(server), new Date().toISOString(), roundArg, agents);
     writeAtomic(join(roundArg, "rows.json"), next);
     writeAtomic(ledgerFile, next);
     writeAtomic(join(dir, "audit", "by-agent.json"), { at: next.at, writers: byAgent(next, "writer"), movers: byAgent(next, "mover") });
