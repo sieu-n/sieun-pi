@@ -28,7 +28,7 @@ Run every command from `~/.local/share/sieun-pi-apps-chat/current/apps/chat`.
 
 The merge writes the leftover rows to `~/.pi/agent/chat/agents/ag_agent-factory/wiki-leftovers.json`, each with its `mover`. The mover is the writer when it is a sw factory agent, else the agent the reader named from the agents' briefs as the folder's owner. Each agent's Area review reads its rows there and moves those pages in its tidy.
 
-This job moves every row whose mover is empty, plus agent factory's own rows, to the row's `move_to`. A page with no owner goes to `archive/<old path>`, because no agent's notes folder takes it, and propose to the work thread which agent's brief should claim its folder.
+This job moves every row whose mover is empty, plus agent factory's own rows, to the row's `move_to`. When a row has `keep_facts`, put those facts on its page first, and start that page when it does not exist, then move the rest. A row with `keep_facts` stays listed after its page left the core wiki, until the page named for the facts changes. A page with no owner goes to `archive/<old path>`, because no agent's notes folder takes it, and propose to the work thread which agent's brief should claim its folder.
 
 The file's `parts` list holds current pages with a `leftover_part`, such as a dated review in the top half. Its mover cuts that part in place.
 

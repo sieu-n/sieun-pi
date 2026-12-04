@@ -149,3 +149,20 @@ test("refs read root paths, wiki links and srcset, and a file's no-verdict and n
   const noRound = coreLights({ ...ledger([row("apps/a/index.html", "current")]), files: undefined }, live, now, []);
   assert.equal(noRound.lights[2]!.color, "amber");
 });
+
+test("a leftover with facts to keep stays in the ledger and the leftovers light after its page left the core wiki, until the page named for them changes (c283)", () => {
+  const facts = { facts: ["crawler-v3 runs on us-metal01"], page: "domains/devops/komodo/containers.html" };
+  const read = [{ path: "domains/devops/komodo/docker-map.html", verdict: "leftover", kind: "question answer", why: "answers one question", writer: "devops-guy", mover: "devops-guy",
+    move_to: { where: "writer folder", path: "agents/devops-guy/notes/docker-map.html" }, keep_facts: facts }];
+  const at = iso(1);
+  const left = mergeRound(undefined, read, [read[0]!.path], [page("domains/devops/komodo/containers.html", 5)], at, "r", new Set(["devops-guy"]));
+  assert.deepEqual(left.rows.map(one => [one.path, one.keep_facts?.page]), [["domains/devops/komodo/docker-map.html", "domains/devops/komodo/containers.html"]],
+    "moved whole while its page for the facts did not change: the row stays");
+  const lights = coreLights(left, [page("domains/devops/komodo/containers.html", 5)], now);
+  assert.equal(lights.metrics.leftovers, 1);
+  assert.match(lights.flagged.find(one => one.kind === "leftover")!.excerpt, /Put 1 facts on domains\/devops\/komodo\/containers\.html first\./);
+  const held = mergeRound(left, [], [], [page("domains/devops/komodo/containers.html", 0)], iso(0), "r2", new Set(["devops-guy"]));
+  assert.deepEqual(held.rows, [], "the page named for the facts changed after the row was told");
+  const bare = mergeRound(undefined, [{ ...read[0]!, keep_facts: null }], [read[0]!.path], [], at, "r", new Set(["devops-guy"]));
+  assert.deepEqual(bare.rows, [], "a leftover with no facts to keep drops out once it left");
+});

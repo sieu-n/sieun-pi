@@ -23,6 +23,7 @@ import { dirname, join, posix } from "node:path";
 import { parseArgs } from "node:util";
 import type { Light } from "../../web/src/lib/api/shared/duty.ts";
 import { light } from "./light.ts";
+import { factsOpen, type KeepFacts } from "./wiki-leftovers.ts";
 import { isMain } from "./main-module.ts";
 
 export const ROOTS = ["apps", "domains", "projects", "experiments"] as const;
@@ -48,6 +49,8 @@ export interface Row {
   leftover_part: string | null;
   /** On a non-page file's row (`judgeFiles`), its size on disk. */
   bytes?: number;
+  /** On a leftover, the facts on it that still hold and sit on no current core page, with the page that should hold them (core-wiki-reader.md). */
+  keep_facts?: KeepFacts | null;
 }
 /** `files` holds the non-page files' rows (`judgeFiles`), apart from `rows`, which a round's readers write and `mergeRound` prunes to indexed pages. */
 export interface Ledger { at: string; pages: number; round?: { at: string; dir: string; planned: number; read: number; missing: string[] }; rows: Row[]; files?: Row[]; files_at?: string }
@@ -86,7 +89,7 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
   const pages = seen(live!);
   const livePaths = new Set(pages.map(page => page.path));
   const byPath = new Map(ledger!.rows.map(row => [row.path, row]));
-  const leftovers = ledger!.rows.filter(row => row.verdict === "leftover" && livePaths.has(row.path));
+  const leftovers = ledger!.rows.filter(row => row.verdict === "leftover" && keptFor(row, livePaths, updatedMap(live!)));
   const old = leftovers.filter(row => now - ms(row.told_at) > TIDY_DAYS * DAY);
   const unread = pages.filter(page => {
     const row = byPath.get(page.path);
@@ -122,7 +125,7 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
     ],
     metrics, n,
     flagged: [
-      ...leftovers.map(row => ({ kind: "leftover", item: row.path, excerpt: `${row.mover || "no owner"}: ${row.kind}, ${row.why} Move to ${row.move_to?.where ?? "?"} ${row.move_to?.path ?? ""}`.trim() })),
+      ...leftovers.map(row => ({ kind: "leftover", item: row.path, excerpt: `${row.mover || "no owner"}: ${row.kind}, ${row.why}${row.keep_facts ? ` Put ${row.keep_facts.facts.length} facts on ${row.keep_facts.page} first.` : ""} Move to ${row.move_to?.where ?? "?"} ${row.move_to?.path ?? ""}`.trim() })),
       ...[...fileGroups].map(([mover, one]) => ({ kind: "leftover_files", item: mover, excerpt: `${one.count} files no current page names, ${Math.round(one.bytes / 1e5) / 10} MB, such as ${one.first}` })),
       ...unread.slice(0, 50).map(page => ({ kind: "no_verdict", item: page.path, excerpt: byPath.has(page.path) ? "changed or older than the full pass since its last read" : "never read" })),
       ...fileUnread.slice(0, 20).map(file => ({ kind: "no_verdict", item: file.path, excerpt: fileRows.has(file.path) ? "a file changed since its last judging" : "a file never judged" })),
@@ -170,7 +173,13 @@ export function chunkPaths(paths: readonly string[]): { unit: string; pages: str
   return chunks;
 }
 
-export interface ReadRow { path: string; title?: string | null; writer?: string; verdict?: string; kind?: string; why?: string; move_to?: Row["move_to"]; cause_hint?: string | null; last_change?: string | null; writer_raw?: string | null; mover?: string; leftover_part?: string | null }
+export interface ReadRow { path: string; title?: string | null; writer?: string; verdict?: string; kind?: string; why?: string; move_to?: Row["move_to"]; cause_hint?: string | null; last_change?: string | null; writer_raw?: string | null; mover?: string; leftover_part?: string | null; keep_facts?: KeepFacts | null }
+
+/** The live pages by path with their last change, as `factsOpen` reads them. */
+const updatedMap = (live: readonly LivePage[]): Map<string, number | undefined> => new Map(seen(live).map(page => [page.path, page.updated]));
+/** A leftover with facts to keep (`keep_facts`) stays listed after its page left the core wiki, until the page named for the facts changes. */
+const keptFor = (row: Row, livePaths: ReadonlySet<string>, updated: ReadonlyMap<string, number | undefined>): boolean =>
+  livePaths.has(row.path) || (row.verdict === "leftover" && factsOpen(row, updated));
 
 /**
  * The ledger after a round: each row a reader wrote replaces the old one, a row whose page left the core wiki (moved, archived, deleted)
@@ -197,10 +206,12 @@ export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], pl
       first_seen_leftover: leftover ? (wasLeftover ? before!.first_seen_leftover : at) : null,
       told_at: leftover ? (wasLeftover ? before!.told_at ?? at : at) : null,
       leftover_part: leftover ? null : one.leftover_part?.trim() || null,
+      keep_facts: leftover && one.keep_facts?.page && one.keep_facts.facts?.length ? one.keep_facts : null,
       mover: leftover || one.leftover_part?.trim() ? moverOf(writer, one.mover, agents) : "",
     });
   }
-  const kept = [...rows.values()].filter(row => livePaths.has(row.path)).sort((a, b) => a.path.localeCompare(b.path));
+  const updated = updatedMap(live);
+  const kept = [...rows.values()].filter(row => keptFor(row, livePaths, updated)).sort((a, b) => a.path.localeCompare(b.path));
   return { at, pages: pages.length, round: { at, dir, planned: planned.length, read: got.size, missing: planned.filter(path => !got.has(path)) }, rows: kept,
     ...(old?.files ? { files: old.files, files_at: old.files_at } : {}) };
 }

@@ -56,6 +56,16 @@ Pick one, and give a path.
 - The archive, `archive/<old path>`, for a built or dropped proposal or an old snapshot nobody needs.
 - Fold into a current page, naming that page's path, when a few lines of it still hold and belong there.
 
+## Facts that still hold
+
+On 12-05 devops guy moved domains/devops/komodo/docker-map.html and domains/devops/virevai-com-dns.html out of the core wiki whole, as our rows told it. Each was framed as the answer to one question, but the map of which container runs on which box and the domain's DNS records then sat on no core page. So before you call a page a leftover, do these steps.
+
+1. List each fact on the page that still holds today, such as which service runs where, a domain's records, a table's fields, a command people run or a limit in force. Leave out the dated framing: the question, one day's counts, the before and after of one cleanup.
+2. For each fact, grep the core folder of its subject for a current page that holds it (`GET http://127.0.0.1:5184/wiki/api/agent/grep?pattern=<a distinctive word of the fact>&glob=<root>/**&context=0`), and open the hit to check that it says the same.
+3. When no current core page holds one or more facts, set `keep_facts` to `{"facts": ["<fact>", ...], "page": "<path>"}`. The page is the current page that should hold them, or a new page named for its subject when none fits, such as `domains/devops/komodo/containers.html`. Its `why` says that these facts go there first.
+
+A leftover with such facts never gets a bare move. A leftover whose facts all sit on a current page, or that holds no fact still true, keeps `keep_facts` null.
+
 ## Who moves a leftover
 
 For each leftover, set `mover` to the sw factory agent that should move it.
@@ -83,10 +93,11 @@ Write a JSON file at `<round>/rows/<id>.json`:
    "move_to": null,
    "cause_hint": null,
    "mover": "",
-   "leftover_part": null}
+   "leftover_part": null,
+   "keep_facts": null}
 ]}
 ```
 
-For a leftover, `verdict` is "leftover", `move_to` is `{"where": "writer folder | job folder | archive | fold into", "path": "<target path>"}`, `cause_hint` is one sentence and `mover` is an agent slug or empty. A current page with a leftover part sets `leftover_part` and `mover` the same way. Write one row for every page and every data file in your chunk, none skipped. Never guess a writer: keep the chunk file's value, or "unknown".
+For a leftover, `verdict` is "leftover", `move_to` is `{"where": "writer folder | job folder | archive | fold into", "path": "<target path>"}`, `cause_hint` is one sentence, `mover` is an agent slug or empty, and `keep_facts` is `{"facts": [...], "page": "<path>"}` or null, as "Facts that still hold" says. A current page with a leftover part sets `leftover_part` and `mover` the same way. Write one row for every page and every data file in your chunk, none skipped. Never guess a writer: keep the chunk file's value, or "unknown".
 
 Then send your parent one short message with `await agent_message.send(..., receiver_role="parent")`: the rows file path, how many rows, how many leftovers, and any page you could not read.

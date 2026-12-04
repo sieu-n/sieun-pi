@@ -16,7 +16,27 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix } from "node:path";
 
-export interface LeftoverRow { path: string; writer: string; mover?: string; why?: string; move_to?: { where?: string; path?: string } | null; verdict?: string }
+/** Facts on a leftover that still hold and sit on no current core page, with the core page that should hold them (core-wiki-reader.md). */
+export interface KeepFacts { facts: string[]; page: string }
+export interface LeftoverRow {
+  path: string; writer: string; mover?: string; why?: string; move_to?: { where?: string; path?: string } | null; verdict?: string;
+  keep_facts?: KeepFacts | null; told_at?: string | null;
+}
+/** The core pages that stand now, each with its last change in ms when the wiki gives it. A plain set of paths knows no change times. */
+export type LiveCore = ReadonlySet<string> | ReadonlyMap<string, number | undefined>;
+
+/**
+ * Whether a row's facts still wait for their page: it names `keep_facts`, and that page does not stand in the core wiki or has not changed
+ * since the row was told. The check reads the page's change time only, never its words. On 12-05 devops guy moved
+ * domains/devops/komodo/docker-map.html and domains/devops/virevai-com-dns.html out whole, and the container map and the domain's DNS
+ * records then sat on no core page (c283).
+ */
+export function factsOpen(row: Pick<LeftoverRow, "keep_facts" | "told_at">, live: LiveCore | undefined): boolean {
+  const page = row.keep_facts?.page;
+  if (!page || !row.keep_facts?.facts?.length) return false;
+  const updated = live instanceof Map ? live.get(page) : undefined;
+  return !(live?.has(page) && updated !== undefined && updated > (row.told_at ? Date.parse(row.told_at) : 0));
+}
 interface Flag { kind: string; sig: string; excerpt: string; color?: "red" }
 
 export const CORE_FOLDERS = ["apps", "domains", "projects", "experiments"] as const;
@@ -47,14 +67,15 @@ export function readLeftoverFiles(file = leftoversFile()): LeftoverFile[] {
  * The core pages that stand now: every page the wiki's find route lists under a core folder, less the short page a move leaves at the old
  * path, which carries `superseded_by` and no status (apps/wiki wiki-write.ts `redirectPage`). Undefined when the wiki does not answer.
  */
-export async function livePaths(server: string, get: typeof fetch = fetch): Promise<Set<string> | undefined> {
+export async function livePaths(server: string, get: typeof fetch = fetch): Promise<Map<string, number | undefined> | undefined> {
   try {
     const found = await Promise.all(CORE_FOLDERS.map(async folder => {
       const res = await get(`${server}/wiki/api/agent/find?glob=${encodeURIComponent(`${folder}/**`)}`, { signal: AbortSignal.timeout(30_000) });
       if (!res.ok) throw new Error(`find ${folder} answered ${res.status}`);
-      return ((await res.json()) as { results?: { path: string; status?: string | null; superseded_by?: string | null }[] }).results ?? [];
+      return ((await res.json()) as { results?: { path: string; status?: string | null; superseded_by?: string | null; updated?: string | null }[] }).results ?? [];
     }));
-    return new Set(found.flat().filter(page => !(page.superseded_by && !page.status)).map(page => page.path));
+    return new Map(found.flat().filter(page => !(page.superseded_by && !page.status))
+      .map(page => [page.path, page.updated && !Number.isNaN(Date.parse(page.updated)) ? Date.parse(page.updated) : undefined] as const));
   } catch {
     return undefined;
   }
@@ -64,13 +85,17 @@ export async function livePaths(server: string, get: typeof fetch = fetch): Prom
  * What to do with one leftover: fold it into the current page the audit names and then move it, or move it to the audit's target, else
  * to a page of the same name in the agent's own folder.
  */
-function stepOf(row: LeftoverRow, slug: string): string {
+function stepOf(row: LeftoverRow, slug: string, live: LiveCore | undefined): string {
+  const keep = factsOpen(row, live) ? row.keep_facts! : undefined;
+  const facts = keep ? `Put these facts on ${keep.page} first, and start that page when it does not exist: ${keep.facts.join("; ")}. ` : "";
+  if (keep && live && !live.has(row.path)) return `${facts}The page already left the core wiki, so these facts are all that is left to do.`;
   const own = `agents/${slug}/notes/${row.path.split("/").pop()}`;
   const fold = /^fold/i.test(row.move_to?.where ?? "") ? row.move_to?.path : undefined;
   const to = (fold ? undefined : row.move_to?.path) ?? own;
   // The move call takes every kind of file (apps/wiki wiki-write.ts `movePage`), and for a data file it repoints the pages that name it.
   const move = `move it to ${to}`;
-  return fold ? `Fold what is still true into ${fold}, then ${move}.` : `${move[0]!.toUpperCase()}${move.slice(1)}.`;
+  const rest = keep ? `Then ${move.replace(/^move it/, "move the rest")}.` : fold ? `Fold what is still true into ${fold}, then ${move}.` : `${move[0]!.toUpperCase()}${move.slice(1)}.`;
+  return `${facts}${rest}`;
 }
 
 /** The line on files, which the tidy carries when the agent has a leftover file: an image or a data file moves with the same call. */
@@ -83,7 +108,8 @@ export const TIDY_LINES = (slug: string): string =>
   ` Tidy your core wiki pages: read each wiki_leftover page, move a one-off study, survey, answer or report to your own folder agents/${slug}/ ` +
   `with POST /wiki/api/agent/move {path, to}, which moves a data file too (a page's old path keeps a redirect, and a data file's links are repointed), and fold what is still true into the current page of that app or domain. ` +
   `For a page you wrote, find the line in your brief, memory or skill that made you write it in the core wiki and fix it, so your next job puts such a page in your own folder. ` +
-  `A page another session wrote in a folder you own has no such line of yours: move it and say so in your report.`;
+  `A page another session wrote in a folder you own has no such line of yours: move it and say so in your report. ` +
+  `When an item names facts to keep, put them on the page it names first, then move the rest; the item stays on your list until that page changes.`;
 
 /** Whether the agent moves the row: its mover, or for a row from before the mover field, its writer. */
 export const movedBy = (row: LeftoverRow, agent: { id: string; slug: string }): boolean => [agent.slug, agent.id].includes(row.mover ?? row.writer);
@@ -94,10 +120,11 @@ export const movedBy = (row: LeftoverRow, agent: { id: string; slug: string }): 
  * `wiki_leftover_files` item per folder of files. `live` undefined means the wiki did not answer: every row counts, and the red item says
  * so. `fileStands` says whether a file is still on disk. An agent with no row gets no key and no item.
  */
-export function leftoverReview(agent: { id: string; slug: string }, rows: readonly LeftoverRow[], live: Set<string> | undefined, files: readonly LeftoverFile[] = [],
+export function leftoverReview(agent: { id: string; slug: string }, rows: readonly LeftoverRow[], live: LiveCore | undefined, files: readonly LeftoverFile[] = [],
   fileStands: (path: string) => boolean = () => true): { metrics: Record<string, number>; flagged: Flag[]; tidyLines: string } {
   const mine = rows.filter(row => movedBy(row, agent));
-  const standing = live ? mine.filter(row => live.has(row.path)) : mine;
+  // A row whose facts wait for their page stays open after the page itself left the core wiki.
+  const standing = live ? mine.filter(row => live.has(row.path) || factsOpen(row, live)) : mine;
   const myFiles = files.filter(file => [agent.slug, agent.id].includes(file.mover ?? "") && fileStands(file.path));
   if (!mine.length && !myFiles.length) return { metrics: {}, flagged: [], tidyLines: "" };
   const total = standing.length + myFiles.length;
@@ -120,7 +147,7 @@ export function leftoverReview(agent: { id: string; slug: string }, rows: readon
       },
       ...standing.map((row): Flag => ({
         kind: "wiki_leftover", sig: `${agent.id}:leftover:${row.path}`,
-        excerpt: `${row.path}${row.why ? `: ${row.why.replace(/\.$/, "")}` : ""} (${[agent.slug, agent.id].includes(row.writer) ? "you wrote it" : `${row.writer} wrote it in a folder you own`}). ${stepOf(row, agent.slug)}`,
+        excerpt: `${row.path}${row.why ? `: ${row.why.replace(/\.$/, "")}` : ""} (${[agent.slug, agent.id].includes(row.writer) ? "you wrote it" : `${row.writer} wrote it in a folder you own`}). ${stepOf(row, agent.slug, live)}`,
       })),
       ...[...folders].map(([key, list]): Flag => {
         const [from, to] = key.split("\n") as [string, string];

@@ -13,7 +13,7 @@ import { after, test } from "node:test";
 import { runAreaReview } from "../../scripts/duties/area-review.ts";
 import { jobDefaultModel } from "../../scripts/duties/job-models.ts";
 import { agentPattern } from "../../scripts/duties/agent-boards.ts";
-import { type LeftoverFile, leftoversKept, livePaths, readLeftoverFiles, readLeftovers, type LeftoverRow } from "../../scripts/duties/wiki-leftovers.ts";
+import { factsOpen, type LeftoverFile, leftoverReview, leftoversKept, livePaths, readLeftoverFiles, readLeftovers, type LeftoverRow } from "../../scripts/duties/wiki-leftovers.ts";
 import { parseRed } from "../../web/src/lib/api/shared/duty.ts";
 
 const NOW = Date.parse("2026-12-05T06:50:00Z");
@@ -117,7 +117,7 @@ test("the rows file keeps leftover rows only, and the live set drops a move's re
   const found = { results: [{ path: "apps/a.html", status: "current", superseded_by: null }, { path: "apps/old.html", superseded_by: "agents/x/notes/old.html" },
     { path: "apps/b.html", status: "superseded", superseded_by: "apps/a.html" }] };
   const get = (async (url: string) => new Response(JSON.stringify(String(url).includes("apps%2F") ? found : { results: [] }))) as unknown as typeof fetch;
-  assert.deepEqual([...(await livePaths("http://127.0.0.1:1", get))!].sort(), ["apps/a.html", "apps/b.html"]);
+  assert.deepEqual([...(await livePaths("http://127.0.0.1:1", get))!.keys()].sort(), ["apps/a.html", "apps/b.html"]);
   assert.equal(await livePaths("http://127.0.0.1:1", (async () => new Response("", { status: 502 })) as unknown as typeof fetch), undefined);
 });
 
@@ -144,4 +144,27 @@ test("d7 counts an agent whose review left a leftover in place a review later, a
   assert.match(items[0]!.excerpt, /^ag_api-portal: its Area review left 1 core wiki leftover in place .*apps\/api-portal\/a\.html; read its review job/);
   assert.equal(reading.counts.wiki_untidied, 1);
   assert.equal(reading.counts.agents_off_pattern, 1, "it counts inside the light agents not keeping their duties");
+});
+
+test("a leftover with facts to keep says to put them on their page first, and stays open after a move until that page changes (c283)", () => {
+  const told = "2026-12-05T06:00:00Z";
+  const row: LeftoverRow = { path: "domains/devops/komodo/docker-map.html", writer: "devops-guy", why: "answers one question", told_at: told,
+    move_to: { where: "writer folder", path: "agents/devops-guy/notes/docker-map.html" },
+    keep_facts: { facts: ["crawler-v3 runs on us-metal01", "meilisearch runs on us-metal02"], page: "domains/devops/komodo/containers.html" } };
+  const agent = { id: "ag_devops-guy", slug: "devops-guy" };
+  const before = Date.parse(told) - 3_600_000, after = Date.parse(told) + 3_600_000;
+  const standing = leftoverReview(agent, [row], new Map([[row.path, before]]));
+  assert.equal(standing.metrics.wiki_leftovers, 1);
+  const item = standing.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt;
+  assert.match(item, /Put these facts on domains\/devops\/komodo\/containers\.html first, and start that page when it does not exist: crawler-v3 runs on us-metal01; meilisearch runs on us-metal02\. Then move the rest to agents\/devops-guy\/notes\/docker-map\.html\.$/);
+  assert.match(standing.tidyLines, /When an item names facts to keep, put them on the page it names first, then move the rest/);
+  const moved = leftoverReview(agent, [row], new Map([["domains/devops/komodo/containers.html", before]]));
+  assert.equal(moved.metrics.wiki_leftovers, 1, "moved whole, its facts still wait: the page named for them has not changed since the row was told");
+  assert.match(moved.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt, /already left the core wiki, so these facts are all that is left to do\.$/);
+  const held = leftoverReview(agent, [row], new Map([["domains/devops/komodo/containers.html", after]]));
+  assert.equal(held.metrics.wiki_leftovers, 0, "the page named for the facts changed after the row was told");
+  assert.equal(factsOpen(row, new Set(["domains/devops/komodo/containers.html"])), true, "a set of paths knows no change time, so the facts stay open");
+  assert.equal(factsOpen({ ...row, keep_facts: null }, undefined), false);
+  const plain = leftoverReview(agent, [{ ...row, keep_facts: null }], new Map());
+  assert.ok(!("wiki_leftovers" in plain.metrics) || plain.metrics.wiki_leftovers === 0, "a moved row with no facts to keep drops off");
 });
