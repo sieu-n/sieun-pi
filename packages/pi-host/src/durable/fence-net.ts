@@ -21,6 +21,7 @@ import type { Readable } from "node:stream";
 import { dirname, join } from "node:path";
 import { agentKey, FENCE_AGENT_HEADER, fenceDir, type FenceNet, heldNet, holderArgv, PROXY_PORT } from "./fence.ts";
 import { egressId, logEgress } from "./fence-log.ts";
+import { boundOptions } from "./unit-bind.ts";
 
 const SYSTEMD_RUN = "/usr/bin/systemd-run";
 
@@ -288,7 +289,7 @@ function holdNet(agent: string, net: FenceNet, dir: string): Promise<{ held?: st
 
 async function startHolder(net: FenceNet, dir: string, file: string, name: string): Promise<void> {
   const argv = holderArgv(net, dir, file);
-  const [cmd, ...args] = existsSync(SYSTEMD_RUN) ? [SYSTEMD_RUN, "--user", "--scope", "--quiet", "--collect", `--unit=${name}-${Date.now().toString(36)}`, ...argv] : argv;
+  const [cmd, ...args] = existsSync(SYSTEMD_RUN) ? [SYSTEMD_RUN, "--user", "--scope", "--quiet", "--collect", ...boundOptions(), `--unit=${name}-${Date.now().toString(36)}`, ...argv] : argv;
   // No stderr pipe: the holder's processes would keep it open for good.
   const child = spawn(cmd!, args, { stdio: ["ignore", "ignore", "ignore", "pipe"], detached: true });
   const ended = new Promise<string>(done => child.once("exit", (code, signal) => done(`${cmd} ended with ${signal ?? `code ${code}`}`)));

@@ -8,6 +8,7 @@
  *    its write tool puts in /tmp reads there, and nothing lands in the real /tmp.
  * Run: cd packages/pi-host && node --import tsx --test --test-force-exit --test-isolation=none test/durable/fence-sockets.test.ts
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:net";

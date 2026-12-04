@@ -12,6 +12,7 @@
  * From 11-20 to 11-28 five test agents' DM comm threads handed an owner ask to the real "agent factory · DM", which answered each
  * (~/work/p477-common-designer/reach/count-14d.txt).
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";

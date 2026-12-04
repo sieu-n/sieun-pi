@@ -7,6 +7,7 @@
  * 4. A real agent's ref with the field, or one that is neither "empty" nor an absolute path, reads as no ref.
  * On 12-03 a test agent's `rlm.harness.search` found a global memory that cites c281, the rule its ask replays (p551).
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";

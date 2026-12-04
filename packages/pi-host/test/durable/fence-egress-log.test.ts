@@ -6,6 +6,7 @@
  * test route (`egressRoute`), since the proxy refuses a loopback target.
  * Run: cd packages/pi-host && node --import tsx --test --test-force-exit --test-isolation=none test/durable/fence-egress-log.test.ts
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { execFile, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";

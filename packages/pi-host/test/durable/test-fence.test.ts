@@ -13,6 +13,7 @@
  *    addresses only through the egress proxy. A real agent keeps all of these.
  * The home is a temporary folder, so ~/Documents/Github/app here stands for a real checkout such as auto-sns-agent.
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:http";

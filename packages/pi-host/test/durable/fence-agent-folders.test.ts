@@ -12,6 +12,7 @@
  * 5. Of the disk that holds the data root it sees only its own scratch folder and its own copy at the real checkout's path: on 12-03 a
  *    live try read /drive2/scratch-attic and /drive2/restore-drill beside /drive2/sieun.
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

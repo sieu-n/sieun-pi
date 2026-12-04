@@ -14,6 +14,7 @@
  *    the files it hides, such as the owner's ledger.
  * 6. Its read tool gets "no such file" for host.log and another thread's session folder.
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

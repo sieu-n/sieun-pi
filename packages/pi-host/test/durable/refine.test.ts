@@ -12,6 +12,7 @@
  * 6. With the real pool/turns.py queue, an auto-refine's review and planner take a working slot as `<thread>` and give it back when the
  *    refine ends, so no finished refine holds a slot for the 1800 s lease.
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

@@ -4,6 +4,7 @@
  * command had a namespace of its own, and a builder bridged its vite server to its kernel through a socket file (p551, 12-03). Another test
  * agent's namespace and the box's stay apart: neither reaches that server.
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";

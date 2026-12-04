@@ -14,6 +14,7 @@
  *    /sys/fs/cgroup, a stand-in /etc/machine-id, and a root that takes no new file. On 12-03 a survey read the system journals, an
  *    Instagram cookie jar in /dev/shm, a GitHub token under /etc/komodo and 308 of our unit names under /sys/fs/cgroup (p551).
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";

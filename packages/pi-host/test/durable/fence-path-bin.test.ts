@@ -7,6 +7,7 @@
  * 2. From its bash tool and its kernel, ~/.local/bin lists only the named command, holds no broken link, and gh is not found there.
  * 3. The node folder on PATH shows whole, with its links into ~/.nvm working.
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

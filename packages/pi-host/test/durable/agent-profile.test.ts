@@ -4,6 +4,7 @@
  * reaches the next request as a new context section alone, and the agent's harness store is the local store of the root's digest and of a
  * child conversation's harness section. A thread with no ref, or a ref of a bad shape, keeps its own store and no brief.
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

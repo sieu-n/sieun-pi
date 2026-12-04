@@ -12,6 +12,7 @@
  * 3. Under the data root it sees only its own scratch folder, and its own copy under the checkout copy root at the real checkout's path.
  * 4. A test agent at home in sieun-pi and a real agent read the checkout as before, and ~/work reads as absent to the test agent alone.
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";

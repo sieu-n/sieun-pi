@@ -7,6 +7,7 @@
  * 2. The test agent's listing of its own folder, from its kernel and from its bash tool inside its fence, equals the real agent's.
  * 3. Its /tmp, ~/scratch, ~/.local/state, its ledger and its global harness store still work, and their files land beside its folder.
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

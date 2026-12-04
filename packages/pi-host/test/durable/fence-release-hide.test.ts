@@ -6,6 +6,7 @@
  * 2. A kernel started through DurableThreads imports its 12 skills, runs a command the send judge checks, and opens a tab.
  * 3. From that kernel a walk of the release, here this checkout, finds only files of the kept list, and fence.ts does not open.
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";

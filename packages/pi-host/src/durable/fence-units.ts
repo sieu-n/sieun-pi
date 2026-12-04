@@ -16,6 +16,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { agentKey, fenceCommand, fenceDir, type Fence, type FenceScope } from "./fence.ts";
+import { boundOptions } from "./unit-bind.ts";
 
 const SYSTEMD_RUN = "/usr/bin/systemd-run";
 const SYSTEMCTL = "/usr/bin/systemctl";
@@ -143,7 +144,7 @@ export async function brokerRun(request: Request, agent: string, fenceFor: (scop
   const options = parsed.options.filter(option => option.flag !== "--user").flatMap(option => option.words);
   // Its own command as the description, which `systemctl status` shows in place of the launcher's line (p551).
   const described = parsed.options.some(option => option.flag === "--description" || (/^(-p|--property)$/.test(option.flag) && /^\s*Description=/i.test(option.value ?? "")));
-  const argv = ["--user", ...options, ...described ? [] : [`--description=${parsed.command.join(" ")}`], `--setenv=${AGENT_ENV}=${agentKey(agent)}`, "--", ...fenceCommand(fence, "linux"), ...parsed.command];
+  const argv = ["--user", ...boundOptions(), ...options, ...described ? [] : [`--description=${parsed.command.join(" ")}`], `--setenv=${AGENT_ENV}=${agentKey(agent)}`, "--", ...fenceCommand(fence, "linux"), ...parsed.command];
   return run(SYSTEMD_RUN, argv, { cwd: existsSync(request.cwd) ? request.cwd : tmpdir(), env: managerEnv(request.env, fence) });
 }
 

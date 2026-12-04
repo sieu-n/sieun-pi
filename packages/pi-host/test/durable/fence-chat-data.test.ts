@@ -6,6 +6,7 @@
  * 2. Its own folder of duty and check-in files there still reads, and no other agent's does.
  * 3. A real agent reads the file as before.
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";

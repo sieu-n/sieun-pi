@@ -7,6 +7,7 @@
  * A root the test agent starts with rlm.create_session answers the same from its first call, before apps/chat files it at a poll.
  * Run: /home/sieun/work/p551-fence-order/run-test <overlay> packages/pi-host/test/durable/reach-refusal.test.ts
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

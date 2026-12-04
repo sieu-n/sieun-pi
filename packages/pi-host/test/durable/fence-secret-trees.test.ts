@@ -7,6 +7,7 @@
  * 2. Its read tool gets "no such file" for each.
  * 3. Its kernel starts and imports its skills, and finds none of the files either.
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";

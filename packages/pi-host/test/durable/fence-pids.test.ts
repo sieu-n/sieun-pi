@@ -8,6 +8,7 @@
  * 3. The archive and a job's removal find a test agent's kernel scope, whose relay socket sits in the fence folder (`thread-units.ts`).
  * Run: cd packages/pi-host && node --import tsx --test --test-force-exit --test-isolation=none test/durable/fence-pids.test.ts
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { type ChildProcess, spawn } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";

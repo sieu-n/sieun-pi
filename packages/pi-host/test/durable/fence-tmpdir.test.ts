@@ -6,6 +6,7 @@
  * 2. From its kernel, tempfile.mkdtemp() works, and from its bash tool, mktemp -d works.
  * 3. Neither sees a TMPDIR, and each new folder lies in the agent's own /tmp folder outside the fence.
  */
+import { RUN_FOLDER } from "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +24,8 @@ import { call, cell, lastText, results, rlmOptions, say, until } from "./rlm-rig
 import { PLATFORM } from "./platform-fixture.ts";
 
 delete process.env.TMPDIR;
-const dir = mkdtempSync(join(tmpdir(), "pi-host-tmpdir-"));
+// TMPDIR is gone, so its folder goes in the run folder by name, which a service removes after a cut run (run-folder.ts).
+const dir = mkdtempSync(join(RUN_FOLDER ?? tmpdir(), "pi-host-tmpdir-"));
 const callerTmp = join(dir, "t");
 mkdirSync(callerTmp, { recursive: true });
 const home = join(dir, "home");

@@ -129,6 +129,15 @@ export interface RelayOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * A unit each relay scope stops with, so a kernel ends once that unit stops. Only a test process names one, a service that ends when that
+ * process ends (pi-host test/durable/run-folder.ts). pi-host names none, so its kernels outlive a pi-host restart.
+ */
+let relaysBoundTo: string | undefined;
+export function bindRelaysTo(unit: string | undefined): void {
+  relaysBoundTo = unit;
+}
+
 const STDERR_TAIL = 16_384;
 /**
  * The target of a relay start. On us-metal02 4,081 relay scopes of 11-26 to 11-29 started a median 0.13 s after pi-host asked, 2.4 s at p99
@@ -239,7 +248,7 @@ async function startRelay(options: KernelOptions, relay: RelayOptions): Promise<
   const log = openSync(relay.logPath, "a");
   const argv = [...options.wrap ?? [], options.python, RELAY_SCRIPT, "--socket", relay.socket, "--", options.python, "-m", "rlm.repl"];
   const viaSystemd = await hasSystemdRun();
-  const [cmd, ...args] = viaSystemd ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=${relay.unit}`, ...argv] : argv;
+  const [cmd, ...args] = viaSystemd ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", ...relaysBoundTo ? [`--property=BindsTo=${relaysBoundTo}`, `--property=After=${relaysBoundTo}`] : [], `--unit=${relay.unit}`, ...argv] : argv;
   const child = spawn(cmd!, args, { cwd: options.cwd, env: options.env, stdio: ["ignore", log, log], detached: true });
   const starter: { ended?: string } = {};
   child.on("error", error => (starter.ended = `did not start: ${error.message}`));

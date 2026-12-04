@@ -8,6 +8,7 @@
  * 3. A link in the agent's own ~/scratch that points outside it is never followed.
  * 4. A real agent's record of the same kind still deletes its tree, as before.
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

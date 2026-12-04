@@ -7,6 +7,7 @@
  * sat outside the allowed roots answered "The checkout copy <its path> is not under ~/work or ~/scratch." (p551, 12-03).
  * Run: cd packages/pi-host && node --import tsx --test --test-force-exit --test-isolation=none --test-timeout=600000 test/durable/fence-setup-error.test.ts
  */
+import "./run-folder.ts";
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
