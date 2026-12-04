@@ -37,8 +37,13 @@ export const SEARCH_SETTINGS = {
  * indexed about 99% of the time on 11-26: a batch cost about 6.9 s plus 0.10 s a document, mostly post processing words, and wrote 84 MB/s
  * (~/work/meili-shrink on us-metal02). Documents in between are read from memory and left out of Meilisearch's answer by id, so counts stay
  * exact (c191); they match by prefix, with no typo tolerance, until they are sent.
+ *
+ * 60 s apart kept Meilisearch indexing 43 to 53 min of each hour from 15:00Z to 21:00Z 12-04, when agents wrote 8,000 to 20,600 new entries
+ * an hour (p581). With 1.8 million documents a batch rebuilt the word fst (8 s) and the word prefix tables (20 s) whatever its size: one
+ * document took 13 s at the median, 200 to 400 took 50 s and 400 to 800 took 53 s (~/work/p581-meili-load). Five minutes apart, an hour
+ * holds 12 batches instead of 60; a send of more than one page of a box's rows still goes at once (`readBox`).
  */
-const SEND_SPACING_MS = 60_000;
+export const SEND_SPACING_MS = 5 * 60_000;
 /** Another box's index is read this often; its rows wait in memory for the next send. */
 const PULL_SPACING_MS = 5_000;
 /**
@@ -833,6 +838,8 @@ export class SearchEngine {
     await this.checkFill();
     for (const uids of this.firstTasks.values()) for (const uid of uids) await this.meili.waitTask({ taskUid: uid });
     while (this.pending.size || this.firstTasks.size) {
+      // Rows read since the send above would wait for the next spaced send, five minutes on, so they go now.
+      if (this.unsent.size || this.unsentGone.size) await this.refresh();
       const uids = [...new Set([...this.pending.values()].flatMap(p => (p.task === undefined ? [] : [p.task])))];
       for (const uid of uids) await this.meili.waitTask({ taskUid: uid });
       await this.settle();
