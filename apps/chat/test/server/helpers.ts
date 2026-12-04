@@ -68,6 +68,10 @@ export async function start(opts: { real?: boolean; wordMs?: number; url?: strin
     seedFixture(host, dataDir);
   }
   const app = new App(config, host, opts.log ?? (() => {}));
+  // A search waits this long on the test's own Meilisearch before it answers from memory, marked partial and without the thread hits
+  // Meilisearch holds. At box load 365 on 12-05 the 1 s of production passed in fixture.test.ts and meili-answer-size.test.ts. A test of
+  // that answer sets its own wait.
+  app.searchEngine.meiliWaitMs = 60_000;
   await app.start();
   // The comm threads the first thread list read starts making, so no spec races them.
   await app.ensureComms();
