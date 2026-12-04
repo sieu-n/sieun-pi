@@ -25,13 +25,19 @@ function snapshot(file: string, lines: number): void {
   writeFileSync(file, [head, ...Array.from({ length: lines }, (_, n) => chunk(n))].join("\n"));
 }
 
-/** The longest gap between turns of the event loop while `run` goes. */
+/** Milliseconds of CPU the process spent, user and system, which a busy box's waits for a core do not add to. */
+function cpuMs(): number {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1_000;
+}
+
+/** The most CPU the process spent between two turns of the event loop while `run` goes. */
 async function longestTurn(run: () => Promise<void>): Promise<number> {
   let longest = 0;
-  let last = performance.now();
+  let last = cpuMs();
   let running = true;
   const tick = (): void => {
-    const now = performance.now();
+    const now = cpuMs();
     longest = Math.max(longest, now - last);
     last = now;
     if (running) setImmediate(tick);
@@ -47,10 +53,11 @@ test("a new server reads the usage snapshot a line per turn, never decoding and 
   try {
     const file = join(dir, "usage-sums.json");
     snapshot(file, 100);
-    // What the old read did in one turn, timed here on the same box and file: decode the whole file and split it into lines.
-    const started = performance.now();
+    // What the old read did in one turn, timed here on the same box and file: decode the whole file and split it into lines. Both sides
+    // count CPU time, because wall time on a box at load 250 for 80 cores read one 709 ms turn of waiting for a core (12-05).
+    const started = cpuMs();
     const lines = readFileSync(file).toString("utf8").split("\n");
-    const whole = performance.now() - started;
+    const whole = cpuMs() - started;
     assert.equal(lines.length, 101);
     const logs: string[] = [];
     const store = new StoreUsage({ query: () => new Promise(() => undefined) }, "t", line => logs.push(line), () => NOW + 1_000, 600_000, file);
