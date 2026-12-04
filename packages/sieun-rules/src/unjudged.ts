@@ -1,7 +1,8 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { log } from "./log.ts";
 
@@ -134,26 +135,18 @@ export async function platformThread(chat = chatUrl()): Promise<string> {
 	return holder.thread as string;
 }
 
-/** prime-sync's notice command (components/prime-sync/sync.py `pi_notice`): pi-thread-message.ts in this checkout or an installed copy, with its tsx. */
-function noticeTool(): string | null {
-	const here = dirname(fileURLToPath(import.meta.url));
-	const roots = [resolve(here, "../../.."), join(homedir(), ".local/share/sieun-pi-runtime/current"), join(homedir(), ".local/share/sieun-pi-chat/current")];
-	return roots.map((root) => join(root, "legacy/prime/user-history")).find((folder) => existsSync(join(folder, "src/pi-thread-message.ts")) && existsSync(join(folder, "node_modules/tsx"))) ?? null;
-}
-
 /**
- * `node unjudged.ts --notice <text>`, the detached child recordUnjudged starts: one `notice` to the platform agent's work thread. The notice
- * reaches only a thread that a pi-host route of this box lists, so on the Mac, whose routes list no us-metal02 thread, it is not delivered,
- * and the Area review reads the Mac's log over ssh instead.
+ * `node unjudged.ts --notice <text>`, the detached child recordUnjudged starts: one agent message from "repo guard" to the platform agent's
+ * work thread, through the chat's POST /api/threads/:id/agent-message, which submits it on the box that runs the thread. Until 12-05 it went
+ * through pi-thread-message.ts `notice`, which reaches only a thread this box's pi-host runs, so a Mac event sent nothing to us-metal02.
  */
-async function sendNotice(text: string): Promise<void> {
-	const folder = noticeTool();
-	if (!folder) throw new Error("no pi-thread-message.ts with its tsx in this checkout or an installed copy");
-	const to = await platformThread();
-	const run = spawnSync(process.execPath, ["--import", "tsx", join(folder, "src/pi-thread-message.ts"), "notice"],
-		{ cwd: folder, input: JSON.stringify({ to, message: text, from: NOTICE_FROM }), encoding: "utf8", timeout: 120_000 });
-	const answer = (run.stdout ?? "").trim().split("\n").at(-1) ?? "";
-	if (!answer.includes('"delivered":true')) throw new Error(`the notice to ${to} was not delivered: ${answer || run.error?.message || run.stderr?.slice(0, 300)}`);
+export async function sendNotice(text: string, chat = chatUrl()): Promise<void> {
+	const to = await platformThread(chat);
+	const response = await fetch(`${chat}/api/threads/${NOTICE_FROM.id}/agent-message`, {
+		method: "POST", headers: { "content-type": "application/json", "accept-encoding": "identity" }, signal: AbortSignal.timeout(60_000),
+		body: JSON.stringify({ to, text: `[agent-message from ${NOTICE_FROM.name}]\n\n${text}`, requestId: `notice:${randomUUID()}`, whenBusy: "steer" }),
+	});
+	if (!response.ok) throw new Error(`the notice to ${to} was not delivered: POST ${chat}/api/threads/${NOTICE_FROM.id}/agent-message answered ${response.status} ${(await response.text()).slice(0, 300)}`);
 }
 
 if (process.argv[1] && process.argv[2] === "--notice" && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {

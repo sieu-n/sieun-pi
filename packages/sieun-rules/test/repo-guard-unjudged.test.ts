@@ -38,7 +38,7 @@ git("add", "-A");
 git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a broken guard");
 
 const { judgeKernelCheck } = await import("../src/send-check.ts");
-const { unjudgedWarning, unjudgedLogPath } = await import("../src/unjudged.ts");
+const { sendNotice, unjudgedWarning, unjudgedLogPath } = await import("../src/unjudged.ts");
 
 const lines = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
 const noticeCount = () => (existsSync(notices) ? readFileSync(notices, "utf8").trim().split("\n").filter(Boolean).length : 0);
@@ -94,4 +94,31 @@ test("a command the guard does not need, with repo false, is not logged", async 
 	const before = lines().length;
 	assert.deepEqual(await judgeKernelCheck({ kind: "shell", text: "ls", cwd: checkout, repo: false }), { block: false });
 	assert.equal(lines().length, before);
+});
+
+test("the notice goes through the chat's agent-message route to the platform agent's thread, so a Mac event reaches us-metal02", async () => {
+	const { createServer } = await import("node:http");
+	const posts: { url: string; body: { to: string; text: string; requestId: string } }[] = [];
+	const server = createServer((req, res) => {
+		let body = "";
+		req.on("data", (chunk) => (body += chunk));
+		req.on("end", () => {
+			res.setHeader("content-type", "application/json");
+			if (req.method === "GET" && req.url === "/api/agents") return res.end(JSON.stringify([{ roles: [], thread: "other" }, { roles: ["platform"], thread: "platform-thread" }]));
+			posts.push({ url: req.url ?? "", body: JSON.parse(body) });
+			res.end(JSON.stringify({ thread: "platform-thread", name: "agent factory", box: "us-metal02", submission: 1 }));
+		});
+	});
+	await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+	try {
+		const { port } = server.address() as { port: number };
+		await sendNotice("the guard did not load", `http://127.0.0.1:${port}`);
+		assert.equal(posts.length, 1);
+		assert.equal(posts[0]!.url, "/api/threads/repo-guard/agent-message");
+		assert.equal(posts[0]!.body.to, "platform-thread");
+		assert.equal(posts[0]!.body.text, "[agent-message from repo guard]\n\nthe guard did not load");
+		assert.match(posts[0]!.body.requestId, /^notice:/);
+	} finally {
+		server.close();
+	}
 });
