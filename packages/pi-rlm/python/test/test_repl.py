@@ -134,9 +134,24 @@ class ReplTest(unittest.TestCase):
         self.assertEqual(self.ready_event["protocol"], 3)
         major, minor = sys.version_info[:2]
         self.assertTrue(self.ready_event["python"].startswith(f"{major}.{minor}."))
-        # Loose bound for loaded CI machines; still catches an order-of-magnitude regression.
-        print(f"\n[startup] spawn -> ready: {self.ready_ms:.0f} ms")
-        self.assertLess(self.ready_ms, 500)
+        # Spawn-to-ready wall time on a loaded box is mostly run-queue wait, so
+        # bound the kernel's own CPU time instead: a fake `asyncio` records it at
+        # the first post-ready import and exits. Still catches an
+        # order-of-magnitude regression in pre-ready boot work.
+        with tempfile.TemporaryDirectory() as tmp:
+            report = os.path.join(tmp, "boot-cpu")
+            with open(os.path.join(tmp, "asyncio.py"), "w") as fake_asyncio:
+                fake_asyncio.write(
+                    f"import os, time\nopen({report!r}, 'w').write(repr(time.process_time()))\nos._exit(0)\n"
+                )
+            repl = ReplProcess(env={"PYTHONPATH": tmp + os.pathsep + SRC})
+            self.addCleanup(repl.close)
+            self.assertEqual(repl.ready()[0]["event"], "ready")
+            self.assertEqual(repl.proc.wait(timeout=60), 0)
+            with open(report) as f:
+                boot_cpu_ms = float(f.read()) * 1000
+        print(f"\n[startup] spawn -> ready: {self.ready_ms:.0f} ms wall, {boot_cpu_ms:.0f} ms CPU")
+        self.assertLess(boot_cpu_ms, 500)
 
     def test_import_rlm_defers_the_event_loop_stack(self):
         # `import rlm` is the pre-ready boot path: the event loop stack must load
@@ -526,13 +541,22 @@ class ReplTest(unittest.TestCase):
             [
                 "import asyncio, time",
                 "async def hog():",
+                "    print('hogging')",
                 "    while True:",
                 "        time.sleep(0.05)",
                 "hog_task = asyncio.create_task(hog())",
                 "await asyncio.sleep(1e9)",
             ]
         )
-        events = self._interrupt_after_running("fg", code)
+        self.repl.send({"type": "execute", "id": "fg", "code": code})
+        # The hog's first step runs only after fg suspends in its await, so its
+        # line means the interrupt lands in the hog's step and not in fg's.
+        events: list[dict] = []
+        while "hogging\n" not in stream_text(events, "stdout"):
+            self.assertIsNone(one(events, "done"), events)
+            events.append(self.repl.read_event(timeout=120))
+        self.repl.send({"type": "interrupt"})
+        events += self.repl.until_done("fg")
         error = one(events, "error")
         self.assertEqual(error["ename"], "KeyboardInterrupt")
         self.assertEqual(one(events, "done")["status"], "error")
@@ -1280,14 +1304,24 @@ class ReplTest(unittest.TestCase):
                 )
 
     def test_background_writer_after_a_service_takes_bash_activity_back(self):
-        events, started, _ = self._start_detachable("(nohup sleep 1 > /dev/null 2>&1; sleep 30) & echo $!")
+        # The service runs until the test has seen the release: a fixed `sleep 1`
+        # ended before the first /proc scan finished at load 300+.
+        go = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "writer-go")
+        service = f"nohup sh -c 'until [ -e {go} ]; do sleep 0.05; done' > /dev/null 2>&1"
+        events, started, _ = self._start_detachable(f"({service}; sleep 30) & echo $!")
+        seen = self._activity_until(events, started["id"], lambda item: item.get("detached"), 120)
+        self.assertEqual([item["active"] for item in seen], [True, False])
+        Path(go).touch()
         seen = self._activity_until(
-            events, started["id"], lambda item: item["active"] and item is not started, 8
+            events, started["id"], lambda item: item["active"] and item is not started, 120
         )
         self.assertEqual([item["active"] for item in seen], [True, False, True])
         self.assertTrue(seen[1]["detached"])
         self.repl.execute("writer-stop", "handle.kill()")
-        self._activity_until(events, started["id"], lambda item: not item["active"] and not item.get("detached"), 10)
+        seen = self._activity_until(
+            events, started["id"], lambda item: not item["active"] and not item.get("detached"), 120
+        )
+        self.assertEqual([item["active"] for item in seen], [True, False, True, False])
 
     def test_cancelled_released_bash_await_keeps_completion_notice(self):
         mime = "application/vnd.prime-agent.bash-activity+json"
@@ -3061,18 +3095,22 @@ class DetachedHandoffTest(unittest.TestCase):
 
     def move_to_scope(self, pids: list[int]) -> str:
         name = f"p8ho-test-{os.getpid()}-{len(self.events)}-{time.monotonic_ns()}.scope"
-        args = ["busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+        args = ["busctl", "--user", "--timeout=120", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
                 "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))", name, "fail",
                 "1", "PIDs", "au", str(len(pids)), *[str(pid) for pid in pids], "0"]
-        subprocess.run(args, check=True, capture_output=True, timeout=10)
-        self.addCleanup(subprocess.run, ["systemctl", "--user", "stop", name], capture_output=True, timeout=10)
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
+        # One systemd --user loop serves every client on the box, and on 12-04 it
+        # answered nothing for 27 s and 55 s on us-metal02, so wait for the answer
+        # and the move under a bound no healthy manager reaches.
+        self.addCleanup(subprocess.run, ["systemctl", "--user", "--no-block", "stop", name], capture_output=True, timeout=130)
+        started = time.monotonic()
+        subprocess.run(args, check=True, capture_output=True, timeout=130)
+        while True:
             paths = {_member_cgroup(pid) for pid in pids}
             if len(paths) == 1 and next(iter(paths), "").endswith("/" + name):
                 return next(iter(paths))
+            if time.monotonic() - started > 120:
+                self.fail(f"pids {pids} were in {sorted(map(str, paths))}, not {name}, {time.monotonic() - started:.0f} s after the call")
             time.sleep(0.05)
-        self.fail(f"pids did not reach {name}")
 
     def request(self, repl: ReplProcess, rid: str, **fields: object) -> dict:
         repl.send({"id": rid, **fields})
