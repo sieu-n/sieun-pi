@@ -75,7 +75,8 @@ class KernelPark(unittest.TestCase):
 
     def view(self, lines, status="completed", park=True):
         (self.folder / f"{SESSION}.jsonl").write_text("\n".join(lines) + "\n")
-        done = subprocess.run([str(PYTHON), "-B", "-c", RUN, str(self.folder), status, "1" if park else "0", str(PARK)],
+        # -I: a pi-host job's PYTHONPATH puts pi-rlm's rlm first, which has no resume_at, so the view read "completed" there (12-05).
+        done = subprocess.run([str(PYTHON), "-I", "-B", "-c", RUN, str(self.folder), status, "1" if park else "0", str(PARK)],
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout.strip().splitlines()[-1])
