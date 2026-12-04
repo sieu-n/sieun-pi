@@ -173,6 +173,19 @@ test("failed activation restores managed links through the existing installer re
   assert(f.calls.some(call => call.command === "python3" && call.args.includes("rollback")));
 });
 
+// 12-04: as the Mac woke at 15:01Z, an install staged 12,111 files in ~/scratch, which Spotlight indexes, and a killed install left them there.
+test("an install stages under the runtime folder, out of ~/scratch, and clears what a killed install left", t => {
+  const f = fixture(t);
+  f.write(join(f.root, ".staging/release/left-by-a-killed-install"), "x");
+  const staged = [];
+  const archive = (repo, sha, directory, execute) => { staged.push(directory); f.hooks.archive(repo, sha, directory, execute); };
+  installRuntime({ ...f.options, prepareOnly: true }, { ...f.hooks, archive });
+  assert.deepEqual(staged, [join(f.root, ".staging/release")]);
+  assert.equal(existsSync(join(f.home, "scratch")), false);
+  assert.equal(existsSync(join(f.root, ".staging")), false);
+  assert.equal(existsSync(join(f.root, "releases", first, "left-by-a-killed-install")), false);
+});
+
 test("concurrent installation refuses the existing lock without removing it", t => {
   const f = fixture(t);
   mkdirSync(join(f.root, ".installing"), { recursive: true });

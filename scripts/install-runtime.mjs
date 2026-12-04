@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, uptime } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -240,10 +240,12 @@ export function installRuntime({ repo = checkout, home = homedir(), ref = "HEAD"
   let scratch;
   try {
     writeFileSync(join(lock, "owner.json"), JSON.stringify({ pid: process.pid, sha, startedAt: new Date().toISOString() }) + "\n");
-    const scratchRoot = join(home, "scratch");
-    mkdirSync(scratchRoot, { recursive: true });
-    physicalDirectory(scratchRoot);
-    scratch = mkdtempSync(join(scratchRoot, "sieun-pi-runtime-"));
+    // One install runs at a time, so it stages in one fixed folder and first wipes what a killed install left there. The folder sits
+    // inside the runtime folder, which Spotlight skips. On 12-04 at 15:02Z, as the Mac woke, an install staged in ~/scratch; a prime-sync
+    // reinstall killed it, and Spotlight indexed its 12,111 files, 1,498 of the 2,145 files it took in during the first 15 min after the wake.
+    scratch = join(root, ".staging");
+    rmSync(scratch, { recursive: true, force: true });
+    mkdirSync(scratch);
     const release = join(releases, sha);
     if (!existsSync(release)) {
       const staging = join(scratch, "release");
