@@ -11,12 +11,13 @@
  * written whole through that box's relay, which takes no lock.
  */
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
-import { lstat, readdir, rmdir, unlink } from "node:fs/promises";
+import { lstat, readdir, readFile, rmdir, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { Worker } from "node:worker_threads";
 import type { AgentFolder, AgentId, AgentMemoryFolder, ConfigFile, HarnessEntryView, MemoryInput } from "../web/src/lib/api/types.ts";
 import { folderContextFiles } from "../../../packages/pi-host/src/durable/context-files.ts";
-import { memoryDbPath, memoryRequest, memoryTerms, type MemoryAnswer, type MemoryRequest } from "../../../packages/pi-harness/src/core/memory-store.ts";
+import { memoryDbPath, memoryTerms, type MemoryAnswer, type MemoryRequest } from "../../../packages/pi-harness/src/core/memory-store.ts";
 import { migrateMemory, parseState, updateState, type HarnessEntry, type HarnessState } from "../../../packages/pi-harness/src/core/store.ts";
 import type { AgentRecord, RoomId } from "./agent-store.ts";
 import type { Overlay } from "../../../packages/pi-host/src/durable/fence.ts";
@@ -162,18 +163,7 @@ interface StoreFile { schema: number; entries: Record<HarnessKind, Record<string
 const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 
-/** The store as on disk, other entries kept as they are; a missing, unreadable or non-object file reads as empty, as Prime's `load` does. */
-function readStore(path: string): StoreFile {
-  let text: string | undefined;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    text = undefined;
-  }
-  return parseStore(text);
-}
-
-/** The store from its file's text, as `readStore` reads it. */
+/** The store from its file's text, other entries kept as they are; missing, unreadable or non-object text reads as empty, as Prime's `load` does. */
 function parseStore(text: string | undefined): StoreFile {
   let raw: Record<string, unknown> | undefined;
   try {
@@ -216,17 +206,20 @@ const timeOf = (iso: string): number => Date.parse(iso) || 0;
 /** A file as a box reads it for the folder view: here through the disk, on another box through its relay's `file_get`. */
 export interface FolderFile { exists: boolean; text?: string; size?: number; modifiedAt?: number }
 
-/** The brief and harness store as files, read from this box's disk. */
-function readLocalFile(path: string): FolderFile {
+/**
+ * A folder file read from this box's disk on libuv's pool, its text left out with `text` false. On the loop the brief's read held the
+ * server 304 ms at 16:24:51Z 12-04.
+ */
+async function readLocalFile(path: string, text = true): Promise<FolderFile> {
   try {
-    const stat = statSync(path);
-    return { exists: true, text: stat.isFile() ? readFileSync(path, "utf8") : undefined, size: stat.isFile() ? stat.size : undefined, modifiedAt: stat.mtimeMs };
+    const info = await stat(path);
+    return { exists: true, text: text && info.isFile() ? await readFile(path, "utf8") : undefined, size: info.isFile() ? info.size : undefined, modifiedAt: info.mtimeMs };
   } catch {
     return { exists: false };
   }
 }
 
-/** A `ConfigFile` from a file another box read, as `fileInfo` builds it from this box's disk. */
+/** A `ConfigFile` from a file a box read, as `fileInfo` builds it from this box's disk. */
 function remoteInfo(label: string, path: string, file: FolderFile, opts: { preview?: boolean; loaded: boolean; note: string }): ConfigFile {
   const out: ConfigFile = { label, path, exists: file.exists, size: file.size ?? null, modifiedAt: file.modifiedAt ?? null, loaded: opts.loaded, note: opts.note };
   if (opts.preview && file.text !== undefined) {
@@ -281,9 +274,46 @@ function folderView(agent: AgentRecord, dir: string, brief: FolderFile, working:
 }
 
 /** A file's change time and size, which name its content for `foldersRead`; empty for a file that is not there. */
-function fileStamp(path: string): string {
-  const stat = statSync(path, { throwIfNoEntry: false });
-  return stat ? `${stat.mtimeMs}:${stat.size}` : "";
+async function fileStamp(path: string): Promise<string> {
+  const info = await stat(path).catch(() => undefined);
+  return info ? `${info.mtimeMs}:${info.size}` : "";
+}
+
+type FromStore = { answer: MemoryAnswer } | { error: Error };
+let storeWorker: Worker | null = null;
+/** The requests posted to the store thread, which answers them in the order they went. */
+const storeWaiting: { resolve: (answer: MemoryAnswer) => void; reject: (error: Error) => void }[] = [];
+
+/**
+ * A request on a memory store on this box, run on a worker thread (memory-store-reader.ts). A store's first open in a process writes its
+ * schema row, which waits on the store's writer: in a 1,500 ms write on 12-04 it took 1,313 ms, and on the loop that wait held the server
+ * 1,086 ms at 21:15:14Z 12-04.
+ */
+export function memoryOffLoop(dir: string, request: MemoryRequest): Promise<MemoryAnswer> {
+  const worker = storeWorker ?? startStoreWorker();
+  if (!storeWaiting.length) worker.ref();
+  worker.postMessage({ dir, request });
+  return new Promise((resolve, reject) => storeWaiting.push({ resolve, reject }));
+}
+
+function startStoreWorker(): Worker {
+  const worker = new Worker(new URL("./memory-store-reader.ts", import.meta.url));
+  worker.unref();
+  worker.on("message", (message: FromStore) => {
+    const request = storeWaiting.shift();
+    if (!storeWaiting.length) worker.unref();
+    if ("error" in message) request?.reject(message.error);
+    else request?.resolve(message.answer);
+  });
+  // A thread that failed or ended fails the requests it had; the next request starts a new one.
+  const drop = (error: Error) => {
+    if (storeWorker !== worker) return;
+    storeWorker = null;
+    for (const request of storeWaiting.splice(0)) request.reject(error);
+  };
+  worker.on("error", drop);
+  worker.on("exit", code => drop(new Error(`the memory store thread exited with ${code}`)));
+  return (storeWorker = worker);
 }
 
 /**
@@ -295,25 +325,29 @@ function fileStamp(path: string): string {
 const foldersRead = new Map<string, { stamp: string; folder: AgentFolder }>();
 
 /** The agent's brief and memory store, entries of every kind with the newest `updatedAt` first. */
-export function readAgentFolder(agentsDir: string, agent: AgentRecord): AgentFolder {
+export async function readAgentFolder(agentsDir: string, agent: AgentRecord): Promise<AgentFolder> {
   const dir = agentFolderDir(agentsDir, agent);
   const store = memoryDbPath(dirname(harnessPath(dir)));
-  const stampOf = (): string => [briefPath(dir), workingPath(dir), harnessPath(dir), store, `${store}-wal`].map(fileStamp).join("|");
-  const stamp = stampOf();
+  const stampOf = async (): Promise<string> => (await Promise.all([briefPath(dir), workingPath(dir), harnessPath(dir), store, `${store}-wal`].map(fileStamp))).join("|");
+  const stamp = await stampOf();
   const kept = foldersRead.get(dir);
   if (kept?.folder.agent === agent.id && kept.stamp === stamp) return kept.folder;
-  const page = memoryRequest(dirname(harnessPath(dir)), { action: "page", limit: MEMORY_PAGE });
-  const folder = folderView(agent, dir, readLocalFile(briefPath(dir)), readLocalFile(workingPath(dir)), readStore(harnessPath(dir)), page, (label, path, opts) => fileInfo(label, path, opts));
+  const [page, brief, working, harness, memory] = await Promise.all([
+    memoryOffLoop(dirname(harnessPath(dir)), { action: "page", limit: MEMORY_PAGE }),
+    readLocalFile(briefPath(dir)), readLocalFile(workingPath(dir)), readLocalFile(harnessPath(dir)), readLocalFile(store, false),
+  ]);
+  const byPath = new Map([[briefPath(dir), brief], [workingPath(dir), working]]);
+  const folder = folderView(agent, dir, brief, working, parseStore(harness.text), page, (label, path, opts) => remoteInfo(label, path, byPath.get(path) ?? memory, opts));
   // A view is kept only when no file changed while it was read; a folder's first read makes its memory store, so its second is the one kept.
-  if (stampOf() === stamp) foldersRead.set(dir, { stamp, folder });
+  if (await stampOf() === stamp) foldersRead.set(dir, { stamp, folder });
   return folder;
 }
 
 /** Memory entries of the agent's store on this box: the `limit` best matches of `query`, or the newest after `offset` when it is blank. */
-export function readAgentMemory(agentsDir: string, agent: AgentRecord, query: string, limit: number, offset: number): MemoryAnswer {
+export async function readAgentMemory(agentsDir: string, agent: AgentRecord, query: string, limit: number, offset: number): Promise<MemoryAnswer> {
   const harness = dirname(harnessPath(agentFolderDir(agentsDir, agent)));
-  if (!query.trim()) return memoryRequest(harness, { action: "page", limit, offset });
-  const found = memoryRequest(harness, { action: "search", query, limit: limit + offset });
+  if (!query.trim()) return memoryOffLoop(harness, { action: "page", limit, offset });
+  const found = await memoryOffLoop(harness, { action: "search", query, limit: limit + offset });
   return { count: found.count, entries: found.entries.slice(offset) };
 }
 
@@ -426,7 +460,7 @@ export class AgentFolders {
 
   async read(agent: AgentRecord): Promise<AgentFolder> {
     const { agentsDir, files, standIn } = this.where(agent);
-    if (!files) return standIn ? stoodIn(readAgentFolder(agentsDir, agent), standIn) : readAgentFolder(agentsDir, agent);
+    if (!files) return standIn ? stoodIn(await readAgentFolder(agentsDir, agent), standIn) : readAgentFolder(agentsDir, agent);
     const dir = agentFolderDir(agentsDir, agent);
     const [brief, working, store, page] = await Promise.all([
       files.get(briefPath(dir)), files.get(workingPath(dir)), files.get(harnessPath(dir)),
@@ -442,7 +476,7 @@ export class AgentFolders {
     const { agentsDir, files } = this.where(agent);
     if (!files) {
       await migrateMemory(dirname(harnessPath(agentFolderDir(agentsDir, agent))));
-      const found = readAgentMemory(agentsDir, agent, query, limit, offset);
+      const found = await readAgentMemory(agentsDir, agent, query, limit, offset);
       return { count: found.count, entries: memoryViews(found.entries) };
     }
     const dir = dirname(harnessPath(agentFolderDir(agentsDir, agent)));
@@ -567,11 +601,11 @@ export class AgentFolders {
 /** `BoxFiles` on this box's disk, for the side of a folder copy's round that lives here (folder-copy.ts). */
 export function diskFiles(): BoxFiles {
   return {
-    get: async path => readLocalFile(path),
+    get: path => readLocalFile(path),
     put: async (path, text) => writeFolderFile(path, text ?? ""),
     memory: async (dir, request) => {
       await migrateMemory(dir);
-      return memoryRequest(dir, request);
+      return memoryOffLoop(dir, request);
     },
     removeFolder: async path => {
       const there = existsSync(path);
@@ -660,8 +694,8 @@ export async function createEntry(agentsDir: string, agent: AgentRecord, kind: H
   if (kind !== "memory") return changeStore(agentsDir, agent, state => addEntry(state, kind, input, source));
   const dir = await memoryDir(agentsDir, agent);
   const id = harnessSlug(input.title, kind);
-  if (memoryRequest(dir, { action: "get", id }).entries.length) throw new EntryExists(`${kind} entry '${id}' already exists`);
-  memoryRequest(dir, { action: "put", entries: [memoryEntry(id, input, source)] });
+  if ((await memoryOffLoop(dir, { action: "get", id })).entries.length) throw new EntryExists(`${kind} entry '${id}' already exists`);
+  await memoryOffLoop(dir, { action: "put", entries: [memoryEntry(id, input, source)] });
   return id;
 }
 
@@ -669,15 +703,15 @@ export async function createEntry(agentsDir: string, agent: AgentRecord, kind: H
 export async function updateEntry(agentsDir: string, agent: AgentRecord, kind: HarnessKind, id: string, input: MemoryInput, source = "owner"): Promise<void> {
   if (kind !== "memory") return void (await changeStore(agentsDir, agent, state => changeEntry(state, kind, id, input, source)));
   const dir = await memoryDir(agentsDir, agent);
-  const [kept] = memoryRequest(dir, { action: "get", id }).entries;
+  const [kept] = (await memoryOffLoop(dir, { action: "get", id })).entries;
   if (!kept) throw new EntryMissing(`${kind} entry '${id}' does not exist`);
-  memoryRequest(dir, { action: "put", entries: [memoryEntry(id, input, source, kept)] });
+  await memoryOffLoop(dir, { action: "put", entries: [memoryEntry(id, input, source, kept)] });
 }
 
 /** Prime's `delete`. */
 export async function deleteEntry(agentsDir: string, agent: AgentRecord, kind: HarnessKind, id: string): Promise<void> {
   if (kind !== "memory") return void (await changeStore(agentsDir, agent, state => dropEntry(state, kind, id)));
   const dir = await memoryDir(agentsDir, agent);
-  if (!memoryRequest(dir, { action: "get", id }).entries.length) throw new EntryMissing(`${kind} entry '${id}' does not exist`);
-  memoryRequest(dir, { action: "delete", ids: [id] });
+  if (!(await memoryOffLoop(dir, { action: "get", id })).entries.length) throw new EntryMissing(`${kind} entry '${id}' does not exist`);
+  await memoryOffLoop(dir, { action: "delete", ids: [id] });
 }
