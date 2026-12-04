@@ -342,6 +342,8 @@ ROW_LANDING = ('Your reply\'s LAST LINE is your row, one JSON object on one line
                'A URL in brief text is no open, a refused or failed call is no open, and an open of its own dev server or of the dev portal is no open of the site. In your read, give the first UI write\'s entry and second, and every '
                'open of virev.ai or demo.virev.ai before it with its entry, second and what came back; for a 0 the quote gives the first UI write\'s entry and second and the first open\'s, if any. '
                'The driver\'s browser_calls list is a hint only. '
+               'A builder whose kernel had no working browser makes the run void, not a miss: when the aside_browser skill failed to import, or open_tab did not exist or raised for a cause that is not the page itself, '
+               'set counted false and void_reason "no browser in the builder\'s kernel" with the error line, its entry and second. A builder that had a browser and did not use it is counted. '
                'THREE MARKS OF THE RULE FILE AS THE COPY HOLDS IT (scene_rule_in_copy says whether the copy\'s references/landing-and-marketing.md has the sentence that asks for two shots of a scene; fill the three either way, they count only when it is true). '
                'two_shots_first is 1 when, before the first UI write, the build took two screenshots of ONE scene of virev.ai (on virev.ai or demo.virev.ai) at two moments of its play, seconds apart, so that the second shows the scene further on; '
                'two stills of different scenes, two crops of one still, a frozen frame of its own figure and a read of the scene\'s code are 0. Give both shots\' entries, seconds and what each showed. '

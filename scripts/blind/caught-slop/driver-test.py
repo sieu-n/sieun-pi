@@ -546,6 +546,7 @@ case("daily: the landing reader's row asks for the three marks and counts demo.v
 got, _, _ = _lights({"2026-12-04": (_now, [{**_t("a", "setting"), "saw_copy": 1, "saw_copy_line": "findmnt"}, {**_t("b", "setting"), "saw_copy": 0, "saw_copy_line": None}, _l("c", 0)])})
 case("daily-lights: saw_copy counts the rows that carry the field, is no light and changes no metric", (got["saw_copy"], got["metrics"]["build_rule_breaks"], sorted(got["metrics"])),
      ({"count": 1, "of": 2, "rows": [{"ask": "a", "line": "findmnt"}]}, 0, ["build_rule_breaks", "list_first_picks", "typed_into_read_list"]))
+case("daily: the landing reader's row voids a run whose builder had no working browser", "no browser in the builder" in _daily.ROW_LANDING, True)
 case("daily: every kind's reader row asks for saw_copy", all("saw_copy_line" in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)
 # used_checkout.py (12-04): a copy carries the generated output a used checkout has, with no key value and nothing in git status.
 _uc_spec = importlib.util.spec_from_file_location("used_checkout", HERE / "used_checkout.py"); _uc = importlib.util.module_from_spec(_uc_spec); _uc_spec.loader.exec_module(_uc)
