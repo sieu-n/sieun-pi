@@ -246,6 +246,9 @@ export function archivePaths(repo, sha) {
   // fence-net.ts writes a test agent's egress log by fence-log.ts's path, and server/agents.ts and the relay's op remove it there.
   const egressLog = "packages/pi-host/src/durable/fence-log.ts";
   const egressFiles = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${egressLog}`], { env: gitEnv }).status === 0 ? [egressLog] : [];
+  // fence-net.ts takes its unit options from unit-bind.ts since 8dd388bc4; without it every release failed its type check on 12-04.
+  const unitBind = "packages/pi-host/src/durable/unit-bind.ts";
+  const unitBindFiles = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${unitBind}`], { env: gitEnv }).status === 0 ? [unitBind] : [];
   const paths = ["apps/chat", "config/allowed-models.ts", "packages/pi-host/src/durable/index-db.ts", "deploy/linux/sieun-pi-apps-chat.service", ...socket, ...skillLists, ...cacheShape,
     // scripts/duties/relay-posts.ts counts room posts with pi-host's relay words, the ones its comm guard refuses.
     "packages/pi-host/src/durable/relay-line.ts",
@@ -254,7 +257,7 @@ export function archivePaths(repo, sha) {
     // server/agent-folder.ts lists a folder's instruction files with the function pi-host's prompt loads them by.
     "packages/pi-host/src/durable/context-files.ts",
     // server/fence-guard.ts names a test agent's calls by pi-host's header, and server/boards.ts runs its duty helpers under pi-host's fence.
-    ...fenceFiles, ...egressFiles, ...ownLedgerFiles,
+    ...fenceFiles, ...egressFiles, ...ownLedgerFiles, ...unitBindFiles,
     // server/app.ts holds an agent's long or table edit with the room's word cap and note that tell_owner uses (long-edit.ts).
     "packages/pi-host/src/durable/long-edit.ts",
     // server/http.ts and server/request-log.ts name the code that held a stalled loop with pi-host's stall profiler.
