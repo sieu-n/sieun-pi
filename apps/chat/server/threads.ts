@@ -700,7 +700,7 @@ export class Threads {
     const node = this.tree(thread).find(n => n.id === conversation);
     // With `rowStatus` here a page that watched a waiting job got idle in the watch's answer and held it under the rows' sleeping, and
     // each hello after sent that bucket again: 15 jobs and 15 conversations buckets at a hand-over on 12-01 at 17:25Z (p486).
-    return node ? this.jobStatus(thread, conversation, node.status) : "idle";
+    return node ? this.jobStatus(thread, conversation, nodeStatus(node)) : "idle";
   }
 
   /**
@@ -1136,7 +1136,7 @@ export class Threads {
       const parentName = node.parent === 1 ? root.name : names.get(node.parent) ?? parentId;
       out.push({
         id, kind: "job", name: node.name, avatar: avatarOf(node.name), model: modelRef(node.model), thinkingLevel: root.thinkingLevel,
-        status: this.jobStatus(row.id, node.id, node.status), parent: { id: parentId, name: parentName }, thread: row.id, conversation: node.id, archived: row.archived || this.jobArchived(row.id, node.id),
+        status: this.jobStatus(row.id, node.id, nodeStatus(node)), parent: { id: parentId, name: parentName }, thread: row.id, conversation: node.id, archived: row.archived || this.jobArchived(row.id, node.id),
         createdAt: node.createdAt ?? row.createdAt, updatedAt: this.jobTime(row, node), preview: "", rooms: [], host, ...gone,
         ...(worksFor ? { agent: worksFor } : {}), ...(node.retrying ? { retrying: node.retrying } : {}),
       });
@@ -1201,7 +1201,7 @@ export class Threads {
   jobs(thread: string): JobNode[] {
     return this.tree(thread).map(node => ({
       id: conversationIdOf(thread, node.id), parent: node.parent === null ? null : conversationIdOf(thread, node.parent), name: node.name, depth: node.depth,
-      status: node.parent === null ? statusOf(node.status, this.away(this.list.get(thread))) : this.jobStatus(thread, node.id, node.status), model: node.model, createdAt: node.createdAt,
+      status: node.parent === null ? statusOf(node.status, this.away(this.list.get(thread))) : this.jobStatus(thread, node.id, nodeStatus(node)), model: node.model, createdAt: node.createdAt,
     }));
   }
 
@@ -1757,6 +1757,15 @@ function firstSendScans(cache: FirstSendsCache | Record<string, FirstSendScan>):
 }
 
 /** The summaries that differ from `cache`, the ids gone from it, and the next cache. */
+/**
+ * A job node's run status as its row reads it: a run that only waits for pi-pool, an account slot or its turn, sleeps, as a thread row
+ * whose run waits does (pi-host `onlyWaits`), and every screen shows it Waiting. On 12-04 at 19:03Z 135 jobs on us-metal02 waited in
+ * pi-pool's turn queue and each read working in GET /api/jobs and on the Agents page (p574).
+ */
+export function nodeStatus(node: Pick<TreeNode, "status" | "poolWaitSince">): ThreadStatus {
+  return node.status === "running" && node.poolWaitSince !== undefined ? "sleeping" : node.status;
+}
+
 /** Whether a tree holds a running or retrying conversation, kept per node list, which a list read keeps while the tree is the same. */
 const liveKept = new WeakMap<readonly TreeNode[], boolean>();
 function liveNodes(nodes: readonly TreeNode[]): boolean {

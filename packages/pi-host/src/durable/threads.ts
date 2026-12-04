@@ -152,6 +152,8 @@ export interface TreeNode {
   createdAt: number | null;
   /** "retrying since HH:MM: <error kind>" (KST) while the conversation's run has retried a transient error past 5 minutes (`retrying.ts`). */
   retrying?: string;
+  /** While the conversation's run waits for pi-pool, an account slot or its turn: since when (ms), its generation's start (`pool-wait.ts`). */
+  poolWaitSince?: number;
 }
 
 export type DurableEvent =
@@ -1600,11 +1602,12 @@ export class DurableThreads {
     const since = retry ? await retrySince(open.harness, record.id, context) : undefined;
     const retrying = retry && since !== undefined ? retryingText(since, retry.error, this.now()) : undefined;
     const agent = await conversation.agent(context);
+    const wait = live?.run ? open.live.waitOf(record.id) : undefined;
     const node: TreeNode = {
       id: record.id, parent: record.owner?.conversationId ?? null, ownerTask: record.owner?.taskId ?? null,
       name: record.id === ROOT_CONVERSATION_ID ? this.info(open.id).name : (await rlmChildName(open.harness, record.id, context)) ?? jobTitle(described?.text ?? ""),
       depth, status: live?.run ? "running" : "idle", model: agent.model ? `${agent.model.provider}/${agent.model.modelId}` : null,
-      createdAt: described?.at ?? null, ...(retrying ? { retrying } : {}),
+      createdAt: described?.at ?? null, ...(retrying ? { retrying } : {}), ...(wait ? { poolWaitSince: wait.since } : {}),
     };
     // A retrying node's text names the time, so it is built again on each read.
     if (!retry && (open.treeTouches.get(record.id) ?? 0) === touches) open.treeNodes.set(record.id, node);

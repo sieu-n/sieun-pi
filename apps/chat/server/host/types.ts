@@ -31,6 +31,8 @@ export interface TreeNode {
   id: number; parent: number | null; ownerTask: number | null; name: string; depth: number; status: "idle" | "running"; model: string | null; createdAt: number | null;
   /** pi-host's "retrying since HH:MM: <error kind>" while this conversation's run has retried a transient error past 5 minutes. */
   retrying?: string;
+  /** While this conversation's run waits for pi-pool, an account slot or its turn: since when (pi-host `pool-wait.ts`). Its job reads sleeping. */
+  poolWaitSince?: number;
 }
 
 export type ContentBlock =
