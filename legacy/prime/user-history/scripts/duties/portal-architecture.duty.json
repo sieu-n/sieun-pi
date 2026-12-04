@@ -1,6 +1,6 @@
 {
  "name": "Portal architecture",
- "text": "\"api portal 관련 테이블이랑 아케텍쳐 쭉 정리해봐 is it clean and follows our standard in general?\" (owner, 11-26, #dev-api-portal p23, mwwhn4a3)\n\"look, your duty is to keep watching and monitoring this. think of duty as copy pasting this prompt every day.\" (owner, 11-26, #dev-api-portal p25, mwwk8mcw)\nEach day, lay out the API portal's tables and architecture again, judge them against our standards, fix the worst problems and report them.\nHe would check by reading wiki apps/api-portal/architecture.html for what is not clean, how bad it is and what got fixed since yesterday.",
+ "text": "\"api portal 관련 테이블이랑 아케텍쳐 쭉 정리해봐 is it clean and follows our standard in general?\" (owner, 11-26, #dev-api-portal p23, mwwhn4a3)\n\"look, your duty is to keep watching and monitoring this. think of duty as copy pasting this prompt every day.\" (owner, 11-26, #dev-api-portal p25, mwwk8mcw)\nEach day, lay out the API portal's tables and architecture again, judge them against our standards, fix the worst problems and report them.\nHe would check by reading wiki agents/api-portal/notes/architecture-review.html for what is not clean, how bad it is and what got fixed since yesterday. Write the review there, and keep wiki apps/api-portal/architecture.html to how the portal works now, with no dated problem list (owner, #dev-api-portal p101, mx9cf0s5).",
  "schedule": {
   "kind": "daily",
   "at": "06:41"
