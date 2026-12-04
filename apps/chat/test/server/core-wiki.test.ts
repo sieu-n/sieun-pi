@@ -13,7 +13,7 @@ const page = (path: string, updatedHoursAgo = 100, stub = false): LivePage => ({
 const row = (path: string, verdict: Row["verdict"], readHoursAgo = 10, extra: Partial<Row> = {}): Row => ({
   path, title: path, writer: "api-portal", writer_raw: "api-portal (t:1)", last_change: null, verdict, kind: verdict === "leftover" ? "survey" : "current reference",
   why: "w.", move_to: verdict === "leftover" ? { where: "writer folder", path: "agents/api-portal/notes/x.html" } : null, cause_hint: null,
-  read_at: iso(readHoursAgo), first_seen_leftover: verdict === "leftover" ? iso(readHoursAgo) : null, told_at: verdict === "leftover" ? iso(readHoursAgo) : null, mover: "api-portal", ...extra,
+  read_at: iso(readHoursAgo), first_seen_leftover: verdict === "leftover" ? iso(readHoursAgo) : null, told_at: verdict === "leftover" ? iso(readHoursAgo) : null, mover: "api-portal", leftover_part: null, ...extra,
 });
 const ledger = (rows: Row[], hoursAgo = 10): Ledger => ({ at: iso(hoursAgo), pages: rows.length, round: { at: iso(hoursAgo), dir: "r", planned: rows.length, read: rows.length, missing: [] }, rows });
 
@@ -68,10 +68,13 @@ test("merge keeps a leftover's first-seen and told days, takes the reader's fold
     { path: "apps/a/n.html", verdict: "leftover", writer: "unknown", kind: "job report", why: "w.", mover: "api-portal" },
     { path: "apps/a/o.html", verdict: "leftover", writer: "prime", kind: "survey", why: "w.", mover: "made-up" },
     { path: "apps/a/bad.html", verdict: "maybe" },
+    { path: "apps/a/q.html", verdict: "current", writer: "api-portal (t:2)", kind: "current reference", why: "w.", leftover_part: "Changed since the 01:13Z review" },
   ], ["apps/a/s.html", "apps/a/n.html", "apps/a/q.html"], [page("apps/a/s.html"), page("apps/a/n.html"), page("apps/a/o.html"), page("apps/a/q.html")], at, "r2", new Set(["api-portal"]));
-  assert.deepEqual(next.rows.map(one => [one.path, one.writer, one.mover, one.first_seen_leftover, one.told_at]), [["apps/a/n.html", "unknown", "api-portal", at, at], ["apps/a/o.html", "prime", "", at, at], ["apps/a/s.html", "api-portal", "api-portal", iso(30), iso(30)]]);
+  assert.deepEqual(next.rows.map(one => [one.path, one.writer, one.mover, one.first_seen_leftover, one.told_at]), [["apps/a/n.html", "unknown", "api-portal", at, at], ["apps/a/o.html", "prime", "", at, at], ["apps/a/q.html", "api-portal", "api-portal", null, null], ["apps/a/s.html", "api-portal", "api-portal", iso(30), iso(30)]]);
   assert.equal(moverOf("api-portal", "crawler-guy", new Set(["api-portal", "crawler-guy"])), "api-portal", "a writer that is an agent moves its own page");
-  assert.deepEqual(next.round!.missing, ["apps/a/q.html"]);
+  assert.deepEqual(next.round!.missing, []);
+  const part = next.rows.find(one => one.path === "apps/a/q.html")!;
+  assert.deepEqual([part.verdict, part.leftover_part, part.mover], ["current", "Changed since the 01:13Z review", "api-portal"], "a current page's leftover part goes to its owner");
   assert.equal(writerSlug("wiki-dream"), "wiki-dream");
   assert.equal(writerSlug(null), "unknown");
 });

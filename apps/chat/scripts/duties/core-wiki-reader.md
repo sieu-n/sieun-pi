@@ -43,7 +43,7 @@ A page is a leftover when it is one of these.
 - A duplicate of another page that says the same thing.
 - Raw data: a probe dump, transcript or measurement file that no current page cites. A data file a current page cites, such as an experiment's own run data, stays beside that page in any folder.
 
-Judge a page by the folder's purpose. Under apps/ and domains/, only how-it-works-now pages, live decisions, runbooks and indexes stay. Under experiments/, an experiment's record and its evidence stay, and a per-run job log, a scratch dump or a duplicate is a leftover. Under projects/, a project's plan, status and decisions stay, and a job report or a one-question answer is a leftover. A moved page's redirect stub never reaches you, because `plan` leaves stubs out. A page can mix: when most of it is current reference and one section is a dated job report, call it current and say in `why` which section should go.
+Judge a page by the folder's purpose. Under apps/ and domains/, only how-it-works-now pages, live decisions, runbooks and indexes stay. Under experiments/, an experiment's record and its evidence stay, and a per-run job log, a scratch dump or a duplicate is a leftover. Under projects/, a project's plan, status and decisions stay, and a job report or a one-question answer is a leftover. A moved page's redirect stub never reaches you, because `plan` leaves stubs out. A page can mix: when most of it is current reference and one part is a leftover, such as a dated review, a job's change log or one day's numbers, call it current and set `leftover_part` to that part's heading or first words. Its owner cuts that part in place.
 
 ## Where a leftover goes
 
@@ -80,10 +80,11 @@ Write a JSON file at `<round>/rows/<id>.json`:
    "why": "<one sentence a person reads>",
    "move_to": null,
    "cause_hint": null,
-   "mover": ""}
+   "mover": "",
+   "leftover_part": null}
 ]}
 ```
 
-For a leftover, `verdict` is "leftover", `move_to` is `{"where": "writer folder | job folder | archive | fold into", "path": "<target path>"}`, `cause_hint` is one sentence and `mover` is an agent slug or empty. Write one row for every page and every data file in your chunk, none skipped. Never guess a writer: keep the chunk file's value, or "unknown".
+For a leftover, `verdict` is "leftover", `move_to` is `{"where": "writer folder | job folder | archive | fold into", "path": "<target path>"}`, `cause_hint` is one sentence and `mover` is an agent slug or empty. A current page with a leftover part sets `leftover_part` and `mover` the same way. Write one row for every page and every data file in your chunk, none skipped. Never guess a writer: keep the chunk file's value, or "unknown".
 
 Then send your parent one short message with `await agent_message.send(..., receiver_role="parent")`: the rows file path, how many rows, how many leftovers, and any page you could not read.

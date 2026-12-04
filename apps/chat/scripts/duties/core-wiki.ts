@@ -38,8 +38,10 @@ export interface Row {
   path: string; title: string | null; writer: string; writer_raw: string | null; last_change: string | null;
   verdict: Verdict; kind: string; why: string; move_to: { where: string; path: string } | null; cause_hint: string | null;
   read_at: string; first_seen_leftover: string | null; told_at: string | null;
-  /** The agent that moves the page (`moverOf`), "" when no agent owns its folder. */
+  /** The agent that moves the page or fixes its leftover part (`moverOf`), "" when no agent owns its folder. */
   mover: string;
+  /** On a current page, the part a reader judged a leftover, such as a dated review or a job's change log, named by its heading; its owner cuts it in place. */
+  leftover_part: string | null;
 }
 export interface Ledger { at: string; pages: number; round?: { at: string; dir: string; planned: number; read: number; missing: string[] }; rows: Row[] }
 export interface LivePage { path: string; title: string | null; updated: number | undefined; stub: boolean }
@@ -102,7 +104,8 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
       ...leftovers.map(row => ({ kind: "leftover", item: row.path, excerpt: `${row.mover || "no owner"}: ${row.kind}, ${row.why} Move to ${row.move_to?.where ?? "?"} ${row.move_to?.path ?? ""}`.trim() })),
       ...unread.slice(0, 50).map(page => ({ kind: "no_verdict", item: page.path, excerpt: byPath.has(page.path) ? "changed or older than the full pass since its last read" : "never read" })),
     ],
-    info: { round_at: ledger!.round?.at ?? ledger!.at, round_age_h: Math.round(age * 10) / 10, live_pages: pages.length, stubs: live!.length - pages.length },
+    info: { round_at: ledger!.round?.at ?? ledger!.at, round_age_h: Math.round(age * 10) / 10, live_pages: pages.length, stubs: live!.length - pages.length,
+      pages_with_leftover_part: ledger!.rows.filter(row => row.verdict === "current" && row.leftover_part && livePaths.has(row.path)).length },
   };
 }
 
@@ -142,7 +145,7 @@ export function chunkPaths(paths: readonly string[]): { unit: string; pages: str
   return chunks;
 }
 
-export interface ReadRow { path: string; title?: string | null; writer?: string; verdict?: string; kind?: string; why?: string; move_to?: Row["move_to"]; cause_hint?: string | null; last_change?: string | null; writer_raw?: string | null; mover?: string }
+export interface ReadRow { path: string; title?: string | null; writer?: string; verdict?: string; kind?: string; why?: string; move_to?: Row["move_to"]; cause_hint?: string | null; last_change?: string | null; writer_raw?: string | null; mover?: string; leftover_part?: string | null }
 
 /**
  * The ledger after a round: each row a reader wrote replaces the old one, a row whose page left the core wiki (moved, archived, deleted)
@@ -168,7 +171,8 @@ export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], pl
       move_to: leftover ? one.move_to ?? null : null, cause_hint: leftover ? one.cause_hint ?? null : null, read_at: at,
       first_seen_leftover: leftover ? (wasLeftover ? before!.first_seen_leftover : at) : null,
       told_at: leftover ? (wasLeftover ? before!.told_at ?? at : at) : null,
-      mover: leftover ? moverOf(writer, one.mover, agents) : "",
+      leftover_part: leftover ? null : one.leftover_part?.trim() || null,
+      mover: leftover || one.leftover_part?.trim() ? moverOf(writer, one.mover, agents) : "",
     });
   }
   const kept = [...rows.values()].filter(row => livePaths.has(row.path)).sort((a, b) => a.path.localeCompare(b.path));
@@ -259,7 +263,7 @@ if (isMain(import.meta.url)) {
     writeAtomic(join(roundArg, "rows.json"), next);
     writeAtomic(ledgerFile, next);
     writeAtomic(join(dir, "audit", "by-agent.json"), { at: next.at, writers: byAgent(next, "writer"), movers: byAgent(next, "mover") });
-    writeAtomic(leftoversFile, { at: next.at, rows: next.rows.filter(row => row.verdict === "leftover") });
+    writeAtomic(leftoversFile, { at: next.at, rows: next.rows.filter(row => row.verdict === "leftover"), parts: next.rows.filter(row => row.verdict === "current" && row.leftover_part) });
     process.stdout.write(`${next.rows.length} rows, ${next.rows.filter(row => row.verdict === "leftover").length} leftovers, ${next.round!.missing.length} planned paths with no row\n`);
     if (next.round!.missing.length) process.stdout.write(`${next.round!.missing.join("\n")}\n`);
   } else {
