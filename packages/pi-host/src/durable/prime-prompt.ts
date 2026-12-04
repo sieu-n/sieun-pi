@@ -164,6 +164,8 @@ export interface PrimePromptInput {
   keepBase?: boolean;
   /** The base prompt a warm agent root shows: a cut whose first words it still holds waits until the context moves (`baseCuts`). */
   shownBase?: string;
+  /** The Project Context a warm comm root shows: a repo AGENTS.md part it still holds stays until the context moves (`commRepoRules`). */
+  shownContext?: string;
   /** More texts whose cited ids the corrections block leaves out beside the brief's: a work root's agent brief and role text (`workCites`). */
   cites?: readonly string[];
   /** Extra parts not to build, such as pinned ones a conversation already shows. */
@@ -458,10 +460,41 @@ export function workCites(ref: AgentRef, roleText: string | undefined): string[]
   return [briefFile(ref)?.content ?? "", roleText ?? ""];
 }
 
-/** A comm root's context files: no CLAUDE.md, and the global rules file with only the rules a comm thread reads (`global-rules.ts`). */
-function commContextFiles(files: readonly ContextFile[], agentDir: string): ContextFile[] {
+/**
+ * The parts of a repo's AGENTS.md that bind only a thread that changes files, which a comm thread goes without: auto-sns-agent's "After
+ * code changes" steps (ruff, ty, pytest, vitest, `pnpm -C apps/<app> check`, `install.mjs`, `pnpm convex:dev`), up to the next `## `
+ * heading, and the block Convex writes between its two markers. In the 14 days to 12-04, the 94 comm threads ran none of those commands
+ * in 759 `bash()` commands, while the two parts were 1,483 characters of each auto-sns-agent comm context (d10,
+ * ~/work/d10-261204/room-comm-seo.md). Each cut runs from its `from` up to its `to`, and through it when `through` is set. A file that
+ * lacks a part, or holds one with no end, keeps its text: a throw here would stop every comm thread at that home on an edit in another
+ * repo, so the test that reads the real auto-sns-agent file is what fails when either anchor is gone.
+ */
+export const COMM_REPO_CUTS: readonly { from: string; to: string; through?: boolean }[] = [
+  { from: "\n## After code changes\n", to: "\n## " },
+  { from: "\n<!-- convex-ai-start -->", to: "<!-- convex-ai-end -->\n", through: true },
+];
+
+/**
+ * A repo AGENTS.md as a comm root reads it: without each part of `COMM_REPO_CUTS`, but for a part the context's Project Context still
+ * shows (`shown`), so a warm context keeps the bytes its cache holds until it moves, as `baseCuts` keeps a base prompt line.
+ */
+export function commRepoRules(text: string, shown?: string): string {
+  return COMM_REPO_CUTS.reduce((out, { from, to, through }) => {
+    const start = out.indexOf(from);
+    const end = start < 0 || shown?.includes(from) ? -1 : out.indexOf(to, start + from.length);
+    return end < 0 ? out : out.slice(0, start) + out.slice(through ? end + to.length : end);
+  }, text);
+}
+
+/**
+ * A comm root's context files: no CLAUDE.md, the global rules file with only the rules a comm thread reads (`global-rules.ts`), and each
+ * repo AGENTS.md without the parts that bind only a thread that changes files (`commRepoRules`).
+ */
+function commContextFiles(files: readonly ContextFile[], agentDir: string, shown?: string): ContextFile[] {
   const global = join(agentDir, "AGENTS.md");
-  return files.filter(file => !CLAUDE_MD.test(file.path)).map(file => file.path === global ? { ...file, content: rulesFor(file.content, file.path, "comm") } : file);
+  return files.filter(file => !CLAUDE_MD.test(file.path)).map(file => ({
+    ...file, content: file.path === global ? rulesFor(file.content, file.path, "comm") : commRepoRules(file.content, shown),
+  }));
 }
 
 /**
@@ -484,7 +517,7 @@ export async function primePromptParts(input: PrimePromptInput): Promise<PromptP
     cwd: input.cwd,
     messagesPath: input.messagesPath,
     skills: resources.skills,
-    contextFiles: [...input.comm ? commContextFiles(resources.contextFiles, input.agentDir) : resources.contextFiles, ...input.agentBrief ? [input.agentBrief] : []],
+    contextFiles: [...input.comm ? commContextFiles(resources.contextFiles, input.agentDir, input.shownContext) : resources.contextFiles, ...input.agentBrief ? [input.agentBrief] : []],
     selectedTools: tools,
     promptGuidelines: guidelines(input),
     // A comm thread's root gets no spawn guide and no MCP section (`commRoot`).
@@ -808,6 +841,7 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
     // A context that shows Prime's progress paragraph keeps its base prompt whole until it moves, as it keeps its depth, so a warm cache holds.
     ...(typeof shown.preamble === "string" && shown.preamble.includes(PROGRESS_CUT.from) && !at.moves ? { keepBase: true } : {}),
     ...(typeof shown.preamble === "string" && !at.moves ? { shownBase: shown.preamble } : {}),
+    ...(comm && typeof shown.preamble === "string" && typeof shown.context === "string" && !at.moves ? { shownContext: shown.context } : {}),
     ...(spawnedBy ? { spawnedBy } : {}),
     ...(depth >= (options.maxDepth ?? spawnDepthLimit()) ? { spawns: false } : {}),
     tools: options.tools ?? "prime",
