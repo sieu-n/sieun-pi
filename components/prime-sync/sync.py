@@ -657,14 +657,18 @@ def follow_runtime(checkout: Path, home: Path, agent_dir: Path, installer: list[
     return changes + prune_releases(runtime, agent_dir)
 
 
-def retirements(history: Path) -> dict[str | None, float]:
-    """When each release stopped being current, from install-runtime's history.jsonl. Key None is the bound for a release the log
-    never names: it was retired by the first logged activation at the latest. The release still current has no entry."""
+def activations(history: Path) -> list[tuple[str, float]]:
+    """Each (sha, time) at which install-runtime's history.jsonl says a release became current, oldest first."""
     try:
         rows = [json.loads(line) for line in history.read_text().splitlines() if line.strip()]
-    except (OSError, ValueError):
-        return {}
-    times = [(row["sha"], datetime.fromisoformat(row["at"].replace("Z", "+00:00")).timestamp()) for row in rows]
+        return [(row["sha"], datetime.fromisoformat(row["at"].replace("Z", "+00:00")).timestamp()) for row in rows]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def retirements(times: list[tuple[str, float]]) -> dict[str | None, float]:
+    """When each release stopped being current. Key None is the bound for a release the log never names: it was retired by the first
+    logged activation at the latest. The release still current has no entry."""
     retired: dict[str | None, float] = {None: times[0][1]} if times else {}
     for index, (sha, _) in enumerate(times):
         later = [at for other, at in times[index + 1:] if other != sha]
@@ -673,6 +677,11 @@ def retirements(history: Path) -> dict[str | None, float]:
         else:
             retired.pop(sha, None)
     return retired
+
+
+def current_at(times: list[tuple[str, float]], at: float) -> str | None:
+    """The release that was current at `at`, or None before the first logged activation."""
+    return max(((when, sha) for sha, when in times if when <= at), default=(0.0, None))[1]
 
 
 def processes() -> list[tuple[float, str]]:
@@ -685,17 +694,55 @@ def processes() -> list[tuple[float, str]]:
     return found
 
 
+def open_releases(releases: Path) -> set[str]:
+    """The names of the release folders that a live process of this user has as its cwd, maps into memory or holds open. Linux reads
+    /proc; macOS asks lsof by its full path, since the launchd job's PATH lacks /usr/sbin."""
+    prefix = f"{releases.resolve()}/"
+    paths: list[str] = []
+    proc = Path("/proc")
+    if (proc / "self").is_dir():
+        for pid in proc.iterdir():
+            if not pid.name.isdigit():
+                continue
+            try:
+                if pid.stat().st_uid != os.getuid():
+                    continue
+                paths.append(os.readlink(pid / "cwd"))
+                paths += [parts[5] for parts in (line.split(None, 5) for line in (pid / "maps").read_text().splitlines()) if len(parts) == 6]
+                paths += [os.readlink(fd) for fd in (pid / "fd").iterdir()]
+            except OSError:
+                continue
+    else:
+        out = subprocess.run(["/usr/sbin/lsof", "-n", "-P", "-w", "-u", str(os.getuid()), "-Fn"], capture_output=True, text=True).stdout
+        paths = [line[1:] for line in out.splitlines() if line.startswith("n")]
+    return {path[len(prefix):].split("/")[0] for path in paths if path.startswith(prefix)}
+
+
+KERNEL = re.compile(r" -m rlm\.repl\b")
+# Soft: a retired release stays at least this long whatever else holds it, since disk room is no concern (c187).
+KEEP_RETIRED_S = 24 * 3600
+
+
 def prune_releases(runtime: Path, agent_dir: Path) -> list[str]:
-    """Delete a release nothing can still read: it is neither current nor the one before it, no link in the agent folder, kernel .pth pin or process command
-    line names it, and every Prime process that hosts sessions started after it was retired, since a session that loaded an
-    extension from a release spawns helpers from that release's path later. The Prime supervisor and a `--version` probe host no session."""
+    """Delete a release nothing can still read. A release stays while any of these holds:
+    - it is current, or the one before it, or it was retired less than KEEP_RETIRED_S ago;
+    - a link in the agent folder, a kernel .pth pin or a process command line names it;
+    - a live process of this user has its cwd, a memory map or an open file in it (open_releases);
+    - a Python kernel (`-m rlm.repl`) started while it was current, since a kernel imports its skills from the release current at its
+      start and reads files beside them for as long as it lives;
+    - a Prime process that hosts sessions started before it was retired, since a session that loaded an extension from a release spawns
+      helpers from that release's path later. The Prime supervisor and a `--version` probe host no session.
+    On 12-04 at 22:49Z the old rule, which knew only the last two kinds of process, deleted bcb3803 70 min after it was retired, while a live
+    kernel had imported aside_browser from it, and that kernel's box browser failed with 'the box runner is not installed'."""
     releases = runtime / "releases"
     if held_lock(runtime) or not releases.is_dir():
         return []
     current = (runtime / "current").resolve()
-    retired = retirements(runtime / "history.jsonl")
+    times = activations(runtime / "history.jsonl")
+    retired = retirements(times)
     running = processes()
     hosts = [start for start, command in running if Path(command.split(" ")[0]).name == "prime-agent" and not NOT_A_HOST.search(command)]
+    kernels = {current_at(times, start) for start, command in running if KERNEL.search(command)}
     held = [command for _, command in running]
     for path in [*agent_dir.glob("*"), *agent_dir.glob("skills/*"), *agent_dir.glob("extensions/*")]:
         if path.is_symlink():
@@ -703,13 +750,20 @@ def prune_releases(runtime: Path, agent_dir: Path) -> list[str]:
     held += [pth.read_text(errors="replace") for pth in agent_dir.glob("kernel-venv/lib/python*/site-packages/*.pth")]
     names = "\n".join(held)
     previous = max(((at, sha) for sha, at in retired.items() if sha), default=(0.0, None))[1]
-    removed = []
+    now = time.time()
+    candidates = []
     for release in sorted(releases.iterdir()):
         at = retired.get(release.name, retired.get(None))
-        if release == current or release.name == previous or at is None or str(release) in names or any(start <= at for start in hosts):
+        if release == current or release.name == previous or at is None or now - at < KEEP_RETIRED_S or str(release) in names \
+                or release.name in kernels or (None in kernels and release.name not in retired) or any(start <= at for start in hosts):
             continue
-        shutil.rmtree(release)
-        removed.append(f"removed release {release.name[:7]}")
+        candidates.append(release)
+    used = open_releases(releases) if candidates else set()
+    removed = []
+    for release in candidates:
+        if release.name not in used:
+            shutil.rmtree(release)
+            removed.append(f"removed release {release.name[:7]}")
     return removed
 
 

@@ -56,7 +56,21 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _STATUS = re.compile(r"^\[(ok|error) \| \d+ms\]$")
 REGISTRY_FILE = "aside-browser-tabs.json"
 BOX_PREFIX = "box-"
-BOX_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "box"))
+IMPORTED_FROM = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", ".."))
+SKILL_LINK = "~/.prime/agent/skills/aside-browser"
+
+
+def skill_dir() -> str:
+    """This skill's folder at call time: the one this module was imported from while it still exists, so the code and its box runner
+    stay one version, else the one SKILL_LINK names now. A kernel keeps the path it imported from, and on 12-04 at 22:49Z prime-sync
+    deleted runtime release bcb3803 under live kernels, whose every box open_tab then failed with 'the box runner is not installed'."""
+    if os.path.isdir(os.path.join(IMPORTED_FROM, "box")):
+        return IMPORTED_FROM
+    return os.path.realpath(os.path.expanduser(SKILL_LINK))
+
+
+def box_dir() -> str:
+    return os.path.join(skill_dir(), "box")
 
 
 class AsideError(RuntimeError):
@@ -458,7 +472,6 @@ _OWNER_OK_HELP = (
     "that quotes the draft and the recipient, with choices such as \"Send it\" / \"Not yet\". After the owner approves it, "
     "call again with owner_ok=\"<chat id>/<todo id>\". Reading and drafting stay allowed."
 )
-_REPO = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", ".."))
 
 
 def _host_kind(url: str) -> str | None:
@@ -631,7 +644,7 @@ def cell_sends(cell: str, page_url: str = "") -> str | None:
 
 def check_owner_ok(token: str, target: str = "") -> str | None:
     """None when `<chat id>/<todo id>` is an approved For you todo for a send to `target` (the page URL), else the reason it is not (legacy/prime/user-history/src/owner-ok.ts)."""
-    script = os.path.join(_REPO, "legacy", "prime", "user-history", "src", "owner-ok.ts")
+    script = os.path.realpath(os.path.join(skill_dir(), "..", "..", "legacy", "prime", "user-history", "src", "owner-ok.ts"))
     if not os.path.exists(script):
         return f"the owner-ok check is missing at {script}"
     try:
@@ -859,7 +872,7 @@ LOGIN_HOSTS = re.compile(
 # refuses platform hosts and their subdomains. open_tab() refuses them here before a runner starts. box/platforms.mjs and the kernel
 # guard read the same list, a copy of sirocco's hosts.json. Owner rule c230 exception (#dev-app-search-prospect p63 and p65, 11-24):
 # image and video files load straight from the platforms' CDNs, except their page-code hosts such as static.cdninstagram.com.
-with open(os.path.join(BOX_DIR, "..", "..", "..", "packages", "sieun-rules", "src", "platform-hosts.json"), encoding="utf-8") as _hosts:
+with open(os.path.join(IMPORTED_FROM, "..", "..", "packages", "sieun-rules", "src", "platform-hosts.json"), encoding="utf-8") as _hosts:
     _PLATFORM_LIST = json.load(_hosts)
 _CODE_LABEL = re.compile(f"(?:{_PLATFORM_LIST['code_label']})")
 
@@ -953,7 +966,7 @@ def _box_problem() -> str | None:
         return None if shutil.which("ssh") else f"no ssh binary to reach the box host {_box_host()}"
     if not _node():
         return "no node binary on PATH or at ~/.local/node/bin/node"
-    modules = os.path.join(BOX_DIR, "node_modules", "playwright-core")
+    modules = os.path.join(box_dir(), "node_modules", "playwright-core")
     return None if os.path.isdir(modules) else f"the box runner is not installed ({modules} is missing)"
 
 
@@ -1046,7 +1059,8 @@ class _BoxRunner:
         node = _node()
         if not node:
             raise AsideError("no node binary for the box browser", "Open the page in Aside with browser='aside'.")
-        return [node, os.path.join(BOX_DIR, "box.mjs")], BOX_DIR
+        folder = box_dir()
+        return [node, os.path.join(folder, "box.mjs")], folder
 
     def _start(self) -> subprocess.Popen[str]:
         command, cwd = self._command()

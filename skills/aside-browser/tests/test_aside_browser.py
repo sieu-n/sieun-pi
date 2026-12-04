@@ -579,12 +579,12 @@ class BrowserRoutingTests(Base):
                 self.assertFalse(ab.platform_host(url), url)
 
     def test_box_hosts_agree_with_the_kernel_guard_cases(self):
-        cases = json.loads((Path(ab.BOX_DIR).parents[2] / "packages" / "sieun-rules" / "test" / "platform-host-cases.json").read_text())
+        cases = json.loads((Path(ab.IMPORTED_FROM).parents[1] / "packages" / "sieun-rules" / "test" / "platform-host-cases.json").read_text())
         self.assertEqual([h for h in cases["refused"] if not ab.platform_host(f"https://{h}/")], [])
         self.assertEqual([h for h in cases["passes"] if ab.platform_host(f"https://{h}/a.jpg")], [])
 
     def test_a_pattern_entry_refuses_every_host_it_fully_matches_on_every_path(self):
-        fixture = json.loads((Path(ab.BOX_DIR).parents[2] / "packages" / "sieun-rules" / "test" / "platform-host-pattern.json").read_text())
+        fixture = json.loads((Path(ab.IMPORTED_FROM).parents[1] / "packages" / "sieun-rules" / "test" / "platform-host-pattern.json").read_text())
         hosts = {**ab._PLATFORM_LIST, "platform": [*ab._PLATFORM_LIST["platform"], fixture["entry"]]}
         with patch.object(ab, "_PLATFORM_LIST", hosts):
             for path in ("/search?q=virev", "/maps", "/"):
@@ -643,7 +643,7 @@ class BrowserRoutingTests(Base):
             self.assertEqual(self.run_routed(code)[0], "aside out", code)
 
 
-@unittest.skipUnless(shutil.which("node") and os.path.isdir(os.path.join(ab.BOX_DIR, "node_modules", "playwright-core")), "box runner not installed")
+@unittest.skipUnless(shutil.which("node") and os.path.isdir(os.path.join(ab.box_dir(), "node_modules", "playwright-core")), "box runner not installed")
 class BoxBrowserTests(Base):
     def setUp(self):
         super().setUp()
@@ -845,8 +845,8 @@ class MacRemoteBoxTests(Base):
         env = {k: v for k, v in os.environ.items() if k != "ASIDE_BROWSER_BOX_HOST"}
         with patch.dict(os.environ, env, clear=True), patch.object(ab.sys, "platform", "linux"), patch.object(ab, "_node", return_value="/usr/bin/node"):
             command, cwd = ab._BoxRunner()._command()
-        self.assertEqual(command, ["/usr/bin/node", os.path.join(ab.BOX_DIR, "box.mjs")])
-        self.assertEqual(cwd, ab.BOX_DIR)
+        self.assertEqual(command, ["/usr/bin/node", os.path.join(ab.box_dir(), "box.mjs")])
+        self.assertEqual(cwd, ab.box_dir())
 
 
 def _ssh_to_self() -> bool:
@@ -855,7 +855,7 @@ def _ssh_to_self() -> bool:
     return subprocess.run(["ssh", "-o", "BatchMode=yes", "localhost", "true"], capture_output=True).returncode == 0
 
 
-@unittest.skipUnless(sys.platform == "linux" and os.path.isdir(os.path.join(ab.BOX_DIR, "node_modules", "playwright-core")) and _ssh_to_self(),
+@unittest.skipUnless(sys.platform == "linux" and os.path.isdir(os.path.join(ab.box_dir(), "node_modules", "playwright-core")) and _ssh_to_self(),
                      "needs the box runner and ssh to localhost")
 class RemoteBoxRunnerTests(Base):
     """The Mac's path end to end with localhost standing in for both us-metal02 and the Mac: runner over ssh, page through ssh -D."""
@@ -880,7 +880,7 @@ class RemoteBoxRunnerTests(Base):
         self.url = f"http://localhost:{self.server.server_address[1]}/"
         self.remote = patch.dict(os.environ, {"ASIDE_BROWSER_BOX": "1", "ASIDE_BROWSER_BOX_HOST": "localhost", "ASIDE_BROWSER_LOOPBACK_HOST": "localhost"})
         self.remote.start()
-        self.dir = patch.object(ab, "REMOTE_BOX_DIR", ab.BOX_DIR)
+        self.dir = patch.object(ab, "REMOTE_BOX_DIR", ab.box_dir())
         self.dir.start()
         ab._browser = None
 
@@ -1033,6 +1033,50 @@ class IdleParkTests(Base):
         self.assertEqual(len(mcp.calls), 1)
         self.assertNotIn('openTab("http://localhost:5180/app")', "".join(call["code"] for call in mcp.calls))
         self.assertEqual(ab._parked, {})
+
+
+def _fake_release(root: Path, sha: str) -> Path:
+    """A runtime release folder that holds this aside_browser, the host list it reads at import and an installed box runner."""
+    skill = root / "releases" / sha / "skills" / "aside-browser"
+    (skill / "src" / "aside_browser").mkdir(parents=True)
+    shutil.copy(Path(ab.__file__), skill / "src" / "aside_browser" / "__init__.py")
+    (skill / "box" / "node_modules" / "playwright-core").mkdir(parents=True)
+    (skill / "box" / "box.mjs").write_text("")
+    hosts = root / "releases" / sha / "packages" / "sieun-rules" / "src"
+    hosts.mkdir(parents=True)
+    shutil.copy(Path(__file__).resolve().parents[3] / "packages" / "sieun-rules" / "src" / "platform-hosts.json", hosts)
+    return skill
+
+
+@unittest.skipUnless(shutil.which("node"), "no node, so the box runner check stops before it looks for the runner")
+class ImportedReleaseGoneTest(unittest.TestCase):
+    """On 12-04 at 22:49Z prime-sync deleted runtime release bcb3803 while live kernels had imported aside_browser from it, and every box
+    open_tab in them failed with 'the box runner is not installed (.../releases/bcb3803.../box/node_modules/playwright-core is missing)'."""
+
+    def test_a_kernel_that_imported_from_a_deleted_release_finds_the_box_runner_through_the_skill_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            imported = _fake_release(root, "a" * 40)
+            installed = _fake_release(root, "b" * 40)
+            link = root / "home" / ".prime" / "agent" / "skills" / "aside-browser"
+            link.parent.mkdir(parents=True)
+            link.symlink_to(installed)
+            script = (
+                "import json, shutil, sys, aside_browser as ab\n"
+                "imported = ab.__file__\n"
+                "shutil.rmtree(sys.argv[1])\n"
+                "command, cwd = ab._BoxRunner()._command()\n"
+                "print(json.dumps({'imported': imported, 'problem': ab._box_problem(), 'command': command, 'cwd': cwd}))\n"
+            )
+            env = {**os.environ, "HOME": str(root / "home"), "PYTHONPATH": str(imported / "src"), "ASIDE_BROWSER_BOX_HOST": ""}
+            env.pop("ASIDE_BROWSER_BOX", None)
+            done = subprocess.run([sys.executable, "-c", script, str(root / "releases" / ("a" * 40))], env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            seen = json.loads(done.stdout.strip().splitlines()[-1])
+            self.assertEqual(seen["imported"], str(imported / "src" / "aside_browser" / "__init__.py"))
+            self.assertIsNone(seen["problem"])
+            self.assertEqual(seen["command"][1:], [str(installed / "box" / "box.mjs")])
+            self.assertEqual(seen["cwd"], str(installed / "box"))
 
 if __name__ == "__main__":
     unittest.main()
