@@ -37,7 +37,8 @@ import { LIST_FOR_ME_TOOL, MARK_MESSAGE_TOOL } from "../../src/durable/for-me.ts
 import { LIST_SAVED_TOOL, REMIND_ME_TOOL, SAVE_MESSAGE_TOOL } from "../../src/durable/later.ts";
 import { READ_POST_TOOL } from "../../src/durable/read-post.ts";
 import { SEARCH_MESSAGES_TOOL } from "../../src/durable/search-messages.ts";
-import { loadPrimeChat, PRIME_CHAT_TOOLS, ROOM_WAKE_NOTE, ROOM_WAKE_NOTE_FROM, withTurnWrappers, type ChatThread, type PrimeChat } from "../../src/durable/prime-chat.ts";
+import { COLD_MS } from "../../src/durable/cache-shape.ts";
+import { lapsedSince, loadPrimeChat, PRIME_CHAT_TOOLS, ROOM_WAKE_NOTE, ROOM_WAKE_NOTE_FROM, withTurnWrappers, type ChatThread, type PrimeChat } from "../../src/durable/prime-chat.ts";
 import { guidelines, WRITING_SKILL } from "../../src/durable/prime-prompt.ts";
 import { ChatDoc } from "../../src/durable/chat-doc.ts";
 import { threadRegistry } from "../../src/durable/registry.ts";
@@ -290,6 +291,39 @@ test("an input from before the cut-over keeps Prime's note byte for byte with or
     assert.equal(JSON.stringify(third.slice(0, second.length)), JSON.stringify(second), `tell_owner ${speaks}: nor does the next`);
     assert.deepEqual(partsOf(third.slice(first.length)).map(parts => parts.slice(1)), speaks ? [[ROOM_WAKE_NOTE], [ROOM_WAKE_NOTE]] : [[], []]);
   }
+});
+
+test("an input from before the cut-over gets the room's note from the thread's first cold request on, and every later warm request keeps that prefix (d10, 12-04)", () => {
+  const old = ROOM_WAKE_NOTE_FROM - 3 * 60_000;
+  const at = (message: Message, timestamp: number): Message => ({ ...message, timestamp });
+  const wake = userAt("[agent-message from child:fix the relay]\n\nThe relay is up again.", old);
+  const rows: Row[] = [
+    ["agent.message", { from: "w-1", via: "agent_message" }, wake],
+    ["pi.assistant", undefined, at(fauxAssistantMessage("ok"), old + 1)],
+    ["agent.message", { from: "board", via: "check-in" }, userAt("Check-in: read the board.", ROOM_WAKE_NOTE_FROM + 60_000)],
+  ];
+  const system = toolList("read", "tell_owner");
+  const request = (list: readonly Row[], now: number) => {
+    const view = viewOf(list);
+    return withTurnWrappers([system, ...view.messages], view, now);
+  };
+  const firstNote = (messages: readonly Message[]) => partsOf(messages)[0]!.slice(1);
+  // Warm: the newest assistant message is under COLD_MS old, so the old input keeps Prime's note and the cached bytes.
+  const warmAt = old + 1 + COLD_MS - 1;
+  assert.deepEqual(firstNote(request(rows, warmAt)), [WAKE_NOTE]);
+  assert.equal(lapsedSince(viewOf(rows).messages, warmAt, ROOM_WAKE_NOTE_FROM), false);
+  // Cold: this request writes its whole prefix anyway, so the old input moves to the room's note.
+  const coldNow = old + 1 + COLD_MS;
+  const cold = request(rows, coldNow);
+  assert.deepEqual(firstNote(cold), [ROOM_WAKE_NOTE]);
+  // The next request is warm again and finds the cold request's answer, so it keeps the room's note and the cold request's bytes as its prefix.
+  const after: Row[] = [...rows, ["pi.assistant", undefined, at(fauxAssistantMessage("done"), coldNow)], ["pi.user", undefined, userAt("And now?", coldNow + 60_000)]];
+  const warm = request(after, coldNow + 2 * 60_000);
+  assert.equal(JSON.stringify(warm.slice(0, cold.length)), JSON.stringify(cold));
+  // A gap of COLD_MS that ended before the cut-over was a lapse under the old code, so it moves nothing.
+  const early: Row[] = [["pi.assistant", undefined, at(fauxAssistantMessage("hi"), old - COLD_MS - 10)], ...rows];
+  assert.equal(lapsedSince(viewOf(early).messages, warmAt, ROOM_WAKE_NOTE_FROM), false);
+  assert.deepEqual(firstNote(request(early, warmAt)), [WAKE_NOTE]);
 });
 
 test("tell_owner sends on the owner's turn, refuses a call with no why on a check-in and holds an update there, as Prime's guard does", async () => {

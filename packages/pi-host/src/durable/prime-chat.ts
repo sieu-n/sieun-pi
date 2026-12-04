@@ -60,7 +60,7 @@ import { boardLimitFlag } from "../../../../legacy/prime/user-history/src/shared
 import type { ChatBoard, PlanItem, ThreadMessage } from "../../../../legacy/prime/user-history/src/shared/types.ts";
 import { SEARCH_HISTORY_TOOL } from "../../../pi-history/src/pi/index.ts";
 import { threadAgent, type AgentRef } from "./agent-profile.ts";
-import { leanHistory } from "./cache-shape.ts";
+import { COLD_MS, coldAt, leanHistory } from "./cache-shape.ts";
 import { roundEndsTurn, TOLD, toldText } from "./turn-end.ts";
 import { shipImages } from "./local-images.ts";
 import { speak } from "./speak.ts";
@@ -186,23 +186,42 @@ function fromPrime(message: { role: string; customType?: unknown }): Message {
 export const ROOM_WAKE_NOTE = "[not from the owner: call tell_owner only with why done, answer, decision or blocker, and about set. End the turn with no text.]";
 
 /**
- * An input stamped before this time keeps Prime's note in every thread, so a context that was sent before this code ran keeps its bytes and
- * its cached prefix (c41). The notes are added at each request, so a new text on stored inputs would make the next request of every warm
- * thread write its context again from the first such input: 2.34 M tokens and $19.43 over the 24 threads warm on us-metal02 at 00:46Z 11-30
- * (`python3 ~/work/p467-wrappers/cutover_cost.py`). An earlier input leaves with its context's next compaction. Delete this constant and
- * the branch that reads it once no thread's context holds an input from before it.
+ * An input stamped before this time keeps Prime's note until its thread's first cold request after it (`lapsedSince`), so a context that
+ * was sent before this code ran keeps its bytes and its cached prefix while the cache is warm (c41). The notes are added at each request, so
+ * a new text on stored inputs would make the next request of every warm thread write its context again from the first such input: 2.34 M
+ * tokens and $19.43 over the 24 threads warm on us-metal02 at 00:46Z 11-30 (`python3 ~/work/p467-wrappers/cutover_cost.py`). A cold request
+ * writes its whole prefix anyway, so it moves the old inputs to the room's note at no extra cost. Prime's note names base-prompt lines that a
+ * comm thread's prompt no longer has, and 83 of the 89 comm roots got their first input before this time (d10, 12-04). An earlier input
+ * also leaves with its context's next compaction. Delete this constant and the branch that reads it once no thread's context holds an input
+ * from before it.
  */
 export const ROOM_WAKE_NOTE_FROM = Date.UTC(2026, 10, 30, 3, 0);
+
+/**
+ * Whether a request at `now` over `messages` comes at or after a cold request (`coldAt`) made at `from` or later: this one is cold, or an
+ * assistant message stamped at `from` or later followed the one before it by COLD_MS or more. The answer reads only the transcript and the
+ * clock, so once a cold request has turned it true, every later request finds that request's assistant message and keeps it true.
+ */
+export function lapsedSince(messages: readonly Message[], now: number, from: number): boolean {
+  if (now >= from && coldAt(messages, now)) return true;
+  let last: number | undefined;
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    if (last !== undefined && message.timestamp >= from && message.timestamp - last >= COLD_MS) return true;
+    last = message.timestamp;
+  }
+  return false;
+}
 
 type Shaped = { role: string; content?: unknown; timestamp?: unknown };
 
 /**
  * A wake's note in a durable thread. `plain` is the message before Prime's `withWakeNotes` and `noted` after it, which is the same object
- * unless the message is a wake. A wake from before `ROOM_WAKE_NOTE_FROM` keeps Prime's note. A later one gets `ROOM_WAKE_NOTE` when the
- * thread can call tell_owner and no note when it cannot, such as a work thread's root.
+ * unless the message is a wake. A wake from before `ROOM_WAKE_NOTE_FROM` keeps Prime's note until the thread's cache has lapsed since then
+ * (`lapsed`). Any other wake gets `ROOM_WAKE_NOTE` when the thread can call tell_owner and no note when it cannot, such as a work thread's root.
  */
-function wakeNote<M extends Shaped>(plain: M, noted: M, speaks: boolean): M {
-  if (noted === plain || (typeof plain.timestamp === "number" && plain.timestamp < ROOM_WAKE_NOTE_FROM)) return noted;
+function wakeNote<M extends Shaped>(plain: M, noted: M, speaks: boolean, lapsed: boolean): M {
+  if (noted === plain || (!lapsed && typeof plain.timestamp === "number" && plain.timestamp < ROOM_WAKE_NOTE_FROM)) return noted;
   if (!speaks) return plain;
   const note = { type: "text", text: ROOM_WAKE_NOTE };
   return { ...plain, content: typeof plain.content === "string" ? [{ type: "text", text: plain.content }, note] : [...plain.content as unknown[], note] };
@@ -214,12 +233,13 @@ function wakeNote<M extends Shaped>(plain: M, noted: M, speaks: boolean): M {
  * context hook applies them in. Whether the thread can call tell_owner is read from the tool list the messages carry. Each note depends only on
  * its own message and that list, so the cached prefix holds. Without a view of the entries, every user message counts as the owner's.
  */
-export function withTurnWrappers(messages: readonly Message[], view: ContextView | undefined): Message[] {
+export function withTurnWrappers(messages: readonly Message[], view: ContextView | undefined, now: number = Date.now()): Message[] {
   const by = view ? origins(view) : new Map<string, Origin>();
   const shaped: Shaped[] = messages.map(message => toPrime(message, by.get(keyOf(message))));
   const owned: Shaped[] = withMessageIds(shaped) ?? shaped;
   const speaks = getCurrentTools(messages as never).some(tool => tool.name === TELL_OWNER_TOOL);
-  const woken = (withWakeNotes(owned) ?? owned).map((noted, index) => wakeNote(owned[index]!, noted, speaks));
+  const lapsed = lapsedSince(messages, now, ROOM_WAKE_NOTE_FROM);
+  const woken = (withWakeNotes(owned) ?? owned).map((noted, index) => wakeNote(owned[index]!, noted, speaks, lapsed));
   return woken.map(fromPrime).map(roomIds);
 }
 
@@ -475,9 +495,10 @@ export function primeChat(chat: PrimeChat, thread: ChatThread): Extension {
         } catch (error) {
           thread.log?.(`turn wrappers read no entries: ${error instanceof Error ? error.message : String(error)}`);
         }
-        const wrapped = withTurnWrappers(messages, view);
+        const now = Date.now();
+        const wrapped = withTurnWrappers(messages, view, now);
         // A comm thread's earlier turns lose what its next post never uses once the cache lapsed (`leanHistory`).
-        return { messages: (await threadAgent(api, context))?.role === "comm" ? [...leanHistory(wrapped, Date.now())] : wrapped };
+        return { messages: (await threadAgent(api, context))?.role === "comm" ? [...leanHistory(wrapped, now)] : wrapped };
       },
     })],
   });
