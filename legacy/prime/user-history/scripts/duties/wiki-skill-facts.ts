@@ -339,10 +339,10 @@ export function dataTokens(html: string): [DataKind, string][] {
 /** Whether a page fact is the Wiki dream's to count: a path under the folders its stale check reads. */
 export const dreamOwns = (doc: Pick<Doc, "kind">, fact: Fact): boolean => doc.kind === "page" && fact.kind === "path" && DREAM_PREFIX.test(fact.ref);
 
-/** The curated pages under `content/apps`, `content/domains` and `content/projects`, with no dot, data or assets folder, as wiki-health.mjs walks them. */
-export async function listCuratedPages(content: string): Promise<string[]> {
+/** The curated pages under each of `spaces` (by default `content/apps`, `content/domains` and `content/projects`), with no dot, data or assets folder, as wiki-health.mjs walks them. */
+export async function listCuratedPages(content: string, spaces: readonly string[] = ["apps", "domains", "projects"]): Promise<string[]> {
   const files: string[] = [];
-  for (const space of ["apps", "domains", "projects"]) {
+  for (const space of spaces) {
     const entries = await readdir(join(content, space), { recursive: true, withFileTypes: true });
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith(".html") || entry.name.startsWith(".")) continue;
