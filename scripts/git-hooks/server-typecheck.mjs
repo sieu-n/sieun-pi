@@ -5,6 +5,8 @@
 // It checks the pushed commit and copies no repo (c193): every file of the program that the commit tracks reads as the commit holds it, and a file it lacks does not exist.
 // On 12-02 23:12 KST an earlier version read files the commit shared with the tree from disk, and another job's save during the check failed a clean push.
 // It runs only when the pushed commits change a file of that program, a TypeScript file they delete, or the tsconfig.
+// When they change a file of the program or a module of scripts/, such as release-apps-chat.mjs, it also refuses a tip whose program holds a repo file that the
+// commit's own archivePaths leaves out of the release copy (release-archive.mjs), as 8dd388bc4 did with unit-bind.ts on 12-04.
 // Each run stores every path the compiler asked about and the result, keyed by a hash of those paths at the commit. A push whose
 // commit hashes the same reuses the result in seconds: on 12-03 four pushes of one job lost the race to main while the check ran,
 // and the job then pushed with --no-verify.
@@ -16,6 +18,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pushedCommits } from "./mass-delete.mjs";
+import { gapRefusal, RELEASE_SCRIPT, releaseGaps } from "./release-archive.mjs";
 
 export const TSCONFIG = "apps/chat/server/tsconfig.json";
 const hooks = path.dirname(fileURLToPath(import.meta.url));
@@ -246,10 +249,11 @@ const refusal = (tip, result) => [
 ].join("\n");
 
 /**
- * The verdict for one pushed tip: a refusal, or null when it passes or the push touches no file of the program, and a one-line note.
+ * The type check's verdict for one pushed tip: a refusal, or null when it passes or the push touches no file of the program, a one-line note,
+ * and the program's repo files when the push changes a TypeScript or JSON file.
  * A past check whose paths hash the same at `tip` answers in seconds; otherwise the program is built from the commit as before.
  */
-export function checkTip(cwd, tip, changed) {
+function typeCheckTip(cwd, tip, changed) {
   const relevant = changed.filter((file) => MAYBE_TS.test(file));
   if (relevant.length === 0) return { refusal: null, note: "pre-push: no type check, because the push changes no TypeScript or JSON file" };
   const view = commitView(cwd, tip);
@@ -258,12 +262,12 @@ export function checkTip(cwd, tip, changed) {
   const past = readRecords(store).find((record) => record.digest === inputsDigest(view, record.probes));
   if (past) {
     const read = new Set(past.probes.filter((probe) => probe[0] === "f" && probe.startsWith(`f${cwd}${path.sep}`)).map((probe) => path.relative(cwd, probe.slice(1))));
-    if (!relevant.some((file) => file === TSCONFIG || read.has(file))) return { refusal: null, note: `pre-push: no type check, because the push changes none of the ${compiles(past.files.length)}` };
+    if (!relevant.some((file) => file === TSCONFIG || read.has(file))) return { refusal: null, note: `pre-push: no type check, because the push changes none of the ${compiles(past.files.length)}`, files: past.files };
     if (past.result) {
       const same = `the ${compiles(past.files.length)} hold the same bytes as at ${past.commit.slice(0, 9)}, checked before`;
       return past.result.count === 0
-        ? { refusal: null, note: `pre-push: type check passed from cache, because ${same}` }
-        : { refusal: refusal(tip, past.result), note: `pre-push: type check failed from cache, because ${same}` };
+        ? { refusal: null, note: `pre-push: type check passed from cache, because ${same}`, files: past.files }
+        : { refusal: refusal(tip, past.result), note: `pre-push: type check failed from cache, because ${same}`, files: past.files };
     }
   }
   const probes = new Set();
@@ -278,20 +282,41 @@ export function checkTip(cwd, tip, changed) {
   }
   const sorted = [...probes].sort();
   saveRecord(store, { digest: inputsDigest(view, sorted), commit: tip, probes: sorted, files, result });
-  if (result === null) return { refusal: null, note: `pre-push: no type check, because the push changes none of the ${compiles(files.length)}` };
-  return { refusal: result.count === 0 ? null : refusal(tip, result), note: null };
+  if (result === null) return { refusal: null, note: `pre-push: no type check, because the push changes none of the ${compiles(files.length)}`, files };
+  return { refusal: result.count === 0 ? null : refusal(tip, result), note: null, files };
 }
 
-/** Every refusal for the push: one typecheck of each pushed tip. */
-export function checkPush(cwd, input) {
+/**
+ * The verdict for one pushed tip: the type check's, then, when the push changes a file of the program or a module of scripts/, whether the
+ * chat app release copies every repo file of the program (release-archive.mjs). Each refusal is its own entry.
+ */
+export async function checkTip(cwd, tip, changed) {
+  const typed = typeCheckTip(cwd, tip, changed);
+  const refusals = typed.refusal ? [typed.refusal] : [];
+  const notes = typed.note ? [typed.note] : [];
+  if (typed.files) {
+    const program = new Set(typed.files);
+    // The list is code in scripts/release-apps-chat.mjs, which may read it from a module beside it.
+    if (changed.some((file) => program.has(file) || /^scripts\/[^/]+\.mjs$/.test(file))) {
+      const missing = await releaseGaps(cwd, tip, typed.files);
+      if (missing === null) notes.push(`pre-push: no release copy check, because ${tip.slice(0, 9)} has no archivePaths in ${RELEASE_SCRIPT}`);
+      else if (missing.length > 0) refusals.push(gapRefusal(tip, missing));
+      else notes.push(`pre-push: the chat app release copies all ${compiles(typed.files.length)}`);
+    }
+  }
+  return { refusals, notes };
+}
+
+/** Every refusal for the push: one typecheck and one release copy check of each pushed tip. */
+export async function checkPush(cwd, input) {
   const problems = [];
   for (const line of input.split("\n").filter(Boolean)) {
     const tip = line.split(" ")[1];
     if (!tip || /^0+$/.test(tip)) continue;
     const changed = rangePaths(cwd, pushedCommits(cwd, line));
-    const { refusal, note } = checkTip(cwd, tip, changed);
-    if (note) process.stderr.write(`${note}\n`);
-    if (refusal) problems.push(refusal);
+    const { refusals, notes } = await checkTip(cwd, tip, changed);
+    for (const note of notes) process.stderr.write(`${note}\n`);
+    problems.push(...refusals);
   }
   return problems;
 }
@@ -299,7 +324,7 @@ export function checkPush(cwd, input) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     const cwd = git(["rev-parse", "--show-toplevel"], process.cwd()).trim();
-    const problems = checkPush(cwd, readFileSync(0, "utf8"));
+    const problems = await checkPush(cwd, readFileSync(0, "utf8"));
     if (problems.length > 0) {
       process.stderr.write(problems.join("\n"));
       process.exitCode = 1;

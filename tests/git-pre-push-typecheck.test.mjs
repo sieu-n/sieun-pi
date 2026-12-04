@@ -260,3 +260,83 @@ test("pre-push reuses a failure with its error lines and still refuses the rebui
   assert.match(result.stderr, /apps\/chat\/server\/port\.ts\(1,14\): error TS2322/);
   assert.equal(r.remoteHead(), before);
 });
+
+// On 12-04 8dd388bc4 added packages/pi-host/src/durable/unit-bind.ts, which fence-net.ts imports, and every chat app release failed its
+// type check with TS2307 until 8b621675a added it to archivePaths, because the release copies only the paths that list names.
+// The fixture's release script imports its list from a sibling module, as the real one imports its checks, to show both read from the commit.
+const RELEASE = 'import { LISTED } from "./release-list.mjs";\nexport const archivePaths = () => ["apps/chat", ...LISTED];\n';
+const list = (...paths) => `export const LISTED = ${JSON.stringify(paths)};\n`;
+const FENCE_NET = 'import { fence } from "../../../packages/lib/fence.ts";\nexport const net: number = fence;\n';
+const BIND = "export const bind: number = 1;\n";
+const FENCE_BOUND = 'import { bind } from "./bind.ts";\nexport const fence: number = bind;\n';
+const GAP = /pre-push: refused \w+, because apps\/chat's server typecheck compiles 1 file that the chat app release does not copy/;
+
+function released(t) {
+  const r = repo(t);
+  const sha = r.privateCommit({
+    "scripts/release-apps-chat.mjs": RELEASE,
+    "scripts/release-list.mjs": list("packages/lib/fence.ts", "packages/shared"),
+    "packages/lib/fence.ts": "export const fence: number = 1;\n",
+    "apps/chat/server/net.ts": FENCE_NET,
+  }, "feat(apps/chat): net reads the fence");
+  const result = r.push(sha);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /pre-push: the chat app release copies all 3 files apps\/chat\/server\/tsconfig\.json compiles/);
+  r.git(["fetch", "-q", "origin"]);
+  r.git(["reset", "-q", "--hard", "origin/main"]);
+  return r;
+}
+
+test("pre-push refuses a tip whose server program imports a file its own release list leaves out, as 8dd388bc4 did", async (t) => {
+  await t.test("a new import outside the list is refused, naming the file and the list, while the working tree's list holds it", (t) => {
+    const r = released(t);
+    r.write("scripts/release-list.mjs", list("packages/lib/fence.ts", "packages/lib/bind.ts", "packages/shared"));
+    const before = r.remoteHead();
+    const sha = r.privateCommit({ "packages/lib/bind.ts": BIND, "packages/lib/fence.ts": FENCE_BOUND }, "feat(lib): fence takes bind");
+    const result = r.push(sha);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, GAP);
+    assert.match(result.stderr, /\n  packages\/lib\/bind\.ts\nAdd each file to archivePaths in scripts\/release-apps-chat\.mjs, in the same commit\./);
+    assert.equal(r.remoteHead(), before);
+  });
+  await t.test("the same change passes when the commit adds the file to its list, as 8b621675a did, while the working tree's list lacks it", (t) => {
+    const r = released(t);
+    const sha = r.privateCommit({
+      "packages/lib/bind.ts": BIND,
+      "packages/lib/fence.ts": FENCE_BOUND,
+      "scripts/release-list.mjs": list("packages/lib/fence.ts", "packages/lib/bind.ts", "packages/shared"),
+    }, "feat(lib): fence takes bind, and the release copies it");
+    const result = r.push(sha);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /pre-push: the chat app release copies all 4 files/);
+    assert.equal(r.remoteHead(), sha);
+  });
+  await t.test("a new import inside a listed folder passes", (t) => {
+    const r = released(t);
+    const sha = r.privateCommit({
+      "packages/shared/name.ts": 'export const name: string = "chat";\n',
+      "apps/chat/server/name.ts": 'import { name } from "../../../packages/shared/name.ts";\nexport const title: string = name;\n',
+    }, "feat(apps/chat): title");
+    const result = r.push(sha);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(r.remoteHead(), sha);
+  });
+  await t.test("a push that only drops a needed path from the list is refused, though it changes no file the type check compiles", (t) => {
+    const r = released(t);
+    const sha = r.privateCommit({ "scripts/release-list.mjs": list("packages/shared") }, "chore(release): shorter list");
+    const result = r.push(sha);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, GAP);
+    assert.match(result.stderr, /\n  packages\/lib\/fence\.ts\n/);
+  });
+  await t.test("a push that changes no file of the program and no module of scripts/ runs no release copy check", (t) => {
+    const r = released(t);
+    for (const files of [{ "README.md": "# fixture\n\nMore words.\n" }, { "tools/other.ts": "export const a = 1;\n" }]) {
+      const sha = r.privateCommit(files, "chore: other files");
+      const result = r.push(sha);
+      assert.equal(result.status, 0, result.stderr);
+      assert.doesNotMatch(result.stderr, /release copies|release copy/);
+      r.git(["fetch", "-q", "origin"]);
+    }
+  });
+});
