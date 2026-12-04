@@ -404,8 +404,8 @@ export interface MacResult extends Pick<PrecheckOutput, "lastEventAt" | "windowM
  * Reads the Mac over ssh (or in place when this run is on the Mac). ssh exits 255 when it cannot reach the host, which is a sleeping or
  * offline Mac: that sets mac_unreachable and leaves mac_servers_not_answering unmeasured. An ssh that exec's 30 s timeout killed counts the
  * same, because 5 of ops guy's 154 d1 runs read mac_read that way while the Mac slept. mac_unusable_min comes from the watch lines either way.
- * When the Mac also answers no tailscale ping, the run flags it `host_away`, so the Prime chat's runner reruns it once the Mac is back; sw
- * factory's runner (apps/chat), where devops guy's d12 runs since 11-26, has no such rerun, so measureUptime keeps the last read. Since
+ * When the Mac also answers no tailscale ping, the run flags it `host_away`, so the runner reruns it once the Mac is back (sw factory's
+ * `hostBackDue` since 12-05), and measureUptime keeps the last read for the Mac servers light until then. Since
  * c97f586c (11-02) a run that leaves a counted metric unmeasured reads error, and ops guy's d1 left mac_servers_not_answering unmeasured on
  * every run the Mac slept through with no host_away item, so those runs read error with no host-back rerun.
  * `crawler` is the store box's crawler-v3 state from measureStoreBox, which tells a stopped crawler from a down one.
@@ -698,7 +698,7 @@ export async function measureUptime(deps: UptimeDeps, previous: UptimeState | un
   const macRead: MacLastRead | undefined = typeof macMetrics.mac_servers_not_answering === "number" ? { at, down: macMetrics.mac_servers_not_answering } : previous?.mac;
   if (typeof macMetrics.mac_servers_not_answering !== "number") {
     flagged.push({ at, kind: "mac_unread", excerpt: macRead
-      ? `Mac dev servers were last read at ${new Date(macRead.at).toISOString()} (${macRead.down} not answering); sw factory starts no rerun when the Mac wakes, so they stay unread until a scheduled or hand run finds it awake`
+      ? `Mac dev servers were last read at ${new Date(macRead.at).toISOString()} (${macRead.down} not answering); the runner reruns this duty once the Mac is back`
       : "Mac dev servers: no run on record read them" });
   }
   const storeResult = await store;

@@ -324,7 +324,7 @@ test("a run keeps the Mac's last read in its state: a read sets it, and a run th
   const before = Date.parse("2026-11-28T17:14:43+09:00");
   const asleep = await measureUptime(deps(false), { restarts: {}, mac: { at: before, down: 0 } });
   assert.deepEqual(asleep.state?.mac, { at: before, down: 0 });
-  assert.match(asleep.output.flagged?.find(item => item.kind === "mac_unread")?.excerpt ?? "", /^Mac dev servers were last read at 2026-11-28T08:14:43.000Z \(0 not answering\)/);
+  assert.match(asleep.output.flagged?.find(item => item.kind === "mac_unread")?.excerpt ?? "", /^Mac dev servers were last read at 2026-11-28T08:14:43.000Z \(0 not answering\); the runner reruns this duty once the Mac is back$/);
   assert.equal(uptimeLights(asleep.output, at)[2]!.color, "red");
   const never = await measureUptime(deps(false), undefined);
   assert.equal(never.output.macLastRead, undefined);
