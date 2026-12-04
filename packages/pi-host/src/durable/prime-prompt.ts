@@ -51,6 +51,7 @@ import { digestFlags, digestPrefix, HarnessDigestDoc, keptDeliveries, queryText,
 import { follower, holdsUpdates, UPDATED_SECTIONS, updateSection } from "./section-updates.ts";
 import { getGlobalHarnessStateDir, HARNESS_DIGEST_SUFFIX } from "./vendor/prime-harness.ts";
 import { ledgerRead } from "./own-ledger.ts";
+import { jobDefaults } from "./models.ts";
 
 /**
  * Which tools Prime's builder is told the session has. It gates the REPL parts of Prime's text on `ipython`.
@@ -430,6 +431,44 @@ const COMM_CUTS: readonly BaseCut[] = [
     when: at => ipythonOnly(at) && at.skills.some(skill => !skill.disableModelInvocation && skill.python?.importName === "refine") },
 ];
 
+/**
+ * Prime's base prompt sentences that are false in pi-host, each swapped whole for what pi-host does, and each throwing when Prime's words
+ * are gone, as a cut does. Prime's child inherits its parent's model, while pi-host starts every job on the host's job default whatever
+ * its parent runs (`rlm.ts`, models.ts `jobDefaults`): agent factory's jobs made 218 spawns with no `model=` from 12-01 to 12-04, and
+ * each one ran Opus 5.5 high under a Fable 5.2 thread whose prompt said it would inherit Fable. Prime's memory calls are local to a session,
+ * while in an agent's thread they write to the agent's store, which every thread and job of the agent reads (`agentHarnessDir`), as its
+ * digest says (d10, 12-04, ~/work/d10-261204/job-agent-factory.md findings 3 and 7). A Prime chat keeps Prime's memory line, since its
+ * store is its own. A warm context that still shows Prime's sentence keeps it until it moves, as `baseCuts` keeps a line.
+ */
+export const SPAWN_MODEL_LINE = "A child inherits your model. If a different model is explicitly requested, use `await rlm.find_models(...)` and an exact returned " +
+  "selector. An unavailable requested model fails spawn; decide whether to retry or omit `model`. Children also inherit your thinking level; " +
+  "the `thinking` option overrides it with any level the resolved child model supports, and an unsupported level fails spawn.";
+export const MEMORY_SCOPE_LINE = "CRUD calls are local to this Prime Agent session by default:";
+interface BaseSwap { from: string; to: string }
+
+export function baseSwaps(input: Pick<PrimePromptInput, "agentDir" | "agent" | "comm" | "spawns" | "shownBase">, tools: readonly string[]): readonly BaseSwap[] {
+  if (!tools.includes("ipython")) return [];
+  const { model, thinkingLevel } = jobDefaults(input.agentDir);
+  const swaps: BaseSwap[] = [
+    // Prime writes the spawn paragraph only when the builder's `allowRecursion` is set (`primePromptParts`).
+    ...!input.comm && (input.spawns ?? true) ? [{ from: SPAWN_MODEL_LINE, to: `A child starts on this host's job default, \`${model.provider}/${model.modelId}\` at ` +
+      `${thinkingLevel} thinking, whatever model you run. To start it on another model, pass \`model\` an exact selector from ` +
+      "`await rlm.find_models(...)`, and pass `thinking` to change the level. A model the catalog lacks fails spawn." }] : [],
+    ...input.agent ? [{ from: MEMORY_SCOPE_LINE, to: "Calls without `global_=True` write to your agent's own memory, which all its threads and jobs read:" }] : [],
+  ];
+  const shown = input.shownBase;
+  return shown === undefined ? swaps : swaps.filter(swap => !shown.includes(swap.from));
+}
+
+/** `text` with each swap's `from` replaced by its `to`. */
+export function swapBase(text: string, swaps: readonly BaseSwap[]): string {
+  return swaps.reduce((out, { from, to }) => {
+    const start = out.indexOf(from);
+    if (start < 0) throw new Error(`prime-prompt: Prime's base prompt no longer holds "${from}"`);
+    return out.slice(0, start) + to + out.slice(start + from.length);
+  }, text);
+}
+
 /** The cuts of `input`'s base prompt: none for a Prime chat, a chat's job or a context that keeps its base prompt whole. */
 export function baseCuts(input: Pick<PrimePromptInput, "depth" | "comm" | "work" | "rootJob" | "keepBase" | "shownBase">): readonly BaseCut[] {
   if (input.depth !== 0 || input.keepBase) return [];
@@ -520,19 +559,23 @@ export async function primePromptParts(input: PrimePromptInput): Promise<PromptP
     contextFiles: [...input.comm ? commContextFiles(resources.contextFiles, input.agentDir, input.shownContext) : resources.contextFiles, ...input.agentBrief ? [input.agentBrief] : []],
     selectedTools: tools,
     promptGuidelines: guidelines(input),
-    // A comm thread's root gets no spawn guide and no MCP section (`commRoot`).
+    // A comm thread's root gets no spawn guide (`commRoot`).
     allowRecursion: !input.comm && (input.spawns ?? true),
     rlmDepth: input.depth,
     ...(input.depth > 0 ? { rlmParentAgent: input.spawnedBy || input.parentName || undefined } : {}),
-    genericMcpServers: input.comm ? [] : resources.mcpServers,
+    // No thread gets Prime's "Generic MCP Connections" section: it tells a thread to call `mcp.call_tool("aside", ...)`, which the
+    // aside-browser skill forbids, and jobs made 0 such calls in 3,203 from 11-20 to 12-03 (d10, ~/work/d10-261203/proposals.md).
+    genericMcpServers: [],
   };
   const full = prime.buildSystemPrompt(options);
   // Prime's text is built from every loaded skill, so the base prompt names each Python import the kernel has. The `skills` part then
   // lists what the thread's kind lists (`skill-lists.ts`): one list for a comm root, one for a work root, a job and a duty job.
   const listed = skillsListText(prime.formatSkillsForPrompt, resources.skills, { kind: input.comm ? "comm" : "work", agentDir: input.agentDir, bundled });
   const cuts = baseCuts(input);
-  // Both builds `ownLast` compares lose the same lines, so the lines that differ are still the thread's own.
-  const lean = (parts: PromptPart[]): PromptPart[] => cuts.length ? parts.map(part => part.key === "preamble" ? { ...part, text: cutBase(part.text, cuts, { tools, skills: resources.skills }) } : part) : parts;
+  const swaps = baseSwaps(input, tools);
+  // Both builds `ownLast` compares lose and swap the same lines, so the lines that differ are still the thread's own.
+  const lean = (parts: PromptPart[]): PromptPart[] => cuts.length || swaps.length
+    ? parts.map(part => part.key === "preamble" ? { ...part, text: swapBase(cutBase(part.text, cuts, { tools, skills: resources.skills }), swaps) } : part) : parts;
   const split = lean(splitParts(prime, options, full, tools)).flatMap((part): PromptPart[] =>
     part.key !== "skills" ? [part] : listed ? [{ ...part, text: listed, source: "prime-agent formatSkillsForPrompt over the loaded skills the thread's kind lists (skill-lists.ts)" }] : []);
   const other = { ...options, cwd: NO_THREAD, messagesPath: NO_THREAD, ...(input.depth > 0 ? { rlmParentAgent: NO_THREAD } : {}), contextFiles: input.agentBrief ? options.contextFiles.slice(0, -1) : options.contextFiles };

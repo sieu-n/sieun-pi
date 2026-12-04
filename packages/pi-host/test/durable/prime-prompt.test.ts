@@ -17,7 +17,7 @@ import { Harness, ROOT_CONVERSATION_ID, type EntryRecord } from "@earendil-works
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CHAT_BRIEF, jobReplyGuideline } from "../../../../legacy/prime/user-history/src/chat-brief.ts";
 import { PRIME_BASE_PROMPT } from "@sieun-pi/pi-family/preamble";
-import { baseCuts, conversationPromptInput, cutBase, EXTRA_SECTIONS, JOB_UNITS_LINE, PRIME_SECTIONS, primeModules, primePromptParts, primeSystemPrompt } from "../../src/durable/prime-prompt.ts";
+import { baseCuts, baseSwaps, conversationPromptInput, cutBase, EXTRA_SECTIONS, JOB_UNITS_LINE, MEMORY_SCOPE_LINE, PRIME_SECTIONS, primeModules, primePromptParts, primeSystemPrompt, SPAWN_MODEL_LINE, swapBase } from "../../src/durable/prime-prompt.ts";
 import { workInstructions } from "../../src/durable/agent-profile.ts";
 import { COMM_BRIEF } from "../../src/durable/room-post.ts";
 import { threadRegistry } from "../../src/durable/registry.ts";
@@ -59,13 +59,15 @@ test("the sections come in Prime's order, each with its source's text", async ()
   const f = fixture("order");
   const parts = await primePromptParts({ agentDir: f.agentDir, cwd: f.cwd, messagesPath: "/threads/t.sqlite", depth: 0, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir });
   // The fixture repo hides no skills, so it has no `repo-skills` part (job-brief-lines.test.ts covers one that does).
-  assert.deepEqual(parts.map(part => part.key), [...PRIME_SECTIONS, ...EXTRA_SECTIONS.filter(key => key !== "repo-skills")]);
+  // No thread gets Prime's MCP section, although the fixture's settings.json names an `aside` server.
+  assert.deepEqual(parts.map(part => part.key), [...PRIME_SECTIONS.filter(key => key !== "mcp"), ...EXTRA_SECTIONS.filter(key => key !== "repo-skills")]);
   const text = Object.fromEntries(parts.map(part => [part.key, part.text]));
   assert.ok(text.preamble!.startsWith(`${PRIME_BASE_PROMPT}\n\n`), "Prime's preamble opens the prompt, as Anthropic needs for a subscription token");
   assert.match(text.preamble!, new RegExp(`Working directory: ${f.cwd}\nConversation log: /threads/t.sqlite\nRecursive agent depth: 0\n`));
   assert.match(text.preamble!, /As the user-facing root agent/);
   assert.match(text.delegation!, /^# Delegating to sub-agents\n/);
-  assert.match(text.mcp!, /^# Generic MCP Connections\n[\s\S]*`aside`/);
+  assert.ok(text.preamble!.includes(OWN_MODEL_LINE), "a child's model is the host's job default, the fixture's fallback");
+  assert.ok(!text.preamble!.includes(SPAWN_MODEL_LINE));
   assert.equal(text.guidance, `# Additional Guidance\n\n${[...CHAT_BRIEF, `Work in poteto-mode: read ${join(f.agentDir, "skills/poteto-mode/SKILL.md")} before your first step.`].map(line => `- ${line}`).join("\n")}`);
   assert.equal(text.context, `# Project Context\n\nProject-specific instructions and guidelines:\n\n## ${join(f.agentDir, "AGENTS.md")}\n\n# Rules for every fixture session\n\n1. Read the unslop skill before your first prose.\n\n\n` +
     `## ${join(f.cwd, "AGENTS.md")}\n\n# Repo rules\n\nRun npm test before a commit.\n\n\n`);
@@ -87,20 +89,26 @@ test("the Prime sections are byte for byte what prime-agent's buildSystemPrompt 
   const order = directoryOrder(join(f.agentDir, "skills"));
   const skills = [...loader.getSkills().skills].sort((a, b) => order.indexOf(a.filePath) - order.indexOf(b.filePath));
   const persona = `Work in poteto-mode: read ${join(f.agentDir, "skills/poteto-mode/SKILL.md")} before your first step.`;
-  const common = { cwd: f.cwd, messagesPath: "/threads/t.sqlite", skills, contextFiles: loader.getAgentsFiles().agentsFiles, allowRecursion: true, genericMcpServers: ["aside"] };
+  const common = { cwd: f.cwd, messagesPath: "/threads/t.sqlite", skills, contextFiles: loader.getAgentsFiles().agentsFiles, allowRecursion: true, genericMcpServers: [] };
   // A Prime browser chat: its active tools, the brief and the poteto-mode line as promptGuidelines, depth 0.
   const chat = prime.buildSystemPrompt({ ...common, selectedTools: ["ipython", "search_history", "chat_board", "tell_owner", "correction_add", "poteto_mode"],
     promptGuidelines: [...CHAT_BRIEF, persona], rlmDepth: 0 });
-  assert.equal(await primeSystemPrompt({ agentDir: f.agentDir, cwd: f.cwd, messagesPath: "/threads/t.sqlite", depth: 0, bundledSkillsDir: f.bundled }), chat);
+  // pi-host's one change is the sentence on a child's model (`baseSwaps`); a thread with no agent keeps Prime's memory line.
+  assert.equal(await primeSystemPrompt({ agentDir: f.agentDir, cwd: f.cwd, messagesPath: "/threads/t.sqlite", depth: 0, bundledSkillsDir: f.bundled }), chat.replace(SPAWN_MODEL_LINE, OWN_MODEL_LINE));
   // A chat's job: a depth 1 child with job_reply and poteto-mode, and pi-host's line on the units and containers its end stops (p481).
   const job = prime.buildSystemPrompt({ ...common, selectedTools: ["ipython", "job_reply", "poteto_mode"], rlmDepth: 1, rlmParentAgent: "fixture chat",
     promptGuidelines: [...jobReplyGuideline({ chat: "fixture chat", root: false }, "t-1"), JOB_UNITS_LINE, persona] });
-  assert.equal(await primeSystemPrompt({ agentDir: f.agentDir, cwd: f.cwd, messagesPath: "/threads/t.sqlite", depth: 1, parentName: "fixture chat", session: "t-1", bundledSkillsDir: f.bundled }), job);
+  assert.equal(await primeSystemPrompt({ agentDir: f.agentDir, cwd: f.cwd, messagesPath: "/threads/t.sqlite", depth: 1, parentName: "fixture chat", session: "t-1", bundledSkillsDir: f.bundled }), job.replace(SPAWN_MODEL_LINE, OWN_MODEL_LINE));
   // The pi tool set: Prime's builder leaves out its REPL parts, as for a Prime session without ipython.
   const piTools = prime.buildSystemPrompt({ ...common, selectedTools: ["read", "bash", "edit", "write"], promptGuidelines: [...CHAT_BRIEF, persona], rlmDepth: 0 });
   assert.equal(await primeSystemPrompt({ agentDir: f.agentDir, cwd: f.cwd, messagesPath: "/threads/t.sqlite", depth: 0, bundledSkillsDir: f.bundled, tools: "pi" }), piTools);
   assert.doesNotMatch(piTools, /The `ipython` tool is a persistent Python REPL/);
 });
+
+/** The sentence `baseSwaps` puts in place of Prime's SPAWN_MODEL_LINE, for the fixture, whose settings.json names no default model. */
+const OWN_MODEL_LINE = "A child starts on this host's job default, `anthropic/claude-opus-5-5` at high thinking, whatever model you run. To start it on " +
+  "another model, pass `model` an exact selector from `await rlm.find_models(...)`, and pass `thinking` to change the level. A model the catalog lacks fails spawn.";
+const OWN_MEMORY_LINE = "Calls without `global_=True` write to your agent's own memory, which all its threads and jobs read:";
 
 /** Prime's base prompt lines `baseCuts` takes out of an agent's roots, which a Prime chat keeps. */
 const FINAL_ANSWER = "When you are done, stop calling tools and state your final answer.";
@@ -129,7 +137,8 @@ test("a comm root gets its own brief with no poteto-mode line, no spawn guide an
   const chat = await keyed(base);
   const comm = await keyed({ ...base, comm: true, brief: COMM_BRIEF });
   const SPAWN_GUIDE = /An `rlm` object is already in your global namespace|rlm\.list_subagents|rlm\.delete_subagent|rlm\.find_models/;
-  assert.ok(chat.delegation && chat.mcp);
+  assert.ok(chat.delegation);
+  assert.equal(chat.mcp, undefined);
   assert.match(chat.preamble!, SPAWN_GUIDE);
   assert.match(chat.guidance!, /Work in poteto-mode/);
   assert.equal(comm.delegation, undefined);
@@ -181,7 +190,8 @@ test("a work root and a root job go without Prime's progress paragraph and keep 
   const chat = await preamble(base);
   for (const lean of [await preamble({ ...base, work: true }), await preamble({ ...base, rootJob: true, agent: "keeper", session: "t-0" })]) {
     assert.doesNotMatch(lean, PROGRESS);
-    assert.equal(lean, chat.replace(PROGRESS, "").replace("\n\n\n\n", "\n\n"), "only the paragraph and its blank line go");
+    // The root job names its agent, so its memory line is pi-host's (`baseSwaps`).
+    assert.equal(lean.replace(OWN_MEMORY_LINE, MEMORY_SCOPE_LINE), chat.replace(PROGRESS, "").replace("\n\n\n\n", "\n\n"), "only the paragraph and its blank line go");
     assert.ok(lean.includes(FINAL_ANSWER));
     assert.match(lean, EDIT_LINE);
     assert.match(lean, CREATE_SESSION);
@@ -208,6 +218,27 @@ test("a cut throws when Prime's words are gone, so a change of Prime's text fail
   const warm = baseCuts({ depth: 0, comm: true, shownBase: "x\nWhen delegation is available and useful, assign ...\n" }).map(cut => cut.from);
   assert.ok(!warm.includes("\nWhen delegation is available and useful"));
   assert.equal(warm.length, cuts.length - 1);
+});
+
+test("a swap puts pi-host's sentence in place of Prime's false one, throws when Prime's words are gone, and waits in a warm context that shows Prime's", async () => {
+  const f = fixture("swaps");
+  const base = { agentDir: f.agentDir, cwd: f.cwd, messagesPath: "/threads/t.sqlite", depth: 0, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir };
+  const preamble = async (input: Parameters<typeof primePromptParts>[0]) => (await primePromptParts(input)).find(part => part.key === "preamble")!.text;
+  const work = await preamble({ ...base, work: true, agent: "keeper" });
+  assert.ok(work.includes(OWN_MODEL_LINE) && work.includes(OWN_MEMORY_LINE), "an agent's root reads both of pi-host's sentences");
+  assert.ok(!work.includes(SPAWN_MODEL_LINE) && !work.includes(MEMORY_SCOPE_LINE));
+  const job = await preamble({ ...base, depth: 1, parentName: "keeper work", session: "t-1", agent: "keeper" });
+  assert.ok(job.includes(OWN_MODEL_LINE) && job.includes(OWN_MEMORY_LINE), "and so does its job");
+  const comm = await preamble({ ...base, comm: true, brief: COMM_BRIEF, agent: "keeper" });
+  assert.ok(comm.includes(OWN_MEMORY_LINE) && !comm.includes("A child starts on"), "a comm root has no spawn paragraph, so only the memory line changes");
+  const chat = await preamble(base);
+  assert.ok(chat.includes(MEMORY_SCOPE_LINE) && !chat.includes(OWN_MEMORY_LINE), "a thread with no agent keeps Prime's memory line");
+  assert.ok(!(await preamble({ ...base, depth: 1, parentName: "x", session: "t-1", spawns: false })).includes("A child starts on"), "a job at the depth limit has no spawn paragraph");
+  // A warm context keeps the sentence its base prompt still shows until it moves, and gets one it was already given.
+  const warm = baseSwaps({ agentDir: f.agentDir, agent: "keeper", shownBase: `x\n${SPAWN_MODEL_LINE}\n${OWN_MEMORY_LINE}` }, ["ipython"]);
+  assert.deepEqual(warm.map(swap => swap.from), [MEMORY_SCOPE_LINE]);
+  assert.deepEqual(baseSwaps({ agentDir: f.agentDir, agent: "keeper" }, ["read", "bash"]), [], "Prime writes neither sentence without the REPL");
+  assert.throws(() => swapBase("Use simplified technical English by default.", baseSwaps({ agentDir: f.agentDir }, ["ipython"])), /no longer holds "A child inherits your model/);
 });
 
 const systemEntries = (entries: readonly EntryRecord[]) => entries.filter(entry => entry.kind === "pi.system").map(entry => (entry.model?.[0] as { sections?: Record<string, string | null> }).sections ?? {});
@@ -329,7 +360,8 @@ test("a comm thread's root goes without claude-rules, CLAUDE.md, the chat's long
     assert.doesNotMatch(comm, /\[corrections\] The owner's corrections in force/);
     assert.doesNotMatch(comm, /Two points are two calls \(c97\)/, "the pinned brief moves to the comm brief, which leaves shape to the role text");
     assert.match(comm, /# Additional Guidance\n\n- Do only minute-long read-only look-ups yourself, such as a file, the board, a work report/);
-    assert.match(before, /# Delegating to sub-agents[\s\S]*# Generic MCP Connections[\s\S]*Start a job with `rlm\.spawn\([\s\S]*Work in poteto-mode/);
+    assert.match(before, /# Delegating to sub-agents[\s\S]*Start a job with `rlm\.spawn\([\s\S]*Work in poteto-mode/);
+    assert.doesNotMatch(before, /# Generic MCP Connections/);
     assert.doesNotMatch(comm, /# Delegating to sub-agents|# Generic MCP Connections|Start a job with|Work in poteto-mode/, "a thread that showed the chat's job guide drops it");
 
     // A comm root's first digest has no call contract, which the first thread's digest, sent before it had a role, holds (`formatDigest`).

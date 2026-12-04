@@ -22,10 +22,15 @@ import { commPostRefusal } from "../../src/durable/comm-guard.ts";
 import { relayWords } from "../../src/durable/relay-line.ts";
 import { COMM_BRIEF, COMM_SHELL } from "../../src/durable/room-post.ts";
 import { EDIT_MESSAGE_DESCRIPTION } from "../../src/durable/room-tools.ts";
-import { primeModules, primePromptParts, primeResources } from "../../src/durable/prime-prompt.ts";
+import { MEMORY_SCOPE_LINE, primeModules, primePromptParts, primeResources, SPAWN_MODEL_LINE } from "../../src/durable/prime-prompt.ts";
+
 import { DurableThreads } from "../../src/durable/threads.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
 import { PLATFORM } from "./platform-fixture.ts";
+
+/** pi-host's sentence on a child's model for the fixture, whose settings.json names no default model (prime-prompt.ts `baseSwaps`). */
+const OWN_MODEL = "A child starts on this host's job default, `anthropic/claude-opus-5-5` at high thinking, whatever model you run. To start it on " +
+  "another model, pass `model` an exact selector from `await rlm.find_models(...)`, and pass `thinking` to change the level. A model the catalog lacks fails spawn.";
 
 /** The sw-factory skill's duties reference, which holds the owner's words behind the work role text's duty and page lines. */
 const DUTIES_REF = readFileSync(new URL("../../../../skills/sw-factory/references/duties.md", import.meta.url), "utf8");
@@ -568,13 +573,17 @@ test("an agent thread gets Prime's preamble first, the brief after the AGENTS.md
     const parts = await primePromptParts({ agentDir: f.agentDir, cwd: f.cwd, messagesPath: threads.fileOf(thread.id), depth: 0, brief: WORK_BRIEF, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir, agentBrief: briefFile(f.ref)!, primeOnly: true });
     const built = prime.buildSystemPrompt({ cwd: f.cwd, messagesPath: threads.fileOf(thread.id), skills: (await primeResources(f.agentDir, f.cwd, f.bundled)).skills, contextFiles: [...loader.getAgentsFiles().agentsFiles, { path: brief, content: "# Vent\n\nYou own the vent crawler and its daily report.\n" }],
       selectedTools: ["ipython", "search_history", "chat_board", "tell_owner", "correction_add", "poteto_mode"], promptGuidelines: [...WORK_BRIEF, `Work in poteto-mode: read ${join(f.agentDir, "skills/poteto-mode/SKILL.md")} before your first step.`],
-      allowRecursion: true, rlmDepth: 0, genericMcpServers: ["aside"] });
-    assert.equal(parts.map(part => part.text).join("\n\n"), built);
+      allowRecursion: true, rlmDepth: 0, genericMcpServers: [] });
+    // The parts name no agent, so of pi-host's two sentences (prime-prompt.ts `baseSwaps`) only the one on a child's model is in them.
+    assert.equal(parts.map(part => part.text).join("\n\n").replace(OWN_MODEL, SPAWN_MODEL_LINE), built);
     const sent = new Set(prompt.split("\n"));
-    // A work root goes without Prime's progress-update paragraph (prime-prompt.ts `baseCuts`) and gets every other line.
+    // A work root goes without Prime's progress-update paragraph (prime-prompt.ts `baseCuts`), reads pi-host's sentences on a child's model
+    // and on the agent's memory in place of Prime's (`baseSwaps`), and gets every other line.
     const missing = built.split("\n").filter(line => !sent.has(line));
-    assert.equal(missing.length, 1, missing.map(line => line.slice(0, 60)).join(" | "));
+    assert.equal(missing.length, 3, missing.map(line => line.slice(0, 60)).join(" | "));
     assert.match(missing[0]!, /^As the user-facing root agent, when work follows a plan, .*unnecessary updates\.$/, "the thread sends every line of Prime's builder's string but the progress paragraph");
+    assert.ok(missing[1] === SPAWN_MODEL_LINE && missing[2]!.includes(MEMORY_SCOPE_LINE), missing.map(line => line.slice(0, 60)).join(" | "));
+    assert.ok(prompt.includes(OWN_MODEL) && prompt.includes("write to your agent's own memory"));
     assert.ok(prompt.indexOf("Run npm test before a commit.") < prompt.indexOf("You own the vent crawler and its daily report."), "the brief comes after the AGENTS.md files");
 
     const [digest, input] = userTexts(roots[0]!);
