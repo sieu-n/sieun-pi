@@ -35,10 +35,12 @@ const rows: LeftoverRow[] = [
   { path: "domains/devops/someone-elses.html", writer: "devops-guy", why: "a report" },
   { path: "apps/api-portal/old-session-report.html", writer: "agent", mover: "api-portal", why: "a job report" },
   { path: "apps/api-portal/nobodys.html", writer: "prime", mover: "unassigned", why: "a study" },
+  { path: "apps/api-portal/assets/ranking.txt", writer: "unknown", mover: "api-portal", why: "a printout", move_to: { where: "archive", path: "archive/apps/api-portal/assets/ranking.txt" } },
+  { path: "apps/api-portal/reliability.html", writer: "api-portal", why: "an answer", move_to: { where: "writer folder", path: "agents/api-portal/notes/reliability.html" } },
 ];
 // The wiki lists the first two pages; the third left the core wiki and its old path is a redirect.
 const live = new Set(["apps/api-portal/api-landing-survey.html", "apps/api-portal/architecture-questions.html", "apps/api-portal/architecture.html",
-  "apps/api-portal/old-session-report.html", "apps/api-portal/nobodys.html"]);
+  "apps/api-portal/old-session-report.html", "apps/api-portal/nobodys.html", "apps/api-portal/assets/ranking.txt", "apps/api-portal/reliability.html"]);
 
 type Source = { rows: () => LeftoverRow[]; live: () => Promise<Set<string> | undefined> };
 const review = (agent: string, source: Source = { rows: () => rows, live: async () => live }) => runAreaReview({
@@ -48,9 +50,11 @@ const review = (agent: string, source: Source = { rows: () => rows, live: async 
 
 test("an agent with leftover pages reads them in its next review: a red item in its brief, one item per page and the tidy's steps", async () => {
   const out = await review("ag_api-portal");
-  assert.equal(out.metrics.wiki_leftovers, 3, "its own two pages and the one an old session wrote in its folder; the unassigned row is d13's");
+  assert.equal(out.metrics.wiki_leftovers, 5, "its own pages and the ones old sessions wrote in its folder; the unassigned row is d13's");
   const pages = out.flagged.filter(flag => flag.kind === "wiki_leftover").map(flag => flag.excerpt);
-  assert.equal(pages.length, 3);
+  assert.equal(pages.length, 5);
+  assert.match(pages[3]!, /Write its bytes to archive\/apps\/api-portal\/assets\/ranking\.txt with PUT \/wiki\/archive\/apps\/api-portal\/assets\/ranking\.txt, then DELETE \/wiki\/api\/agent\/page\?path=apps\/api-portal\/assets\/ranking\.txt/);
+  assert.match(pages[4]!, /\(you wrote it\)\. Move it to agents\/api-portal\/notes\/reliability\.html\.$/, "a writer folder is no fold");
   assert.match(pages[0]!, /^apps\/api-portal\/api-landing-survey\.html: a survey .* \(you wrote it\)\. Move it to agents\/api-portal\/notes\/api-landing-survey\.html\.$/);
   assert.match(pages[2]!, /^apps\/api-portal\/old-session-report\.html: a job report \(agent wrote it in a folder you own\)\. Move it to /);
   assert.match(pages[1]!, /Fold what is still true into apps\/api-portal\/architecture\.html, then move it to agents\/api-portal\/notes\/architecture-questions\.html\./);
@@ -59,7 +63,7 @@ test("an agent with leftover pages reads them in its next review: a red item in 
   const red = parseRed(out)!;
   assert.equal(red.rows.length, 1);
   assert.equal(red.rows[0]!.kind, "wiki_tidy");
-  assert.match(red.rows[0]!.excerpt, /^3 core wiki pages you wrote or own are leftovers/);
+  assert.match(red.rows[0]!.excerpt, /^5 core wiki pages you wrote or own are leftovers/);
   assert.equal(out.lights.length, 1, "the leftovers move no light (c133)");
 });
 
@@ -77,7 +81,7 @@ test("pages the agent moved all away read 0 with no item; a wiki that does not a
   assert.equal(moved.metrics.wiki_leftovers, 0);
   assert.ok(!moved.flagged.some(flag => /^wiki_/.test(flag.kind)));
   const down = await review("ag_api-portal", { rows: () => rows, live: async () => undefined });
-  assert.equal(down.metrics.wiki_leftovers, 4);
+  assert.equal(down.metrics.wiki_leftovers, 6);
   assert.match(parseRed(down)!.rows[0]!.excerpt, /the wiki did not answer/);
   const broken = await review("ag_api-portal", { rows: () => { throw new SyntaxError("Unexpected token"); }, live: async () => live });
   assert.ok(!("wiki_leftovers" in broken.metrics));

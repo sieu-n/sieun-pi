@@ -56,9 +56,11 @@ export async function livePaths(server: string, get: typeof fetch = fetch): Prom
  */
 function stepOf(row: LeftoverRow, slug: string): string {
   const own = `agents/${slug}/notes/${row.path.split("/").pop()}`;
-  const to = row.move_to?.path;
-  if (to && /fold/i.test(row.move_to?.where ?? "")) return `Fold what is still true into ${to}, then move it to ${own}.`;
-  return `Move it to ${to ?? own}.`;
+  const fold = /^fold/i.test(row.move_to?.where ?? "") ? row.move_to?.path : undefined;
+  const to = (fold ? undefined : row.move_to?.path) ?? own;
+  // The move call takes only an .html page (apps/wiki wiki-write.ts `movePage`): a data file is written at its new path and deleted at the old.
+  const move = row.path.endsWith(".html") ? `move it to ${to}` : `write its bytes to ${to} with PUT /wiki/${to}, then DELETE /wiki/api/agent/page?path=${row.path}, since the move call takes only .html`;
+  return fold ? `Fold what is still true into ${fold}, then ${move}.` : `${move[0]!.toUpperCase()}${move.slice(1)}.`;
 }
 
 /** The two lines on the tidy, which the review's area_review item carries only when the agent has a leftover. */
