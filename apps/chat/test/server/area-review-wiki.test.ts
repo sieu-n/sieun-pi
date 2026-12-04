@@ -53,7 +53,7 @@ test("an agent with leftover pages reads them in its next review: a red item in 
   assert.equal(out.metrics.wiki_leftovers, 5, "its own pages and the ones old sessions wrote in its folder; the unassigned row is d13's");
   const pages = out.flagged.filter(flag => flag.kind === "wiki_leftover").map(flag => flag.excerpt);
   assert.equal(pages.length, 5);
-  assert.match(pages[3]!, /Write its bytes to archive\/apps\/api-portal\/assets\/ranking\.txt with PUT \/wiki\/archive\/apps\/api-portal\/assets\/ranking\.txt, then DELETE \/wiki\/api\/agent\/page\?path=apps\/api-portal\/assets\/ranking\.txt/);
+  assert.match(pages[3]!, /Repoint every page that links it \(the backlinks of GET \/wiki\/api\/agent\/page\?path=apps\/api-portal\/assets\/ranking\.txt\) to archive\/apps\/api-portal\/assets\/ranking\.txt, write its bytes there with PUT .*then DELETE \/wiki\/api\/agent\/page\?path=apps\/api-portal\/assets\/ranking\.txt/);
   assert.match(pages[4]!, /\(you wrote it\)\. Move it to agents\/api-portal\/notes\/reliability\.html\.$/, "a writer folder is no fold");
   assert.match(pages[0]!, /^apps\/api-portal\/api-landing-survey\.html: a survey .* \(you wrote it\)\. Move it to agents\/api-portal\/notes\/api-landing-survey\.html\.$/);
   assert.match(pages[2]!, /^apps\/api-portal\/old-session-report\.html: a job report \(agent wrote it in a folder you own\)\. Move it to /);
