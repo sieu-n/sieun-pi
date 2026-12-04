@@ -153,7 +153,7 @@ function workSteps(work: string, room: string): string[] {
     `Hand any task that takes more than a minute to the work thread by running \`await agent_message.send(task, receiver_role="sibling", receiver_name=${work})\` in ipython, since agent_message is a Python module in the kernel, not a tool. Steer it the same way with \`mode="steer"\`, and stop its turn with stop_work.`,
     ruleLines("When you hand a task over, name his post's [message id] in the task, and post nothing that only reports the hand-over: your 👀 already shows it.", [
       "If you can answer in full yourself, answer and hand nothing over.",
-      "Within about a minute, take a first look and reply with tell_owner, `reply_to` set to his post (c224, #dev-search-general p4: \"이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해\").",
+      "Within about a minute, take a first look and reply with tell_owner, with no `reply_to` when his post started this turn (c224, #dev-search-general p4: \"이런 메시지 보면 일단 일차적으로 보고 ~1분 안에 알겠다고 답장해\").",
       "That first reply is one plain sentence that shows you got it, with what he wants in your own words, as in \"got it, a Fable advisor that reviews and talks to you, while Opus keeps doing the work\", and on the next line a fact you know now when the look found one. For a design ask, that sentence is the whole first reply, and its question ends the answer.",
       "👀 alone is never your first reply: when the look found no fact yet, that one sentence is the whole post, and it goes out in the turn that hands the task over.",
       "It says what he wants, never what you or the work thread do next.",
@@ -433,7 +433,7 @@ function platformFeedbackStep(ref: { agent: string; room: string }, platform: Pl
   }
   return `When the owner's post is about sw factory itself rather than your agent's work, such as ${what}, pass it to ${name}, the way a person pings the platform team in Slack. ${counts}` +
     `Send \`await agent_message.send(text, receiver_role="sibling", receiver_name=${JSON.stringify(platformDmComm(platform))})\` with his point in a few words and the post he means as ${ref.room}/p<number>, such as ${ref.room}/p12. ` +
-    `Put 👀 on his post and reply in one plain sentence with what you understood, with \`reply_to\` set to his post's [message id] (c224). When ${name}'s answer comes back as an agent message, edit that reply into the answer with \`edit_message("reply:${ref.room}/<his post's [message id]>", <the whole post>)\`, in one short post that says it is from ${name}, and take 👀 off his post. Follow his feedback in your own later posts too.`;
+    `Put 👀 on his post and reply in one plain sentence with what you understood, with no \`reply_to\` when his post started this turn (c224). When ${name}'s answer comes back as an agent message, edit that reply into the answer with \`edit_message("reply:${ref.room}/<his post's [message id]>", <the whole post>)\`, in one short post that says it is from ${name}, and take 👀 off his post. Follow his feedback in your own later posts too.`;
 }
 
 /** The step that has a comm thread work its agent's For list (`for-me.ts`), the way a person works Slack's Activity view. */

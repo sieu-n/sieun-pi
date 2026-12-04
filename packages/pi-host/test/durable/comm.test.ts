@@ -222,7 +222,7 @@ test("an agent.ref sets the root's tools and instructions for its role in its co
       assert.match(commInstructions({ ...comm, room }, PLATFORM), /A follow-up in a thread you already worked on[\s\S]*within a minute from what you already hold[\s\S]*```mermaid block[\s\S]*Keep 👀 on[\s\S]*steer the job that did it if that job still runs, else to start one job that starts from its findings, never a fresh round of research jobs/, room);
       // The work role text says when a page writer starts, so the hand-over does not repeat it in every task.
       assert.doesNotMatch(commInstructions({ ...comm, room }, PLATFORM), /a job that writes a page or report from other jobs' findings/, room);
-      assert.match(commInstructions({ ...comm, room }, PLATFORM), /take a first look and reply with tell_owner, `reply_to` set to his post \(c224[\s\S]*one plain sentence that shows you got it, with what he wants in your own words[\s\S]*👀 alone is never your first reply:/, room);
+      assert.match(commInstructions({ ...comm, room }, PLATFORM), /take a first look and reply with tell_owner, with no `reply_to` when his post started this turn \(c224[\s\S]*one plain sentence that shows you got it, with what he wants in your own words[\s\S]*👀 alone is never your first reply:/, room);
       assert.match(commInstructions({ ...comm, room }, PLATFORM), /put no ✅ on a post you replied to\. Put ✅ on a post only for a quick ask you did where a reply would add nothing, such as "pin that", and take 👀 off then too\./, room);
       assert.match(commInstructions({ ...comm, room }, PLATFORM), /Then take 👀 off\./, room);
       assert.doesNotMatch(commInstructions({ ...comm, room }, PLATFORM), /white_check_mark|swap 👀 for ✅/, room);
