@@ -440,10 +440,18 @@ async function sendProbe(now: number, signal: AbortSignal, read: (sql: string) =
   return { probe, paused };
 }
 
+/** An error's message plus its cause's code and message, because undici's "fetch failed" alone names no cause (12-05 run: all four sources read only "fetch failed"). */
+const errorText = (error: unknown): string => {
+  if (!(error instanceof Error)) return String(error);
+  const cause = error.cause as { code?: unknown; message?: unknown } | undefined;
+  const why = cause ? [cause.code, cause.message].filter(part => part !== undefined && part !== "").map(String).join(" ") : "";
+  return why ? `${error.message} (${why})` : error.message;
+};
+
 async function measure(now: number, signal: AbortSignal, dry: boolean): Promise<DmData> {
   const data: DmData = { now, errors: [] };
   const step = async <T>(source: Source, run: () => Promise<T>): Promise<T | undefined> => {
-    try { return await run(); } catch (error) { data.errors.push({ source, message: error instanceof Error ? error.message : String(error) }); return undefined; }
+    try { return await run(); } catch (error) { data.errors.push({ source, message: errorText(error) }); return undefined; }
   };
   const prod = JSON.parse(await readFile(join(REPO, "apps/specs/envs/prod.json"), "utf8")) as { urls: { crawler: string }; keySources: Record<string, { cmd: string }> };
   const grafana = async () => grafanaClient(fetch, await readGrafanaAuth(), now, signal);
