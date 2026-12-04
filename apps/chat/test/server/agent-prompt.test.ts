@@ -160,3 +160,21 @@ test("after a restart an outline read answers at once from the stored answer, ma
   assert.equal(fresh.pending, undefined);
   assert.equal(fresh.builtAt, built.builtAt, "the same text keeps the time it was first built across the restart");
 });
+
+test("after a pi-host install the whole answer builds again instead of answering with the stored build of the old tree", async () => {
+  const current = await prompt(agents.harness);
+  s.app.store.saveCache(`prompt-${agents.harness}`, { ...current, builtBy: "/home/sieun/.local/share/pi-host/release-old", builtAt: 1 });
+  forgetPrompts();
+  const built = promptBuilds;
+  const whole = await prompt(agents.harness);
+  assert.equal(promptBuilds, built + 1, "the stored answer of another tree reads as none");
+  assert.equal(whole.builtBy, current.builtBy);
+  assert.ok(whole.builtAt > 1);
+  const path = `/api/agents/${encodeURIComponent(agents.harness)}/prompt`;
+  const first = await fetch(s.base + path);
+  const etag = first.headers.get("etag");
+  await first.arrayBuffer();
+  const again = await fetch(s.base + path, { headers: { "if-none-match": etag! } });
+  assert.equal(again.status, 304, "the answer of the current tree keeps its ETag");
+  await again.arrayBuffer();
+});

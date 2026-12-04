@@ -251,15 +251,30 @@ export function agentPrompt(app: App, id: AgentId): Promise<AgentPrompt> {
 }
 
 /**
- * GET /api/agents/:id/prompt: the whole answer of the newest build, waiting for one on its way, and built only when there is none. The
- * page reads it for the texts of the outline it shows, whose read built them (`agentPromptOutlineAnswer`); a second build per open doubled
+ * The stored answer when the pi-host tree the box runs now built it, else none, so the route builds again. On 12-04 at 16:40Z, after
+ * release-6ae5eb7 went live at 16:29Z, the route still gave four agents builds by release-6bee71b and release-5fc7984, with sections
+ * that tree no longer had, until someone opened the outline. An answer for an agent on another box names no tree and stays.
+ */
+function currentPrompt(app: App, id: AgentId): AgentPrompt | undefined {
+  const stored = storedPrompt(app, id);
+  if (!stored || stored.away !== undefined) return stored;
+  try {
+    return stored.builtBy === builderTree(app.config.fixture) ? stored : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * GET /api/agents/:id/prompt: the whole answer of the newest build, waiting for one on its way, and built only when there is none of the
+ * pi-host tree the box runs (`currentPrompt`). The page reads it for the texts of the outline it shows, whose read built them (`agentPromptOutlineAnswer`); a second build per open doubled
  * the builder's work, and at load 120 to 235 on us-metal02 on 11-24 the route's server time reached p90 553 ms. The same text keeps its
  * bytes, compressed once, and its ETag, so a page that holds it gets 304 with no body: 67 to 102 KB as brotli for agent factory, vent and
  * Crawler guy on 11-24.
  */
 export async function agentPromptAnswer(app: App, id: AgentId): Promise<KeptJson> {
   const warm = builderWarm(app);
-  const answer = await ((warm ? building.get(id) : undefined) ?? storedPrompt(app, id) ?? agentPrompt(app, id));
+  const answer = await ((warm ? building.get(id) : undefined) ?? currentPrompt(app, id) ?? agentPrompt(app, id));
   return new KeptJson(`prompt:${id}`, [answer], () => {
     const json = JSON.stringify(answer);
     return { json, rest: json, entries: [] };
