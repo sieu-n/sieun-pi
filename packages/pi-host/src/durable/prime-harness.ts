@@ -405,15 +405,16 @@ export type AgentMemory = { dir: string; query: MemoryQuery };
  * A global prompt entry whose title cites a correction id, such as "(policy/tests, c193, v1)": it restates a ledger rule, and an agent's
  * thread prints the ledger in its corrections block. On 12-04 86 of the 105 global prompt entries cited one, and the six of them in vent's
  * work thread digest restated c117, c189, c190, c100 with c239, c196 with c197 and c108, all but c190 lines of that prompt's own block and
- * c190 cited in its guidance, 2,698 characters (d10, ~/work/d10-261204/work-vent.md finding 7).
+ * c190 cited in its guidance, 2,698 characters (d10, ~/work/d10-261204/work-vent.md finding 7). Only a work root drops them: its block held
+ * about 149 lines that day, and a job's held 14 and a comm root's 10, so there most cited ids, such as c158, c168 and c137, are in no line.
  */
 const CITES_CORRECTION = /\bc\d+\b/;
 
 /**
  * Prime's digest of `state`, or in an agent's thread (`agent` set) the digest an agent gets: Prime's scope lines replaced by the agent's,
  * the agent's whole store as its own block after the header, and Prime's ranked kind sections over the global entries alone, so the
- * agent's entries do not compete with hundreds of shared ones for six lines. Those sections leave out the global prompt entries that
- * cite a correction id (`CITES_CORRECTION`); `rlm.harness.search` still finds them.
+ * agent's entries do not compete with hundreds of shared ones for six lines. In a work root those sections leave out the global prompt
+ * entries that cite a correction id (`CITES_CORRECTION`); `rlm.harness.search` still finds them.
  *
  * A job (`job`: a child conversation, or the root of an agent's job thread) gets the shorter digest of `jobLines` and `JOB_FULL_ENTRIES`.
  * The root of a comm thread (`comm`) and the root of a work thread get `jobLines` with every agent entry in full. A Prime chat (no
@@ -433,7 +434,7 @@ export function formatDigest(state: HarnessState, options: Parameters<typeof for
   for (const kind of Object.keys(state.entries) as RefinementKind[]) {
     for (const [id, entry] of Object.entries(state.entries[kind])) {
       if (entry.scope === "local") own.push(entry);
-      else if (kind !== "prompt" || !CITES_CORRECTION.test(entry.title)) (shared.entries[kind] ??= {})[id] = entry;
+      else if (kind !== "prompt" || job || comm || !CITES_CORRECTION.test(entry.title)) (shared.entries[kind] ??= {})[id] = entry;
     }
   }
   const [scope, keep] = agentScopeLines(agent);

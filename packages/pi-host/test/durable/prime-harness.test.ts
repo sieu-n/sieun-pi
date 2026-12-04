@@ -294,7 +294,7 @@ test("a job's digest shows 10 entries in full and the next 30 as title and 200 c
   assert.deepEqual(plain, prime.slice(0, prime.findIndex(line => /^recent refinements: \d+$/.test(line)) - 1).filter((line, index, all) => !line.startsWith("Call contract: ") && !all[index - 1]?.startsWith("Call contract: ")));
 });
 
-test("an agent's thread ranks no global prompt entry whose title cites a correction id, and a Prime chat ranks all of them", () => {
+test("an agent's work root ranks no global prompt entry whose title cites a correction id, and a job, a comm root and a Prime chat rank all of them", () => {
   const local = join(dir, "cited-prompts", "harness");
   const entry = (id: string, kind: "memory" | "prompt", title: string, scope: "local" | "global") => ({
     id, kind, title, content: `${title} holds.`, path: "policy", scope, reference: {}, arguments: {}, metadata: {}, source: "test",
@@ -311,11 +311,12 @@ test("an agent's thread ranks no global prompt entry whose title cites a correct
   const state = { schema: 1, entries: { prompt: prompts, memory: { memory_cited: memoryCited }, skill: {}, subagent: {} }, refinements: [] };
   const flags = digestFlags(PRIME_TOOLS, [{ name: "refine" }]);
   const ids = (text: string) => (text.match(/^- \[global:[^\]]+\]/gm) ?? []).map(line => line.slice(10, -1)).sort();
-  for (const [job, comm] of [[false, false], [false, true], [true, false]]) {
-    const agent = formatDigest(state, flags, "test agent", { dir: local, query: [] }, job, comm);
-    assert.deepEqual(ids(agent), ["memory_cited", "plain", "sha"], `job ${job}, comm ${comm}: a memory entry and a prompt entry that cite no id stay`);
-  }
-  assert.deepEqual(ids(formatDigest(state, flags)), ["cited", "memory_cited", "plain", "sha", "two_cited"]);
+  const all = ["cited", "memory_cited", "plain", "sha", "two_cited"];
+  assert.deepEqual(ids(formatDigest(state, flags, "test agent", { dir: local, query: [] })), ["memory_cited", "plain", "sha"], "a work root keeps a memory entry and the prompt entries that cite no id");
+  // A job's or comm root's corrections block prints a few lines, so a cited entry may hold a rule nothing else in its prompt does.
+  assert.deepEqual(ids(formatDigest(state, flags, "test agent", { dir: local, query: [] }, true)), all);
+  assert.deepEqual(ids(formatDigest(state, flags, "test agent", { dir: local, query: [] }, false, true)), all);
+  assert.deepEqual(ids(formatDigest(state, flags)), all);
 });
 
 test("the digest and its update are Prime's own bytes for the same global and local entries", () => {
