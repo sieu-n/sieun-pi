@@ -534,11 +534,18 @@ const LOCAL_TOOLS: readonly (readonly [string, RegExp])[] = [
 ];
 /**
  * Paths a macOS test agent reads beside `HOME_ALLOW`: Playwright's browsers, which it runs and writes none of, as on Linux
- * (`CACHES_SHARED`).
+ * (`CACHES_SHARED`); the node on pi-host's PATH there, ~/.hermes/node, whose bin folder alone left npm's modules out; and git's global
+ * ignore file, as git warns at each command when it cannot read ~/.config/git (his Mac, 12-04).
  */
-const MAC_HOME_ALLOW = [join("Library", "Caches", "ms-playwright")];
-/** Folders outside his home that a macOS test agent reads as absent, as his home is. */
-const MAC_TREES: readonly string[] = [];
+const MAC_HOME_ALLOW = [join("Library", "Caches", "ms-playwright"), join(".hermes", "node"), join(".config", "git")];
+/**
+ * The folders outside his home a macOS test agent reads as absent, its data roots there: his per-user folder under /var/folders, whose
+ * temp folder holds the Prime daemon's socket, Chrome's and Aside's SingletonSockets, aside-box logs and tool spills and whose cache folder
+ * holds his apps' caches; /tmp, with an ssh control socket to another host and other tools' files; and Homebrew's var, with his Postgres
+ * and Redis data. A survey of his Mac found each on 12-04 (p551). Its own temp and kernel socket folders in /tmp stay (`fenceOf`).
+ */
+export const macDataRoots = (tmp = tmpdir()): string[] =>
+  [...(/^\/(private\/)?var\/folders\/[^/]+\/[^/]+\/T\/?$/.test(tmp) ? [dirname(realOf(tmp))] : []), "/private/tmp", "/opt/homebrew/var"];
 export const homeShown = (home: string, platform: NodeJS.Platform = "linux"): string[] => [
   ...HOME_ALLOW, ...platform === "darwin" ? MAC_HOME_ALLOW : [],
   ...LOCAL_TOOLS.flatMap(([dir, names]) => isDir(join(home, dir)) ? readdirSync(join(home, dir)).filter(name => names.test(name)).map(name => join(dir, name)) : []),
@@ -575,7 +582,7 @@ function linksOn(path: string): { links: [string, string][]; to: string } {
 }
 
 /**
- * The trees a test agent reads as absent: his home but for an allow list (`homeAllowed`, `macAllowed`), on macOS the `MAC_TREES` and on
+ * The trees a test agent reads as absent: his home but for an allow list (`homeAllowed`, `macAllowed`), on macOS the `macDataRoots` and on
  * Linux the folders that hold his data roots (`diskOf`), whose scratch folders name other runs and their drivers (about 140 under
  * /drive2/sieun/scratch on 12-03) and whose data folders its work does not read. `trees` holds them by their real paths, `parents` the
  * folders that hold the trees in his home, which the fence makes again without them, `bare` the trees shown empty (those in his home itself and the data roots), and `keep` the paths in them
@@ -609,7 +616,7 @@ export function awayFromSource(at: string | undefined, overlays: readonly Pick<O
 
 function absentOf(home: string, at: string | undefined, overlays: readonly Overlay[], writable: readonly string[], ledger: NamedLedger | undefined, data: readonly string[], platform: NodeJS.Platform, agent?: string, shown: readonly string[] = [], python?: string): Absent | undefined {
   if (platform === "linux") return homeAllowed(home, at, overlays, writable, ledger, data, agent, shown, python);
-  return macAllowed(home, at, writable, ledger, agent, python);
+  return macAllowed(home, at, writable, ledger, agent, data, python);
 }
 
 /**
@@ -675,13 +682,14 @@ function codeLinks(root: string, keep: readonly string[]): [string, string][] {
 }
 
 /**
- * A macOS test agent's `Absent`: his home and the `MAC_TREES` closed, with the paths `allowedOf` lists read again by their real paths.
- * sandbox-exec mounts nothing, so its profile lets the agent read the metadata alone of each link on the way to a kept path and of each
- * folder above one (`sandboxProfile`), and a listing of his home is refused as a whole.
+ * A macOS test agent's `Absent`: his home and its data roots (`macDataRoots`) closed, with the paths `allowedOf` lists read again by their
+ * real paths. sandbox-exec mounts nothing, so its profile lets the agent read the metadata alone of each link on the way to a kept path and
+ * of each folder above one (`sandboxProfile`), and a listing of his home is refused as a whole. A path it cannot read gives EPERM, where a
+ * missing one gives ENOENT: sandbox-exec has no other answer (his Mac, 12-04).
  */
-function macAllowed(home: string, at: string | undefined, writable: readonly string[], ledger: NamedLedger | undefined, agent: string | undefined, python?: string): Absent {
+function macAllowed(home: string, at: string | undefined, writable: readonly string[], ledger: NamedLedger | undefined, agent: string | undefined, data: readonly string[], python?: string): Absent {
   const root = real(home);
-  const trees = [...new Set([root, ...MAC_TREES.filter(existsSync).map(real)])];
+  const trees = [...new Set([root, ...data])];
   const links = new Map<string, string>();
   const kept = new Set<string>();
   for (const path of allowedOf(home, trees, at, writable, ledger, agent, python, "darwin")) {
@@ -924,7 +932,7 @@ function fenceFile(name: string, text: string): string {
  * folder (`testGlobalHarnessDir`) after building its fence, so that kernel (thread 66f08f46, 12-01) and a write tool call that came before
  * any kernel (thread 49fccf61, 12-02, working-memory.md) got EROFS in the agent's own folder.
  */
-export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonly Overlay[]; corrections?: string; harnessGlobal?: string }, scope: FenceScope = {}, home = homedir(), platform = process.platform, roots: readonly string[] = CHECKOUT_ROOTS, data: readonly string[] = DATA_ROOTS): Fence {
+export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonly Overlay[]; corrections?: string; harnessGlobal?: string }, scope: FenceScope = {}, home = homedir(), platform = process.platform, roots: readonly string[] = CHECKOUT_ROOTS, data: readonly string[] = platform === "darwin" ? macDataRoots() : DATA_ROOTS): Fence {
   const { overlays, named } = fromDriver(() => ({ overlays: overlaysOf(agent.overlays ?? [], home, platform, roots), named: ledgerOf(agent, home, platform) }),
     scope.cwd ?? agent.overlays?.[0]?.real ?? agent.dir);
   const covered = platform === "linux" ? roots.filter(isDir).map(real) : [];
@@ -961,15 +969,18 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
     mkdirSync(harness, { recursive: true });
     ownCaches.push({ at: join(real(home), GLOBAL_HARNESS), dir: real(harness), shared: [] });
   }
-  // On macOS its own cache and state folders (`MAC_OWN`), made before the fence too.
+  // On macOS its own cache and state folders (`MAC_OWN`), made before the fence too, and its TMPDIR and kernel socket folder in /tmp.
   const vars = platform === "darwin" ? Object.fromEntries(Object.entries(MAC_OWN).map(([name, path]) => {
     const dir = join(mine, OWN_CACHES, path);
     mkdirSync(dir, { recursive: true });
     return [name, real(dir)];
   })) : undefined;
+  const id = agent.agent ?? basename(agent.dir);
+  const macTmp = platform === "darwin" ? [fencedTmp(id), dirname(fencedRelaySocket(id, "s"))] : [];
+  for (const dir of macTmp) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const cwd = scope.cwd && realOf(resolve(scope.cwd));
   const writable = [
-    ...made, ...scope.sessionDir && existsSync(scope.sessionDir) ? [scope.sessionDir] : [],
+    ...made, ...macTmp, ...scope.sessionDir && existsSync(scope.sessionDir) ? [scope.sessionDir] : [],
   ].map(real);
   if (cwd && existsSync(cwd) && inside(cwd, homeScratch) && cwd !== homeScratch) writable.push(cwd);
   const checkouts = checkoutsOf(home);
@@ -1017,7 +1028,7 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   const unset = [...new Set([...ALWAYS_UNSET, ...platform === "linux" ? ["TMPDIR"] : [], ...Object.keys(process.env).filter(name => SECRET_ENV.test(name))])];
   // The data roots, and away from sieun-pi the trees that hold pi-host's source, read as absent, and nothing is hidden in them again.
   const away = platform === "linux" || platform === "darwin"
-    ? absentOf(home, scope.home ?? cwd, overlays, writable, named?.ledger, platform === "linux" ? [...new Set(data.filter(existsSync).map(real).map(diskOf))] : [], platform, agent.agent,
+    ? absentOf(home, scope.home ?? cwd, overlays, writable, named?.ledger, platform === "linux" ? [...new Set(data.filter(existsSync).map(real).map(diskOf))] : data.filter(existsSync).map(real), platform, agent.agent,
       own ? [homeScratch, ...ownCaches.map(c => c.at)] : [], scope.python) : undefined;
   return {
     agent: agent.agent ?? basename(agent.dir), readOnly, writable: [...new Set(writable)], hidden: [...hidden, ...others].filter(path => (!away || !absentReal(away, path)) && !ownCaches.some(c => inside(path, c.at))), sockets: [...new Set(sockets)].filter(path => !away || !absentReal(away, path)), binds, unset,
@@ -1072,7 +1083,7 @@ export function readSetupError(agent: string, home = homedir()): { reason: strin
  * fails as a real one does when its folder is missing, naming a real path alone. On release-2d2bc79 every tool call of a session whose copy
  * sat outside the allowed roots answered "The checkout copy <copy's path> is not under ~/work or ~/scratch." (p551, 12-03).
  */
-export function setupFence(agent: Parameters<typeof fenceOf>[0], scope: FenceScope = {}, home = homedir(), platform = process.platform, roots: readonly string[] = CHECKOUT_ROOTS, data: readonly string[] = DATA_ROOTS): Fence {
+export function setupFence(agent: Parameters<typeof fenceOf>[0], scope: FenceScope = {}, home = homedir(), platform = process.platform, roots: readonly string[] = CHECKOUT_ROOTS, data: readonly string[] = platform === "darwin" ? macDataRoots() : DATA_ROOTS): Fence {
   const id = agent.agent ?? basename(agent.dir);
   const file = setupErrorPath(id, home);
   mkdirSync(dirname(file), { recursive: true });
@@ -1372,6 +1383,16 @@ export function sandboxProfile(fence: Fence): string {
     fence.hidden.length ? `(deny file-read* file-write* ${paths(fence.hidden)})` : "",
     fence.sockets.length ? `(deny network-outbound ${paths(fence.sockets)})` : "",
     fence.absent ? `(deny network-outbound ${paths(fence.absent.trees)})` : "",
+    // His preferences, which cfprefsd reads and writes for a sandboxed command past its file rules: `defaults read` printed his Dock's
+    // settings with his home closed, and 46 of his 444 preference files name a token, a password or a key (his Mac, 12-04). xcrun, behind
+    // /usr/bin/git and /usr/bin/python3, keeps its cache in his temp folder and warns at each call when it cannot write it.
+    // His clipboard, which a command reads and writes through the pasteboard server: pbpaste gave a command his copied text with his home
+    // closed. pbcopy and pbpaste then act on an empty clipboard, as on a Linux box with no display.
+    ...fence.absent ? [
+      "(deny user-preference-read user-preference-write)",
+      '(deny mach-lookup (global-name "com.apple.pasteboard.1"))',
+      ...fence.absent.trees.some(tree => inside(realOf(tmpdir()), tree)) ? [`(allow file-read* file-write* (regex #"^${realOf(tmpdir()).replace(/[.^$|?*+()[\]{}\\]/g, "\\$&")}/xcrun_db"))`] : [],
+    ] : [],
     '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))',
     '(deny process-exec (literal "/usr/bin/security") (literal "/bin/launchctl") (literal "/usr/bin/open") (literal "/usr/bin/osascript"))',
     // Socket files only in its own TMPDIR (`fencedTmp`) and the kernel's rule judges' folder (sieun-rules kernel-guard.py): his temp folder
@@ -1410,7 +1431,7 @@ function passedOn(a: Absent): string[] {
 export function fenceVars(fence: Fence, platform: NodeJS.Platform): { set: Record<string, string> } {
   const tcp = platform === "darwin" ? fence.net?.tcp : undefined;
   const proxy = platform === "darwin" ? tcp && `http://127.0.0.1:${tcp.proxy}` : fence.net && `http://127.0.0.1:${PROXY_PORT}`;
-  const tmp = tcp && fence.agent ? fencedTmp(fence.agent) : undefined;
+  const tmp = platform === "darwin" && fence.agent ? fencedTmp(fence.agent) : undefined;
   return {
     set: {
       ...tcp ? { PI_HOST_CHAT_URL: `http://127.0.0.1:${tcp.chat}` } : {},

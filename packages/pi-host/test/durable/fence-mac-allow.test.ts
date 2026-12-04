@@ -24,6 +24,8 @@ import { ownFolder } from "../../src/durable/own-ledger.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-mac-allow-"));
 const home = join(dir, "home");
+// A macOS fence makes its TMPDIR and kernel socket folder in the fence folder (fence.ts `fenceDir`), here the test's own.
+process.env.XDG_RUNTIME_DIR = dir;
 const file = (path: string, text = "x") => {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
