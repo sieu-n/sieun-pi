@@ -33,3 +33,13 @@ test("tell_owner: the tool description asks for the same dry message as the brie
     /Two facts joined by "and" are two sentences or two calls/];
   for (const text of [TELL_OWNER_DESCRIPTION, ...CHAT_BRIEF]) for (const pull of pulls) assert.doesNotMatch(text, pull);
 });
+
+// c145 asks to "say in plain words what it is and add its id"; until d10 of 12-04 both texts said to name a step by its bare id, and work
+// roots opened 2 of 755 edit_message texts and comm threads 3 of 1,490 posts with a bare id as the subject.
+test("tell_owner and the chat brief name a step in plain words first, then its id (c145)", () => {
+  const c145 = CHAT_BRIEF.find(line => line.includes("(c145)")) ?? "";
+  for (const text of [TELL_OWNER_DESCRIPTION, c145]) {
+    assert.match(text, /When you mention a plan step, goal, todo or duty, say in plain words what it is, then add its id written bare, like p684 or d9/);
+    assert.doesNotMatch(text, /by its id, like p684 or d9, written bare/);
+  }
+});

@@ -184,8 +184,9 @@ export const TELL_OWNER_DESCRIPTION = "Send the owner one chat message, its own 
   "Use the plain words he would use himself, saying what he would see or can do now, never a job report's terms, a UI label or state, a " +
   "clipped verb or git talk like land or roll out, and give a time in KST, like 23:50 KST or 밤 11시 50분, never UTC or a Z (c18, c135, c138). " +
   "Write \"onboarding works now, but the campaign it makes comes out empty because the AI guessed too small a follower range\", not \"Home " +
-  "shows 0 matched after landing because the drafted 2K to 20K follower filter misses most creators\". Name each plan step, goal, todo and duty " +
-  "you mention by its id, like p684 or d9, written bare, which shows as a chip he can click; keep hashes, session ids and paths out (c145). Count its sentences and " +
+  "shows 0 matched after landing because the drafted 2K to 20K follower filter misses most creators\". When you mention a plan step, goal, " +
+  "todo or duty, say in plain words what it is, then add its id written bare, like p684 or d9, which shows as a chip he can click; keep " +
+  "hashes, session ids and paths out (c145). Count its sentences and " +
   "words before you send it, and cut what is over. Aim each sentence at about 15 words, so it stays under 25. Each sentence holds one fact or one ask, so never join two facts with \"and\", as in \"They are about 70% of its work, and its queue keeps growing.\" A second fact that is not the point of the message stays on the board, never in another sentence or call. Call it again for a second point. The rest of an answer is detail, which stays on the " +
   "board or a wiki page, never in more sentences or calls; a status answer gives only the one thing that matters most and the ids of " +
   "the steps that hold the rest. Name a step for the rest only when its title or note already holds that detail. An explanation or diagram goes on a " +
