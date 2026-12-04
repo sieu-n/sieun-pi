@@ -49,7 +49,7 @@ fenceBin(resolve(import.meta.dirname, "../../../packages/pi-host/src/durable/fen
  */
 export const AREA_REVIEW_FILES = [
   "package.json", "server/common-duties.ts", "server/usage-store.ts", "web/src/lib/api/shared/usage-range.ts",
-  ...["area-input", "area-review", "job-models", "kernel-starts", "light", "main-module", "memory-ideal", "pool-429s", "public-emails", "role-holder", "web-checks"].map(name => `scripts/duties/${name}.ts`),
+  ...["area-input", "area-review", "job-models", "kernel-starts", "light", "main-module", "memory-ideal", "pool-429s", "public-emails", "role-holder", "unjudged-commands", "web-checks"].map(name => `scripts/duties/${name}.ts`),
   ...["package.json", "src/core/lock.ts", "src/core/memory-store.ts", "src/core/store.ts"].map(file => `../../packages/pi-harness/${file}`),
 ];
 fenceKeep(AREA_REVIEW_FILES.map(file => join(liveAppDir(), file)));
