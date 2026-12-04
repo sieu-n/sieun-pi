@@ -448,9 +448,10 @@ export const OUTSIDE_ACTION_RULE = "Before an outside action, such as an email, 
  * support (c79) left on 12-01 (p467), because `OUTSIDE_ACTION_RULE` states both with their ids in the first line of the block. c62 joined
  * on 11-09: on 11-08 the owner repeated it in ops guy after its job held the staging Convex move behind a prod promote, while JOB_RULES left
  * c62 out. c31 is the model rule again since the owner retired c221 on 2026-11-13. On 11-30 (p467) c49 left, since c214, c74 and c269
- * replaced it, and c257 and c261 joined, which a job read only in global rules 11 and 12.
+ * replaced it, and c257 and c261 joined, which a job read only in global rules 11 and 12. c47 left on 12-04 (d10): a job's block printed it
+ * beside c72, and global rule 7 says both, so a job read the same rule three times. It also left the comm block, which keeps c72.
  */
-export const JOB_RULES: ReadonlySet<string> = new Set(["c18", "c20", "c30", "c31", "c35", "c47", "c50", "c62", "c72", "c257", "c261", ...WORK_RULES]);
+export const JOB_RULES: ReadonlySet<string> = new Set(["c18", "c20", "c30", "c31", "c35", "c50", "c62", "c72", "c257", "c261", ...WORK_RULES]);
 export function jobLedgerPrompt(ledger: Ledger | null, brief: string = ""): string {
   const lines = [chatWebRuleLine(brief), tokenCostRuleLine(brief), heavyComputeRuleLine(brief)].filter((line): line is string => line !== null);
   return [`[corrections] The owner's corrections that bind jobs, live from the ledger; every other correction holds in this job too. ${OUTSIDE_ACTION_RULE} ${READ_RULE}`,

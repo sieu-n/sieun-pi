@@ -19,14 +19,14 @@ test("a cite is an id in parentheses, after a rule word or in board.corrections,
 });
 
 test("a folded id resolves to its kept record, and a fix or a job's block that names it reaches that record", () => {
-  const ledger: Ledger = { corrections: [rule("c47"), rule("c900"), rule("c901", { status: "retired" })] };
-  applyCorrection(ledger, parseCorrectionCall({ id: "c47", mergeInto: "c900" }), CHAT, AT);
-  assert.equal(ledger.corrections.some(entry => entry.id === "c47"), false);
-  assert.equal(resolveCorrection(ledger, "c47")?.id, "c900");
+  const ledger: Ledger = { corrections: [rule("c72"), rule("c900"), rule("c901", { status: "retired" })] };
+  applyCorrection(ledger, parseCorrectionCall({ id: "c72", mergeInto: "c900" }), CHAT, AT);
+  assert.equal(ledger.corrections.some(entry => entry.id === "c72"), false);
+  assert.equal(resolveCorrection(ledger, "c72")?.id, "c900");
   assert.equal(resolveCorrection(ledger, "c901")?.status, "retired");
   assert.equal(resolveCorrection(ledger, "c902"), undefined);
-  applyCorrection(ledger, parseCorrectionCall({ id: "c47", rule: "Rule c900, reworded.", status: "active" }), CHAT, AT);
+  applyCorrection(ledger, parseCorrectionCall({ id: "c72", rule: "Rule c900, reworded.", status: "active" }), CHAT, AT);
   assert.equal(resolveCorrection(ledger, "c900")?.rule, "Rule c900, reworded.");
-  assert.match(jobLedgerPrompt(ledger), /^- c900 Rule c900, reworded\.$/m, "c47 is a job rule, so its kept record prints in a job's block");
+  assert.match(jobLedgerPrompt(ledger), /^- c900 Rule c900, reworded\.$/m, "c72 is a job rule, so its kept record prints in a job's block");
   assert.match(commLedgerPrompt(ledger), /^- c900 /m);
 });

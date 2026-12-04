@@ -6,6 +6,7 @@
 // On 12-01 the job block took c4 (sign in yourself, which holds c270) and lost three lines a job reads elsewhere with their ids: c193 in its
 // fixed line, and c37 and c79 in the first line of the block. ~/work/p467-prompt-slop/job-rules-swap/REPORT.md has the use counts.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { applyCorrection, commLedgerPrompt, jobLedgerPrompt, ledgerPrompt, newRulesPrompt, parseCorrectionCall, parseLedger, type Correction, type Ledger } from "../src/chat-corrections.ts";
 
@@ -29,6 +30,16 @@ test("a job's block prints c4 for a ledger that folded c270 into it", () => {
   applyCorrection(ledger, parseCorrectionCall({ id: "c270", mergeInto: "c4" }), CHAT, AT);
   assert.deepEqual(shown(jobLedgerPrompt(ledger)), ["c4"]);
   assert.deepEqual(shown(commLedgerPrompt(ledger)), []);
+});
+
+// d10 on 12-04: a job's block printed c47 beside c72, and global rule 7 states both, so a job read one rule three times. Global rule 7
+// stays in a job's rules file, and c72 stays in both blocks.
+test("a job's and a comm thread's block print c72 and no c47, and global rule 7 still says what c47 said", () => {
+  const ledger: Ledger = { corrections: ["c47", "c72", "c61"].map(id => rule(id)) };
+  assert.deepEqual(shown(jobLedgerPrompt(ledger)), ["c72"]);
+  assert.deepEqual(shown(commLedgerPrompt(ledger)), ["c72"]);
+  const rule7 = readFileSync(new URL("../../../../config/AGENTS.md", import.meta.url), "utf8").split("\n").find(line => line.startsWith("7. "));
+  assert.match(rule7 ?? "", /add no waiting rule, review round, safety gate or cautious setting unless the owner asks for caution.*\(c72\)/);
 });
 
 // On 12-02 (d10) c257 and c261 left the comm block: global rule 12 gives a comm thread c257 with its id, and 940b71e6a took rule 11 (c261)
