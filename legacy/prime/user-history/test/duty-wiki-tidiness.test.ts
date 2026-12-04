@@ -149,6 +149,26 @@ test("a page on the leftover list for over a day counts once as one-off with its
   } finally { done(); }
 });
 
+// 12-05 05:41 KST: d3 read red on two superseded projects/ pages agent factory had listed 25 minutes before, which the duty text leaves alone for a day.
+test("a retired page on the leftover list for under a day counts nowhere until its row is a day old", async () => {
+  const row = (path: string, hoursAgo: number) => ({ path, writer: "agent", verdict: "leftover", kind: "dated snapshot", first_seen_leftover: iso(hoursAgo) });
+  const { root, done } = content({
+    "apps/x/index.html": tidy("X"),
+    "domains/y/index.html": tidy("Y"),
+    "projects/p/fresh.html": tidy("Disk runway", "superseded"),
+    "projects/p/old.html": tidy("Crawl library", "superseded"),
+    "projects/p/unlisted.html": tidy("Cascade", "superseded"),
+  });
+  try {
+    const result = await measureTidiness(deps(root, list([row("projects/p/fresh.html", 1), row("projects/p/old.html", 30)])));
+    assert.deepEqual(result.verdicts.map(verdict => [verdict.page, verdict.kinds.join("+")]), [
+      ["projects/p/old.html", "retired+one_off"],
+      ["projects/p/unlisted.html", "retired"],
+    ]);
+    assert.equal(result.info.leftovers_in_grace, 1);
+  } finally { done(); }
+});
+
 test("a leftover list that is missing, does not parse or is over 36 h old reads not measured, never 0", async () => {
   const { root, done } = content({ "apps/x/index.html": tidy("X"), "domains/y/index.html": tidy("Y"), "projects/p/index.html": tidy("P") });
   try {

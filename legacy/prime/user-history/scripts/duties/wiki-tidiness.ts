@@ -24,7 +24,8 @@ import { LEFTOVERS_FILE, parseLeftovers, type Leftover } from "./wiki-leftovers.
  *   A core page on agent factory's leftover list (LEFTOVERS_FILE, written by its d13 audit, c283) whose row is over LEFTOVER_GRACE_MS old
  *     counts as one-off too, under apps/, domains/ or projects/, because its writer's own Area review had a day to move it. Its flagged row
  *     names the writer. A list that is missing, does not parse or has an `at` over LEFTOVERS_MAX_AGE_MS old is a source error, so the
- *     lights read not measured: a 0 from no list is how undated studies and surveys passed before.
+ *     lights read not measured: a 0 from no list is how undated studies and surveys passed before. A page whose row is younger than that
+ *     counts nowhere, not even for a retired status, because the duty leaves it to its writer for that day (info leftovers_in_grace).
  * A projects/ page counts as retired too when its status is superseded, deprecated, archived or retired, because the sidebar shows it outside
  * archive/ like any other page: agent factory's first core wiki audit (12-05) found 4 such pages there that no duty counted.
  * projects/ is otherwise left out (no dated-title, kind or wall-of-text check), because a project page records a bounded initiative whose end
@@ -150,18 +151,21 @@ export async function measureTidiness(deps: TidyDeps): Promise<PrecheckOutput & 
   };
   const lint = await deps.lint().catch(error => fail("prose-lint.mjs", error));
   const leftoverText = await deps.readLeftovers().catch(error => fail("wiki-leftovers.json", error));
-  const leftovers = (() => {
-    if (leftoverText === undefined) return new Map<string, Leftover>();
-    try { return parseLeftovers(leftoverText, deps.now); } catch (error) { fail("wiki-leftovers.json", error); return new Map<string, Leftover>(); }
+  const [leftovers, listed] = (() => {
+    const none = (): [Map<string, Leftover>, Map<string, Leftover>] => [new Map(), new Map()];
+    if (leftoverText === undefined) return none();
+    try { return [parseLeftovers(leftoverText, deps.now), parseLeftovers(leftoverText, deps.now, 0)]; } catch (error) { fail("wiki-leftovers.json", error); return none(); }
   })();
   const paths = (await deps.listPages().catch(error => fail("wiki pages", error)))?.filter(path => inScope(path) || projectScope(path));
   const verdicts: PageVerdict[] = [];
-  let read = 0, stubs = 0, lintErrors = 0, linted = 0;
+  let read = 0, stubs = 0, lintErrors = 0, linted = 0, inGrace = 0;
   for (const path of lint && paths ? paths : []) {
     const html = await deps.readText(join(deps.content, path)).catch(error => fail(`read ${path}`, error));
     if (html === undefined) continue;
     read += 1;
     if (typeof pageHeader(html).moved_to === "string") { stubs += 1; continue; }
+    // A page listed less than a day ago is its writer's to move first (the d3 duty text), so its retired status does not count it yet.
+    if (listed.has(path) && !leftovers.has(path)) { inGrace += 1; continue; }
     const verdict = (() => { try { return judgePage(path, html, lint!, leftovers.get(path)); } catch (error) { return fail(`lint ${path}`, error) ?? null; } })();
     if (inScope(path) && (!verdict || verdict.kinds.includes("off_shape"))) linted += 1;
     if (!verdict) continue;
@@ -182,6 +186,7 @@ export async function measureTidiness(deps: TidyDeps): Promise<PrecheckOutput & 
     retired_status: verdicts.filter(verdict => verdict.kinds.includes("retired")).length,
     one_off: verdicts.filter(verdict => verdict.kinds.includes("one_off")).length,
     leftovers_left_a_day: verdicts.filter(verdict => verdict.leftover).length,
+    leftovers_in_grace: inGrace,
   };
   /** What each metric measured, so a met run on no input never reads green: lights.mjs shows a key with n 0 amber, not measured. */
   const live = read - stubs;
