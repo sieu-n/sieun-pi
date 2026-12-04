@@ -310,3 +310,31 @@ test("a page that held the lists before the Mac went away, or before it came bac
   await until(async () => remote.state().state, now => now === "up");
   await settled();
 });
+
+test("a box that goes away and comes back marks none of its rows, so a page whose mark is from before gets only rows that changed", async () => {
+  // At 08:31:45Z 12-03 a pi-host restart took us-metal02's link away and back, and each change marked all 8,465 job rows of the box as
+  // changed though a hello's row leaves the link out (shared/host-links.ts `withoutLinks`). His page nzkyiycu, whose mark was older, got
+  // them all back as rows on its 15:01:29Z return: 1,477,440 characters (server/row-marks.ts).
+  const query = "?sidebar=rows&times=ids&hosts=boxes";
+  const first = await live(query);
+  await until(async () => {
+    const hello = first.events.find(e => e.event.type === "hello")!.event as Extract<LiveEvent, { type: "hello" }>;
+    return first.events.filter(e => e.event.type === "list_part").length === (hello.parts ?? 0);
+  }, Boolean);
+  const hello = first.events.find(e => e.event.type === "hello")!.event as Extract<LiveEvent, { type: "hello" }>;
+  const items = [...hello.jobs, ...first.events.filter(e => e.event.type === "list_part").flatMap(e => (e.event as Extract<LiveEvent, { type: "list_part" }>).jobs)];
+  sockets.at(-1)!.close();
+  const held = untimed("jobs", items, hello.times);
+  for (const state of ["away", "up"] as const) {
+    if (state === "away") relay.drop(true);
+    else relay.down = false;
+    await until(async () => remote.state().state, now => now === state);
+    await settled();
+  }
+  // A page whose every jobs bucket differs gets, in each, the rows changed since its mark: none changed but the box's link.
+  const differ = named(held).replace(/[0-9a-f]{8}/g, "00000000");
+  const next = await helloJobs(`${query}&jobs=${differ}&n=${hello.events.boot}.${hello.n}`);
+  const sent = next.hello.jobs.length;
+  assert.ok(Object.keys(next.hello.rows?.jobs ?? {}).length > 0, "the buckets go as rows");
+  assert.ok(sent <= 2, `${sent} job rows went, though no job changed: the flips marked the box's rows`);
+});

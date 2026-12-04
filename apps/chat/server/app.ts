@@ -902,8 +902,7 @@ export class App {
    * 11:39:46Z pi-host restart the 7,361 job rows of us-metal02 went whole to every page about 7 times, 32 MB.
    */
   private hostsMoved(boxes: BoxLinks): void {
-    this.hostsN = this.marks.next();
-    const json = JSON.stringify({ type: "hosts", boxes, n: this.hostsN } satisfies LiveEvent);
+    const json = JSON.stringify({ type: "hosts", boxes, n: this.marks.next() } satisfies LiveEvent);
     this.counted("hosts");
     this.toEveryPage.sent("hosts", json.length);
     for (const client of this.clients) if (client.hosts && client.socket.readyState === WebSocket.OPEN) client.socket.send(json);
@@ -914,8 +913,10 @@ export class App {
     // No page gets a row about a walk's test agent (`broadcast`).
     const whole = [...moved.agents.map(agent => ({ type: "agent" as const, agent })), ...moved.jobs.map(job => ({ type: "job" as const, job }))].filter(event => !this.aboutTest(event));
     for (const event of whole) this.counted(event.type);
-    // A page that took the `hosts` event before these rows holds them so; one that missed it gets them at its next hello.
-    this.marks.mark(["jobs"], moved.jobs.map(job => job.id), this.hostsN || this.marks.next());
+    // These rows are marked as changed for no page: a hello's row leaves the link out (shared/host-links.ts `withoutLinks`), so it is the
+    // same row, and a page that asked for `hosts` gets the links in the hello. Marked, each of the box's rows went to every page whose mark
+    // was older: after the 08:31:45Z pi-host restart on 12-03 all 8,465 job rows of us-metal02, 1,477,440 characters to his page nzkyiycu
+    // at 15:01:29Z (test/server/box-link-events.test.ts). A socket that did not ask names no mark and gets each away bucket whole.
     let json: string[] | undefined;
     for (const client of this.clients) {
       if (client.hosts || client.socket.readyState !== WebSocket.OPEN) continue;
@@ -2348,8 +2349,6 @@ export class App {
   readonly toEveryPage = new PageEvents();
   /** The row event each job and conversation row last changed at, which a page's `?n=` reads against (row-marks.ts). */
   private readonly marks: RowMarks;
-  /** The number of the last `hosts` event, which the rows whose link alone moved carry as their mark (`hostRowsMoved`). */
-  private hostsN = 0;
 
   /** The count of sent events now, which an /api answer begun now names: it holds every event sent so far. */
   eventMark(): string {
