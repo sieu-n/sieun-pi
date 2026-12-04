@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DutyMetric } from "../src/shared/chat-duties.ts";
-import { type BillingData, convexAdmin, houseOrgs, HOUSE_ORGS_SQL, type Operation, type ReadGroup, type RequestLine, type UsageRow, expectedCharge, offInBoth, PAIR_LEAD_MS, PROBES, probePrice, reconcile, reconcileBalances, report, usdMicros, V2_CREATOR_PROBE, v2PartResults } from "../scripts/duties/portal-billing.ts";
+import { type BillingData, convexAdmin, houseOrgs, HOUSE_ORGS_SQL, type Operation, type ReadGroup, type RequestLine, type UsageRow, expectedCharge, offInBoth, withListPrices, PAIR_LEAD_MS, PROBES, probePrice, reconcile, reconcileBalances, report, usdMicros, V2_CREATOR_PROBE, v2PartResults } from "../scripts/duties/portal-billing.ts";
 
 const NOW = Date.parse("2026-10-19T16:00:00Z");
 const AT = NOW - 6 * 3_600_000;
@@ -21,7 +21,8 @@ const METRICS: DutyMetric[] = [
 const line = (rid: string, path: string, status: number, start: number, durationMs = 3_000): RequestLine => ({ rid, method: "GET", path, status, start, durationMs });
 const reads = (operation: string, count: number, unbilled: number, lastAt = 0): ReadGroup =>
   ({ operation, reads: count, unbilled, lastAt, examples: Array.from({ length: Math.min(unbilled, 3) }, (_, i) => `req_${operation}_${i}`) });
-const row = (requestId: string, operation: string, createdAt: number, costMicros = 500, kind: UsageRow["kind"] = "call"): UsageRow => ({ requestId, operation, createdAt, costMicros, kind });
+const row = (requestId: string, operation: string, createdAt: number, costMicros = 500, kind: UsageRow["kind"] = "call", units = 1, unitKind = "call"): UsageRow =>
+  ({ requestId, operation, createdAt, costMicros, kind, units, unitKind, parts: 1 });
 
 test("a priced 2xx with no ledger row is served free, and a free route or a 202 job answer is not", () => {
   const result = reconcile(OPERATIONS, [
@@ -56,6 +57,35 @@ test("a charge that pairs only with a 404 is a charge for an error, and a voided
     row("crawl-job:j1", "live.youtube.channel_shorts", AT + 181_000, 500, "crawlJob"),
   ], NOW);
   assert.deepEqual(result.chargedOnError.map(entry => entry.row.requestId), ["r1"]);
+});
+
+test("a 2xx charge that bills another amount than its row gives for its units is charged wrong (12-05: user_feed pages billed 10,000 where the row says 500)", () => {
+  const ops: Operation[] = [...OPERATIONS, { id: "instagram.user_feed", path: "/v1/instagram/user_feed", method: "GET", costMicros: 500 }];
+  const result = reconcile(ops, [0, 1, 2, 3].map(i => line(`f${i}`, "/v1/instagram/user_feed", 200, AT + i * 60_000)), [
+    row("r1", "instagram.user_feed", AT + 1_000, 10_000, "call", 1, "page"),
+    row("r2", "instagram.user_feed", AT + 61_000, 1_000, "call", 2, "page"),
+    row("r3", "instagram.user_feed", AT + 121_000, 0),
+    { ...row("r4", "instagram.user_feed", AT + 181_000, 9_000), parts: 2 },
+  ], NOW);
+  assert.deepEqual(result.chargedOff.map(entry => [entry.row.requestId, entry.expected]), [["r1", 500]]);
+  const data: BillingData = { now: NOW, sha: "e504047f1b", operations: ops, requests: [line("f0", "/v1/instagram/user_feed", 200, AT)],
+    ledger: [row("r1", "instagram.user_feed", AT + 1_000, 10_000, "call", 1, "page")], probes: [], errors: [] };
+  const out = report(data, METRICS);
+  assert.equal(out.metrics.billing_mismatches_24h, 1);
+  assert.match(out.flagged!.find(flag => flag.kind === "charged_off_price")!.excerpt, /instagram\.user_feed billed 10000 for 1 page where 500 is the price/);
+});
+
+test("a list read at a per-1,000 commit bills its items at any of its per-1,000 prices, rounded up, at least one item (29a4642dde)", () => {
+  const ops = withListPrices([{ id: "instagram.followers", path: "/v1/instagram/followers", method: "GET", costMicros: 20_000 }, OPERATIONS[0]!],
+    { listPer1000: id => id === "instagram.followers" ? 20_000 : undefined, v2ListPer1000: id => id === "instagram.followers" ? 40_000 : undefined, WATCH_PAGE_MICROS: 500, PRICE_ITEMS: 1000 });
+  assert.deepEqual(ops.map(op => op.per1000), [[20_000, 40_000, 500_000], undefined]);
+  const result = reconcile(ops, [0, 1, 2, 3].map(i => line(`l${i}`, "/v1/instagram/followers", 200, AT + i * 60_000)), [
+    row("v1", "instagram.followers", AT + 1_000, 1_000, "call", 50, "item"),
+    row("v2", "instagram.followers", AT + 61_000, 2_000, "call", 50, "item"),
+    row("none", "instagram.followers", AT + 121_000, 20, "call", 1, "item"),
+    row("off", "instagram.followers", AT + 181_000, 10_000, "call", 1, "page"),
+  ], NOW);
+  assert.deepEqual(result.chargedOff.map(entry => [entry.row.requestId, entry.expected]), [["off", 20]]);
 });
 
 test("a probe is priced from its tier's operations.ts rows, a /v2/raw path as its /v1 read, and a path with no row says so (11-30: 4 staging probes unjudged)", () => {

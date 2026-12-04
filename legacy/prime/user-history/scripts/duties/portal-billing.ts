@@ -1,6 +1,6 @@
 // First, so every fetch in this process goes over HTTP/1.1 (utils/http1-fetch/http1-fetch.mjs, nodejs/node#67363).
 import "../../../../../utils/http1-fetch/http1-fetch.mjs";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -26,7 +26,11 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  *    duration) with the prod ledger charge of the same catalog operation written inside that request. A 2xx of a priced operation
  *    with no row is a call served free; a priced row that pairs only with a non-2xx answer is a charge for an error. Operations come from
  *    apps/api-portal/src/lib/server/operations.ts at the commit prod runs (newest READY api-portal production deployment). 202 job answers
- *    are left out, since their charge is the crawlJob row written when the job ends.
+ *    are left out, since their charge is the crawlJob row written when the job ends. A charge row of a 2xx answer is also wrong when its amount
+ *    is not what prod's operations.ts gives for its units: the call price times units, or for a list read at a commit with per-1,000 prices,
+ *    readMicros of the items at that price. On 12-05 prod billed every customer instagram.user_feed page 10,000 micros where its row says
+ *    500, and the count read 0 over 15,238 calls because it judged only whether a row existed. A $0 row is the gateway's empty answer, and a
+ *    charge of several unit kinds has no one price, so neither is judged for its amount.
  * 2. unbilled_reads_24h: prod crawler reads the gateway served (crawl_read rows, surface machine:api, status < 400) of an operation priced in
  *    prod's catalog whose charge_id has no data_api_call row. The crawler writes a crawl_read row for every call it serves, and since the billing
  *    split (owner, #dev-api-portal p73) the gateway posts the charge row itself after the answer, so a call whose post failed shows only here.
@@ -60,7 +64,7 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
 
 /** The numbers the run judges, each with its target. */
 export const METRICS: readonly DutyMetric[] = [
-  { key: "billing_mismatches_24h", label: "Prod calls served free or charged on an error in 24 h", op: "<=", target: 0 },
+  { key: "billing_mismatches_24h", label: "Prod calls served free, charged on an error or charged another amount than their price in 24 h", op: "<=", target: 0 },
   { key: "unbilled_reads_24h", label: "Prod reads of priced operations served with no charge row in 24 h", op: "<=", target: 0 },
   { key: "empty_charged_probe", label: "Probe calls charged another amount than their answer is worth", op: "<=", target: 0 },
   { key: "balance_mismatch_orgs", label: "Prod orgs whose balance is not their credits minus their ledger charges", op: "<=", target: 0 },
@@ -90,15 +94,16 @@ export const MIN_PAIRED_SHARE = 0.9;
  */
 export const PROBE_DEADLINE_MS = 60_000;
 
-export interface Operation { id: string; path: string; method: string; costMicros: number }
+/** A catalog row. `per1000` is set on a list read at a commit that prices list reads per 1,000 items: each per-1,000 price a call of it may bill. */
+export interface Operation { id: string; path: string; method: string; costMicros: number; per1000?: readonly number[] }
 /** One prod request line: its Vercel request id, method, path without query, status, start (proxy timestamp) and duration in ms. */
 export interface RequestLine { rid: string; method: string; path: string; status: number; start: number; durationMs: number }
 /**
  * One Data API charge in the ledger, its rows summed by charge_id. `kind` is call for a /v1 or batch item charge, crawlJob for a crawl job's
  * settle (charge_id `crawl-job:<id>`), refund for a reversal or void refund (requestId is the reversed charge's), and void for the zero-cost
- * 503 row a void writes when no charge committed.
+ * 503 row a void writes when no charge committed. `units` and `unitKind` are what the charge billed for, and `parts` counts its rows.
  */
-export interface UsageRow { requestId: string; operation: string; costMicros: number; createdAt: number; kind: "call" | "crawlJob" | "refund" | "void" }
+export interface UsageRow { requestId: string; operation: string; costMicros: number; createdAt: number; kind: "call" | "crawlJob" | "refund" | "void"; units: number; unitKind: string; parts: number }
 export interface Probe { name: string; path: string; query: Record<string, string>; empty: boolean }
 export interface ProbeResult { env: Env; probe: string; status: number; requestId?: string; expected: number; charged?: number; error?: string }
 export type Env = "staging" | "prod";
@@ -184,14 +189,23 @@ export function pair<R extends { start: number; durationMs: number }, U extends 
   return { pairs, unpaired, rowsLeft: sortedRows.filter((_, index) => !used[index]) };
 }
 
-export interface Reconciled { servedFree: { op: string; line: RequestLine }[]; chargedOnError: { op: string; line: RequestLine; row: UsageRow }[]; paired: number; rows: number; lineless: number }
+/** A charge row whose amount is not what its operation's catalog row gives for its units. */
+export interface ChargedOff { op: string; row: UsageRow; expected: number }
+export interface Reconciled { servedFree: { op: string; line: RequestLine }[]; chargedOnError: { op: string; line: RequestLine; row: UsageRow }[]; chargedOff: ChargedOff[]; paired: number; rows: number; lineless: number }
+
+/**
+ * The amounts a charge of `units` may bill for `op`: the call price times units, or for a list read readMicros (operationPrices.ts) at each of
+ * its per-1,000 prices, which bills the items returned, at least one, rounded up to a micro.
+ */
+export const expectedMicros = (op: Operation, units: number): number[] =>
+  op.per1000 ? op.per1000.map(price => Math.ceil(Math.max(1, units) * price / 1000)) : [op.costMicros * units];
 
 /** Matches prod request lines to ledger rows per operation over [now - 24 h, now], leaving EDGE_MS at both ends unjudged. */
 export function reconcile(operations: readonly Operation[], requests: readonly RequestLine[], ledger: readonly UsageRow[], now: number): Reconciled {
   const from = now - DAY + EDGE_MS, to = now - EDGE_MS;
   const inWindow = (at: number) => at >= from && at <= to;
   const opOf = operationMatcher(operations);
-  const price = new Map(operations.map(op => [op.id, op.costMicros]));
+  const byId = new Map(operations.map(op => [op.id, op]));
   const undone = new Set(ledger.filter(row => row.kind === "refund" || row.kind === "void").map(row => row.requestId));
   const lines = new Map<string, RequestLine[]>();
   for (const line of requests) {
@@ -201,14 +215,21 @@ export function reconcile(operations: readonly Operation[], requests: readonly R
   }
   const rows = new Map<string, UsageRow[]>();
   for (const row of ledger) if (row.kind === "call") rows.set(row.operation, [...rows.get(row.operation) ?? [], row]);
-  const result: Reconciled = { servedFree: [], chargedOnError: [], paired: 0, rows: 0, lineless: 0 };
+  const result: Reconciled = { servedFree: [], chargedOnError: [], chargedOff: [], paired: 0, rows: 0, lineless: 0 };
   for (const op of new Set([...lines.keys(), ...rows.keys()])) {
     const all = lines.get(op) ?? [];
     const ok = pair(all.filter(line => line.status >= 200 && line.status < 300), rows.get(op) ?? [], PAIR_SLACK_MS, PAIR_LEAD_MS);
     const failed = pair(all.filter(line => line.status >= 300), ok.rowsLeft, PAIR_SLACK_MS, PAIR_LEAD_MS);
-    if ((price.get(op) ?? 0) > 0) for (const line of ok.unpaired) if (inWindow(line.start)) result.servedFree.push({ op, line });
+    const catalog = byId.get(op);
+    if ((catalog?.costMicros ?? 0) > 0) for (const line of ok.unpaired) if (inWindow(line.start)) result.servedFree.push({ op, line });
     for (const [line, row] of failed.pairs)
       if (row.costMicros > 0 && !undone.has(row.requestId) && inWindow(row.createdAt)) result.chargedOnError.push({ op, line, row });
+    const onError = new Set(failed.pairs.map(([, row]) => row));
+    for (const row of rows.get(op) ?? []) {
+      if (!catalog || onError.has(row) || row.costMicros <= 0 || row.parts !== 1 || undone.has(row.requestId) || !inWindow(row.createdAt)) continue;
+      const expected = expectedMicros(catalog, row.units);
+      if (!expected.includes(row.costMicros)) result.chargedOff.push({ op, row, expected: expected[0]! });
+    }
     result.paired += ok.pairs.filter(([, row]) => inWindow(row.createdAt)).length;
     result.rows += (rows.get(op) ?? []).filter(row => inWindow(row.createdAt)).length;
     result.lineless += failed.rowsLeft.filter(row => inWindow(row.createdAt)).length;
@@ -309,9 +330,10 @@ export function report(data: BillingData, dutyMetrics: readonly DutyMetric[]): P
     const share = result.rows ? result.paired / result.rows : 1;
     if (share < MIN_PAIRED_SHARE) sourceError("prod requests", `only ${result.paired} of ${result.rows} prod ledger rows paired with a drained request line (${Math.round(share * 1000) / 10}%), so the api-portal drain into otel_logs lost lines`);
     else {
-      metrics.billing_mismatches_24h = result.servedFree.length + result.chargedOnError.length;
-      if (metrics.billing_mismatches_24h) lastEventAt.billing_mismatches_24h = Math.max(...result.servedFree.map(entry => entry.line.start), ...result.chargedOnError.map(entry => entry.row.createdAt));
+      metrics.billing_mismatches_24h = result.servedFree.length + result.chargedOnError.length + result.chargedOff.length;
+      if (metrics.billing_mismatches_24h) lastEventAt.billing_mismatches_24h = Math.max(...result.servedFree.map(entry => entry.line.start), ...result.chargedOnError.map(entry => entry.row.createdAt), ...result.chargedOff.map(entry => entry.row.createdAt));
       if (result.servedFree.length) flagged.push({ at, kind: "served_free", excerpt: `${result.servedFree.length} prod 2xx answers of priced operations have no ledger charge at prod's ${data.sha?.slice(0, 10) ?? "deployed commit"}: ${counts(result.servedFree, entry => entry.op)}; e.g. ${result.servedFree.slice(0, 3).map(entry => `${entry.line.rid} ${entry.line.path} ${utc(entry.line.start)}`).join(", ")}`.slice(0, 300) });
+      if (result.chargedOff.length) flagged.push({ at, kind: "charged_off_price", excerpt: `${result.chargedOff.length} prod charges bill another amount than operations.ts gives at prod's ${data.sha?.slice(0, 10) ?? "deployed commit"}: ${counts(result.chargedOff, entry => `${entry.op} billed ${entry.row.costMicros} for ${entry.row.units} ${entry.row.unitKind} where ${entry.expected} is the price`)}; e.g. ${result.chargedOff.slice(0, 2).map(entry => `${entry.row.requestId} ${utc(entry.row.createdAt)}`).join(", ")}`.slice(0, 300) });
       if (result.chargedOnError.length) flagged.push({ at, kind: "charged_on_error", excerpt: `${result.chargedOnError.length} prod charges pair only with an error answer: ${counts(result.chargedOnError, entry => `${entry.op} ${entry.line.status}`)}; e.g. ${result.chargedOnError.slice(0, 3).map(entry => `${entry.row.requestId} ${entry.row.costMicros} micros ${utc(entry.row.createdAt)}`).join(", ")}`.slice(0, 300) });
     }
   }
@@ -386,7 +408,7 @@ const CALLS = "action = 'data_api_call'";
 const quote = (value: string) => `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 /** Data API charges at or after `since`, one row per charge_id and row kind (a multi-part charge has event ids `<requestId>|<unitKind>`). */
 export const CHARGES_SQL = (since: number) => `SELECT charge_id, any(route) AS operation, toInt64(sum(charge_usd) * 1000000) AS micros,
- min(toUnixTimestamp64Milli(ts)) AS created, multiIf(kind = 'refund', 'refund', startsWith(charge_id, 'crawl-job:'), 'crawlJob',
+ toInt64(sum(units)) AS units, any(unit_kind) AS unit_kind, count() AS parts, min(toUnixTimestamp64Milli(ts)) AS created, multiIf(kind = 'refund', 'refund', startsWith(charge_id, 'crawl-job:'), 'crawlJob',
  sum(charge_usd) = 0 AND any(http_status) = 503, 'void', 'call') AS role
 FROM ${LEDGER_TABLE} WHERE ${CALLS} AND ts >= fromUnixTimestamp64Milli(${since}) GROUP BY charge_id, kind`;
 /** What each request id paid net at or after `since`: its charge rows plus the refunds that name it. */
@@ -395,6 +417,7 @@ FROM ${LEDGER_TABLE} WHERE ${CALLS} AND ts >= fromUnixTimestamp64Milli(${since})
 
 export const usageRow = (row: Record<string, unknown>): UsageRow => ({
   requestId: String(row.charge_id), operation: String(row.operation), costMicros: Number(row.micros), createdAt: Number(row.created), kind: row.role as UsageRow["kind"],
+  units: Number(row.units), unitKind: String(row.unit_kind), parts: Number(row.parts),
 });
 
 async function chargesSince(ledger: SqlRead, since: number): Promise<UsageRow[]> {
@@ -504,7 +527,27 @@ async function stagingSha(signal: AbortSignal): Promise<string> {
   return revision;
 }
 
-/** API_OPERATIONS from operations.ts at `sha`, imported from a temp copy. */
+/** The price module operations.ts imports, as far as `catalogAt` reads it. Each export is missing at a commit before list reads had per-1,000 prices. */
+interface PriceModule {
+  listPer1000?: (id: string) => number | undefined; v2ListPer1000?: (id: string) => number | undefined; WATCH_PAGE_MICROS?: number; PRICE_ITEMS?: number;
+}
+
+/**
+ * `operations` with `per1000` set on each list read the price module prices per 1,000 items: its /v1 price, its v2 price, and a watch page per
+ * item, which a YouTube listing with extras bills (live-ops.ts ItemReads). The last also lets a list read billed exactly a watch page an item pass.
+ */
+export function withListPrices(operations: readonly Operation[], prices: PriceModule): Operation[] {
+  const { listPer1000, v2ListPer1000, WATCH_PAGE_MICROS, PRICE_ITEMS } = prices;
+  if (!listPer1000) return [...operations];
+  return operations.map(op => {
+    const per1000 = listPer1000(op.id);
+    if (per1000 === undefined) return op;
+    const all = [per1000, v2ListPer1000?.(op.id), WATCH_PAGE_MICROS !== undefined && PRICE_ITEMS !== undefined ? WATCH_PAGE_MICROS * PRICE_ITEMS : undefined];
+    return { ...op, per1000: [...new Set(all.filter((price): price is number => price !== undefined))] };
+  });
+}
+
+/** API_OPERATIONS from operations.ts at `sha`, imported from a temp copy, with the list prices of its convex/apiPortal/operationPrices.ts. */
 async function catalogAt(sha: string, signal: AbortSignal): Promise<Operation[]> {
   const source = await sh(`git cat-file -e ${sha}^{commit} 2>/dev/null || git fetch --quiet origin main staging; git show ${sha}:${OPERATIONS}`, REPO, signal);
   const dir = await mkdtemp(join(tmpdir(), "portal-billing-"));
@@ -515,7 +558,9 @@ async function catalogAt(sha: string, signal: AbortSignal): Promise<Operation[]>
     const mod = await import(pathToFileURL(file).href) as { API_OPERATIONS?: Record<string, Operation> };
     const operations = Object.values(mod.API_OPERATIONS ?? {});
     if (!operations.length) throw new Error(`${OPERATIONS} at ${sha.slice(0, 10)} has no API_OPERATIONS`);
-    return operations;
+    const pricesFile = join(dir, "convex", "apiPortal__operationPrices.ts");
+    const prices: PriceModule = existsSync(pricesFile) ? await import(pathToFileURL(pricesFile).href) as PriceModule : {};
+    return withListPrices(operations, prices);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
