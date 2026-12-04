@@ -267,7 +267,7 @@
   const appHref = (hash: string): string => `${location.origin}${location.pathname}${hash}`;
 
   function threadName(id: string): string {
-    return jobs.byId(id)?.name ?? agents.list.find((agent) => agents.room(agent.id) === id)?.name ?? directory.room(id)?.name ?? "Conversation";
+    return jobs.find(id)?.name ?? agents.list.find((agent) => agents.room(agent.id) === id)?.name ?? directory.room(id)?.name ?? "Conversation";
   }
 
   const title = $derived.by(() => {
@@ -284,7 +284,7 @@
     if (!view) return "";
     switch (view.kind) {
       case "wiki": return "";
-      case "thread": return jobs.byId(view.id) ? `Job thread of ${jobs.byId(view.id)?.parent?.name ?? "an agent"}` : "";
+      case "thread": return jobs.find(view.id) ? `Job thread of ${jobs.find(view.id)?.parent?.name ?? "an agent"}` : "";
       case "board": return view.focus ? `Focused on ${view.focus}` : "";
       case "skill": return skillView.description(view.id);
       case "block": return block?.label ?? "";
@@ -425,9 +425,10 @@
 
   function onartifact(target: string) {
     if (target.startsWith("job:")) {
-      const job = jobs.list.find((row) => row.name === target.slice(4));
-      if (job) openView({ kind: "thread", id: job.id });
-      else toast.show(`No job named ${target.slice(4)}`);
+      void jobs.named(target.slice(4)).then((job) => {
+        if (job) openView({ kind: "thread", id: job.id });
+        else toast.show(`No job named ${target.slice(4)}`);
+      });
       return;
     }
     openArtifactTarget(target);

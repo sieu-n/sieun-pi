@@ -13,7 +13,7 @@
   import HostBadge from "./HostBadge.svelte";
 
   /** The agent whose page is open, also while one of its jobs is open. */
-  const selected = $derived(router.route.page === "agents" ? agentOfRoute(agentFromRoute(router.route.rest), jobs.list) : null);
+  const selected = $derived(router.route.page === "agents" ? agentOfRoute(agentFromRoute(router.route.rest), jobs.find) : null);
   const groups = whileShown(() => agentGroups(agents.list));
   const frame = $derived(!agents.ready ? "loading" : connection.connected ? "ready" : "offline");
   const onGrid = $derived(router.route.page === "agents" && !router.route.rest.length);

@@ -44,7 +44,7 @@ const OWN_LISTS = new Set(["/api/agents", "/api/jobs", "/api/directory", "/api/r
 /** What a test agent's fenced reads show of the chat: its agent, its own threads and the rooms its search reaches. */
 export interface FenceScope { agent: string; threads: readonly string[]; rooms: readonly string[] }
 
-type Listed = { archived?: boolean };
+type Listed = { archived?: boolean; id?: string; name?: string };
 
 /** What `ownList` reads of the chat: one agent's rows, a test agent's too, which the owner's lists leave out (http.ts `handle` wires it). */
 export interface OwnListDeps {
@@ -71,7 +71,7 @@ export interface OwnListDeps {
  */
 export const OWN_READS = [
   "/api/agents/:id/area-input", "/api/agents/:id/config", "/api/agents/:id/folder", "/api/agents/:id/folder-copy", "/api/agents/:id/for-me",
-  "/api/agents/:id/jobs", "/api/agents/:id/memory", "/api/agents/:id/prompt", "/api/agents/:id/prompt/outline",
+  "/api/agents/:id/jobs", "/api/agents/:id/job-names", "/api/agents/:id/memory", "/api/agents/:id/prompt", "/api/agents/:id/prompt/outline",
   ...["agents", "threads"].flatMap(scope => ["agents", "board", "board/notes", "board/notes/:step", "check-in", "duties", "duties/:duty", "steps"].map(rest => `/api/${scope}/:id/${rest}`)),
   "/api/threads/:id/jobs", "/api/threads/:id/later", "/api/threads/:id/post", "/api/threads/:id/wakes",
   "/api/c/:id", "/api/c/:id/items", "/api/c/:id/open-threads", "/api/c/:id/output/:entry", "/api/c/:id/replies/:root", "/api/c/:id/workspace",
@@ -94,7 +94,8 @@ export function ownList(deps: OwnListDeps, path: string, query: URLSearchParams,
   if (path === "/api/agents") return agents(archived);
   if (path === "/api/jobs") {
     const named = query.get("agent");
-    return named && named !== scope.agent ? [] : deps.jobs(scope.agent, archived);
+    const [id, name] = [query.get("id"), query.get("name")];
+    return named && named !== scope.agent ? [] : deps.jobs(scope.agent, archived).filter(job => (id === null || job.id === id) && (name === null || job.name === name));
   }
   if (path === "/api/rooms") return deps.rooms(scope.rooms, archived);
   if (path === "/api/dms") return deps.dm(scope.agent);

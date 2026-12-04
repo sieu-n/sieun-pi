@@ -168,7 +168,7 @@ class Drafts {
     try {
       for (const draft of this.legacy) {
         const thread = draft.place.thread;
-        const agent = jobs.byId(thread)?.agent;
+        const agent = (jobs.byId(thread) ?? (POST.test(thread) ? undefined : await jobs.load(thread)))?.agent;
         if (agent) {
           this.move(draft, threadDraftKey(agents.room(agent.id), thread));
           continue;

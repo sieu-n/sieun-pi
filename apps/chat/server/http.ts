@@ -360,7 +360,21 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
     route("GET", "/api/jobs", async (_r, _p, q) => {
       const agent = q.get("agent") as AgentId | null;
       if (agent && !app.threads.agent(agent)) throw new NotFound(`No agent ${agent}.`);
-      return app.threads.jobList({ archived: q.get("archived") === "1", ...(agent ? { agent } : {}) });
+      const archived = q.get("archived") === "1";
+      // A page reads a job the hello left out by its id or its name (hello-lists.ts `helloJobs`); an id reads its own thread alone.
+      const id = q.get("id");
+      if (id !== null) {
+        const job = app.threads.agent(id as AgentId);
+        return job?.kind === "job" && job.agent && (archived || !job.archived) && (!agent || job.agent.id === agent) ? [job] : [];
+      }
+      const jobs = app.threads.jobList({ archived, ...(agent ? { agent } : {}) });
+      const name = q.get("name");
+      return name === null ? jobs : jobs.filter(job => job.name === name);
+    }),
+    // The names of every job of an agent that is not archived, which a room's posts link from a code span (web lib/ui/markdown.ts `job`).
+    route("GET", "/api/agents/:id/job-names", async (_r, p) => {
+      if (!app.threads.agent(p.id! as AgentId)) throw new NotFound(`No agent ${p.id}.`);
+      return { names: [...new Set(app.threads.jobList({ agent: p.id! as AgentId }).map(job => job.name))] };
     }),
     route("GET", "/api/agents/:id/config", async (_r, p, q) => agentConfig(app, p.id!, q.get("wait") === "1")),
     route("GET", "/api/agents/:id/jobs", async (_r, p) => agentJobList(app, p.id!)),

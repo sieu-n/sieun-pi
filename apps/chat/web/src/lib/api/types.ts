@@ -118,6 +118,11 @@ export interface AgentSummary {
   hostState?: AgentHostState;
   /** While `hostState` is "away": when the box last answered. */
   hostSeenAt?: Ms;
+  /**
+   * An agent's jobs that are not archived, the count its card shows. A hello lists only recent jobs (server/hello-lists.ts `helloJobs`),
+   * so no page counts them from its list.
+   */
+  jobCount?: number;
 }
 
 /** Whether the chat server has a live link to a box's agent relay. */

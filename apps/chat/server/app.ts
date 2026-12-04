@@ -71,7 +71,7 @@ import {
   ENTRY_PARAM, ENTRY_PARTS, HELLO_PARTS, PART_PARAM, parseEntries, partDelta, partDigest, type HelloPart, type PartDelta,
 } from "../web/src/lib/api/shared/hello-parts.ts";
 import type { HeapSampler } from "./heap-report.ts";
-import { bucketItems, firstCut, helloLists, seenRows, type HelloBase, type HelloLists } from "./hello-lists.ts";
+import { bucketItems, firstCut, helloJobs, helloLists, JOB_HELLO_WINDOW_MS, seenRows, type HelloBase, type HelloLists } from "./hello-lists.ts";
 import { ROW_MARKS, RowMarks } from "./row-marks.ts";
 import { type ClientVia, viaOf } from "./request-log.ts";
 import { PageEvents } from "./page-events.ts";
@@ -2346,6 +2346,13 @@ export class App {
   private readonly hello: { base?: HelloBase } = {};
   /** The most characters of list items one hello message carries (`helloMessages`); a spec sets it lower to split a fixture's hello. */
   helloPartChars = HELLO_PART_CHARS;
+  /** How long an idle job stays in a hello's job list after its last change (hello-lists.ts `helloJobs`); a test sets it lower. */
+  helloJobWindowMs = JOB_HELLO_WINDOW_MS;
+
+  /** The lists every hello, `lists` and `buckets` answer and the marks' save read: the recent jobs (`helloJobs`) and every conversation. */
+  private helloSource(): { jobs: AgentSummary[]; conversations: ConversationSummary[] } {
+    return { jobs: helloJobs(this.threads.jobList(), this.helloJobWindowMs), conversations: this.threads.conversations() };
+  }
   /** The events this server has sent, counted, with the count at the last one of each type (shared/event-marks.ts). */
   private readonly sent: EventsSent & { count: number } = { boot: randomUUID().slice(0, 8), count: 0, last: {} };
   /** The events that went to every page, a page that watches no room too, and their JSON text (`GET /api/debug/events`). */
@@ -2385,7 +2392,7 @@ export class App {
       const mark = held.get("n");
       const boot = mark?.slice(0, mark.lastIndexOf("."));
       const since = boot && this.marks.knows(boot) ? parseMark(mark!, boot, this.marks.n) : undefined;
-      const whole = helloLists(held, { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello, { marks: this.marks, since, linked: !client.hosts });
+      const whole = helloLists(held, this.helloSource(), this.hello, { marks: this.marks, since, linked: !client.hosts });
       // A page that holds no lists yet gets the first screen's rows now and asks for the rest once his calls are done (`lists`).
       const first = held.get("first") === "1" && !whole.partial;
       const lists = first ? firstCut(whole, this.hello.base!, held.getAll("open")) : whole;
@@ -2435,13 +2442,13 @@ export class App {
     }
     if (command.type === "lists") {
       // The whole lists after a first cut (`firstCut`), in order with the events, so they are newer than every event before them.
-      const lists = helloLists(new URLSearchParams(), { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello, { marks: this.marks, linked: !client.hosts });
+      const lists = helloLists(new URLSearchParams(), this.helloSource(), this.hello, { marks: this.marks, linked: !client.hosts });
       for (const message of helloMessages({ type: "lists" }, lists, this.helloPartChars)) if (client.socket.readyState === WebSocket.OPEN) client.socket.send(message);
       return;
     }
     if (command.type === "buckets") {
       // In order with the events, so the items are newer than every event before them, as a `lists` answer is.
-      helloLists(new URLSearchParams(), { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello, { marks: this.marks });
+      helloLists(new URLSearchParams(), this.helloSource(), this.hello, { marks: this.marks });
       const base = this.hello.base!;
       const items = bucketItems(base, command.buckets);
       const head = JSON.stringify({ type: "buckets", times: base.times, buckets: command.buckets });
@@ -2578,7 +2585,7 @@ export class App {
 
   /** Keeps the row marks and each row's digest now for the next server, which takes them at its start (row-marks.ts `saved`). */
   private keepMarks(): void {
-    helloLists(new URLSearchParams(), { jobs: this.threads.jobList(), conversations: this.threads.conversations() }, this.hello, { marks: this.marks });
+    helloLists(new URLSearchParams(), this.helloSource(), this.hello, { marks: this.marks });
     const saved = this.marks.saved(seenRows(this.hello.base!));
     if (this.store.caches) void this.store.caches.write(ROW_MARKS, saved);
     else writeJson(this.marksFile, saved);

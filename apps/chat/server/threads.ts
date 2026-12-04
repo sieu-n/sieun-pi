@@ -219,6 +219,8 @@ export class Threads {
   private readonly roomSigs = new Map<string, string>();
   /** Whether a summary was dropped or built since the last thread list read compared the summaries; a read with none compares nothing. */
   private summariesMoved = true;
+  /** Counts each build or drop of a thread's summaries, so a count over them all (`jobCounts`) knows when to count again. */
+  private summaryGen = 0;
   /** Each thread's conversation rows (`rowConversations`), kept while its summaries stay the same object. */
   private readonly convRows = new Map<string, { out: AgentSummary[]; rows: ConversationSummary[] }>();
   /** The link state of each box that holds a thread or an agent, read at each thread list read, the same object while no link changes (`hostStates`). */
@@ -761,12 +763,40 @@ export class Threads {
       const record = this.agentRecords?.record(id);
       const row = record && this.list.get(record.workThread);
       if (!record) return undefined;
-      return row ? this.agentsOf(row)[0] : agentSummary(record, { tree: [], jobs: [], comm: this.commRows(record) }, { model: null, rooms: this.roomsOf(record.id), link: this.linkOf(record.host) });
+      return this.withJobCount(row ? this.agentsOf(row)[0]! : agentSummary(record, { tree: [], jobs: [], comm: this.commRows(record) }, { model: null, rooms: this.roomsOf(record.id), link: this.linkOf(record.host) }));
     }
     const { thread, conversation } = parseConversationId(id);
     const row = this.list.get(thread);
     if (!row) return undefined;
-    return this.agentsOf(row).find(a => a.conversation === conversation);
+    const found = this.agentsOf(row).find(a => a.conversation === conversation);
+    return found && isAgentId(found.id) ? this.withJobCount(found) : found;
+  }
+
+  /** Each agent's live job count as `jobCounts` last made it, with the thread list and the summaries it read (`summaryGen`). */
+  private jobCountsHeld?: { list: ReadonlyMap<string, DurableThread>; gen: number; counts: ReadonlyMap<string, number> };
+  /** The agent summary with its count, the same object while neither changes, so its JSON is made once (`jsonOf`). */
+  private readonly countedAgents = new WeakMap<AgentSummary, { count: number; out: AgentSummary }>();
+
+  /**
+   * Each registered agent's jobs that are not archived, by agent id: the rows `jobList({ agent })` holds. A hello lists only recent jobs
+   * (hello-lists.ts `helloJobs`), so an agent's card reads its count from here, and an `agent` event carries it when a job comes or goes.
+   */
+  private jobCounts(): ReadonlyMap<string, number> {
+    const held = this.jobCountsHeld;
+    if (held && held.list === this.list && held.gen === this.summaryGen) return held.counts;
+    const counts = new Map<string, number>();
+    for (const job of this.allSummaries({}, summary => summary.kind === "job" && summary.agent !== undefined)) counts.set(job.agent!.id, (counts.get(job.agent!.id) ?? 0) + 1);
+    this.jobCountsHeld = { list: this.list, gen: this.summaryGen, counts };
+    return counts;
+  }
+
+  private withJobCount(agent: AgentSummary): AgentSummary {
+    const count = this.jobCounts().get(agent.id) ?? 0;
+    const held = this.countedAgents.get(agent);
+    if (held?.count === count) return held.out;
+    const out = { ...agent, jobCount: count };
+    this.countedAgents.set(agent, { count, out });
+    return out;
   }
 
   /** The pi-host conversation an id names: the work thread of an agent, its DM room or one of its comm threads, and any other id as it is. */
@@ -863,6 +893,7 @@ export class Threads {
     if (hit?.row === row) return hit.out;
     this.rebuilt.add(row.id);
     this.summariesMoved = true;
+    this.summaryGen++;
     const began = performance.now();
     this.building = row.id;
     let out: AgentSummary[];
@@ -935,6 +966,7 @@ export class Threads {
     this.convRows.delete(thread);
     this.rebuilt.add(thread);
     this.summariesMoved = true;
+    this.summaryGen++;
   }
 
   /** Drops the summaries of each thread that read `key` (`readers`). A thread reads its keys again when its summaries are built again. */
@@ -952,6 +984,7 @@ export class Threads {
     for (const readers of Object.values(this.readers)) readers.clear();
     this.rebuiltAll = true;
     this.summariesMoved = true;
+    this.summaryGen++;
   }
 
   /**

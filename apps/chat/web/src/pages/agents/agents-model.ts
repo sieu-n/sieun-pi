@@ -8,10 +8,13 @@ import { boxLabel, lastSeen } from "./host-badge.ts";
  */
 export const agentFromRoute = (rest: readonly string[]): string | null => rest[0] ?? null;
 
-/** The registered agent a route id names: the id itself, or the agent a job works for, so the sidebar marks the agent while its job is open. */
-export function agentOfRoute(id: string | null, jobs: readonly AgentSummary[]): string | null {
+/**
+ * The registered agent a route id names: the id itself, or the agent a job works for, so the sidebar marks the agent while its job is open.
+ * `job` finds a job by id, an older one too (stores.svelte.ts `jobs.find`).
+ */
+export function agentOfRoute(id: string | null, job: (id: string) => AgentSummary | undefined): string | null {
   if (!id) return null;
-  return jobs.find((job) => job.id === id)?.agent?.id ?? id;
+  return job(id)?.agent?.id ?? id;
 }
 
 export type AgentGroup = "working" | "failed" | "away" | "idle";
@@ -100,8 +103,11 @@ export function openTarget(agent: AgentSummary, room: (id: string) => string = (
   return { id: agent.room ?? room(agent.id) };
 }
 
-/** How many live jobs each registered agent runs, and how many of them work now, for the line on its card. */
-export function jobCounts(jobs: readonly AgentSummary[]): Map<string, { total: number; working: number }> {
+/**
+ * How many live jobs each registered agent runs, and how many of them work now, for the line on its card. The hello lists only recent
+ * jobs and every run (server/hello-lists.ts `helloJobs`), so `jobs` holds each working job, and the total is the agent's own `jobCount`.
+ */
+export function jobCounts(agents: readonly AgentSummary[], jobs: readonly AgentSummary[]): Map<string, { total: number; working: number }> {
   const counts = new Map<string, { total: number; working: number }>();
   for (const job of jobs) {
     if (job.archived || !job.agent) continue;
@@ -109,6 +115,10 @@ export function jobCounts(jobs: readonly AgentSummary[]): Map<string, { total: n
     count.total++;
     if (job.status === "working") count.working++;
     counts.set(job.agent.id, count);
+  }
+  for (const agent of agents) {
+    if (agent.jobCount === undefined) continue;
+    counts.set(agent.id, { total: agent.jobCount, working: counts.get(agent.id)?.working ?? 0 });
   }
   return counts;
 }

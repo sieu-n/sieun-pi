@@ -37,7 +37,7 @@
 
   const ready = $derived(agents.ready || fetched !== null);
   const all = $derived(agents.ready ? agents.list : (fetched ?? []));
-  const configAgent = $derived(configId ? (all.find((agent) => agent.id === configId) ?? archived.find((agent) => agent.id === configId) ?? jobs.byId(configId) ?? null) : null);
+  const configAgent = $derived(configId ? (all.find((agent) => agent.id === configId) ?? archived.find((agent) => agent.id === configId) ?? jobs.find(configId) ?? null) : null);
   /** One card per registered agent; its jobs show only as the count on its card and in its Jobs tab. */
   const shown = $derived(filter === "archived" ? agentsShown(archived, "archived") : agentsShown(all));
   const filters = $derived([
@@ -47,7 +47,7 @@
   function setFilter(next: AgentsFilter) {
     router.setParams({ show: next === "archived" ? "archived" : null }, { replace: true });
   }
-  const jobsOf = $derived(jobCounts(jobs.list));
+  const jobsOf = $derived(jobCounts(all, jobs.list));
 
   const load = () => listed.refresh();
   /** Each card's page is read ahead while the grid shows, so a card opens with its configuration on the screen. */

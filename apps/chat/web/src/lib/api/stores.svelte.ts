@@ -30,6 +30,7 @@ import { boardAfterDelta, boardKey, boardsParam } from "./shared/board-delta.ts"
 import { sidebarAfter } from "./shared/sidebar-rows.ts";
 import { applyDelta, ENTRY_PARAM, entryDigests, PART_PARAM, partDigest } from "./shared/hello-parts.ts";
 import { AwayJobs } from "./away-threads.ts";
+import { OlderJobs } from "./older-jobs.svelte.ts";
 import { SvelteMap } from "svelte/reactivity";
 import type {
   AgentId, AgentSummary, AwayBox, BoardOp, BoardView, ConversationHeader, ConversationId, ConversationSummary, ImageRef, Item, Me,
@@ -815,11 +816,13 @@ class Global {
           break;
         case "job":
           this.sinceHello?.touched.add(event.job.id);
+          olderJobs.forget(event.job.id);
           this.jobBurst.put(event.job, this.jobsById);
           this.settleSoon();
           break;
         case "job_removed":
           this.sinceHello?.touched.add(event.id);
+          olderJobs.forget(event.id);
           this.jobBurst.remove(event.id);
           this.settleSoon();
           break;
@@ -962,15 +965,44 @@ export const agents = {
   },
 };
 
-/** Each job that works for a registered agent, newest first, live. A job shows only inside its agent; archived ones come from `api.jobs({ archived: true })`. */
+/** The jobs the hello left out, read one at a time (older-jobs.svelte.ts). */
+const olderJobs = new OlderJobs(api);
+
+/**
+ * Each job that works for a registered agent, newest first, live: every run that is not idle and each idle job changed in the last 72 h
+ * (server/hello-lists.ts `helloJobs`). A job shows only inside its agent; archived ones come from `api.jobs({ archived: true })`. A view
+ * that names one job reads an older one with `find`, `load` or `named`, and an agent's card counts its jobs from the agent's `jobCount`.
+ */
 export const jobs = {
   get list() {
     global.start();
     return global.now.jobs;
   },
+  /** A job of the live list. */
   byId(id: AgentId): AgentSummary | undefined {
     global.start();
     return global.now.jobsById.get(id);
+  },
+  /** Any job by id: a row of the live list, else the server's row, read at the first ask and drawn when it comes. */
+  find(id: string): AgentSummary | undefined {
+    global.start();
+    return global.now.jobsById.get(id) ?? olderJobs.row(id);
+  },
+  /** Any job by id, for a caller that waits on it. */
+  async load(id: string): Promise<AgentSummary | undefined> {
+    global.start();
+    return global.now.jobsById.get(id) ?? olderJobs.load(id);
+  },
+  /** The newest job named `name`, of `agent` first when one is given: a row of the live list, else the server's. */
+  async named(name: string, agent?: AgentId): Promise<AgentSummary | undefined> {
+    global.start();
+    const live = global.now.jobs.filter((job) => job.name === name);
+    const own = agent ? live.find((job) => job.agent?.id === agent) : live[0];
+    return own ?? (await olderJobs.named(name, agent)) ?? live[0];
+  },
+  /** The names of every job of `agent` that is not archived as the server listed them, read at the first ask; the live list adds new ones. */
+  olderNames(agent: AgentId): readonly string[] | undefined {
+    return olderJobs.namesOf(agent);
   },
   /** The jobs of one registered agent, nested ones included. */
   of(agent: AgentId): readonly AgentSummary[] {

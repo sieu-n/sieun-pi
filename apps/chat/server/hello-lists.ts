@@ -216,6 +216,23 @@ export function bucketItems(base: HelloBase, buckets: Partial<Record<PartialList
   return { jobs: pick("jobs"), conversations: pick("conversations") };
 }
 
+/**
+ * How long an idle job stays in the hello's job list after its last change (`helloJobs`). On 12-04 the live list held 10,225 jobs in
+ * 6.4 MB of JSON, 99% of them idle, and 5,158 of them (3.2 MB) had not changed in 3 days; the page kept both lists in IndexedDB as 513
+ * records, 10.1 MB in a fresh profile. Of the 1,257 jobs his page read (GET /api/c/<job>/items, ~/.pi/agent/chat/requests) in the 7 days to
+ * 12-04, the oldest was 2.14 days past its `updatedAt` when read, and 99% under 0.05 days.
+ */
+export const JOB_HELLO_WINDOW_MS = 72 * 3_600_000;
+
+/**
+ * The jobs a hello lists: every run not idle, and each idle job changed in the last `windowMs`. A page reads an older job on demand
+ * (`GET /api/jobs?id=`, `?name=`, `GET /api/agents/:id/job-names`), and an agent's card counts its jobs from the agent's `jobCount`. A job
+ * that changes comes back as a `job` event, since its `updatedAt` moves; one that ages out leaves at the next hello (row-marks.ts `saw`).
+ */
+export function helloJobs(jobs: readonly AgentSummary[], windowMs: number, now = Date.now()): AgentSummary[] {
+  return jobs.filter(job => job.status !== "idle" || now - job.updatedAt < windowMs);
+}
+
 /** A run status at rest, whose row the first screen does not need (`firstCut`). */
 const atRest = (status: unknown): boolean => status === "idle" || status === "failed";
 

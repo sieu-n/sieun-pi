@@ -943,6 +943,12 @@ export const api = {
   conversations: (opts: { archived?: boolean } = {}) => call<ConversationSummary[]>("GET", `/api/conversations${query({ archived: opts.archived ? 1 : undefined })}`),
 
   jobs: (opts: { archived?: boolean } = {}) => call<AgentSummary[]>("GET", `/api/jobs${query({ archived: opts.archived ? 1 : undefined })}`),
+  /** One job of an agent by id, none when no such job is listed. The hello lists only recent jobs (server/hello-lists.ts `helloJobs`). */
+  job: (id: AgentId) => call<AgentSummary[]>("GET", `/api/jobs${query({ id })}`).then((rows) => rows[0]),
+  /** The jobs named `name`, newest first; with `agent`, that agent's alone. */
+  jobsNamed: (name: string, agent?: AgentId) => call<AgentSummary[]>("GET", `/api/jobs${query({ name, agent })}`),
+  /** The names of an agent's jobs that are not archived, which its posts link from a code span (lib/ui/markdown.ts). */
+  jobNames: (agent: AgentId) => call<{ names: string[] }>("GET", `/api/agents/${enc(agent)}/job-names`).then((answer) => answer.names),
   /** A new agent with its work thread and DM room (`room`); `kind` "job" with a `parent` files a root thread under that agent as a job instead. */
   createAgent: (input: { name?: string; brief?: string; model?: string; thinkingLevel?: ThinkingLevel; cwd?: string; kind?: "chat" | "job"; parent?: AgentId; host?: string }) =>
     call<AgentSummary & { opened?: OpenedPage }>("POST", "/api/agents", input),

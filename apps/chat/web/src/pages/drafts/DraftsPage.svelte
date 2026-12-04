@@ -22,7 +22,7 @@
     const row = channels.find((r) => r.id === room) ?? solo.find((r) => r.id === room);
     const listed = row ? { name: row.name, kind: row.kind } : directory.room(room);
     if (!listed) {
-      const job = jobs.byId(room);
+      const job = jobs.find(room);
       return job ? { name: job.name, kind: "job" } : { name: "a conversation", kind: "channel" };
     }
     return listed.kind === "channel" ? { name: `#${listed.name}`, kind: "channel" } : { name: listed.name, kind: "solo" };

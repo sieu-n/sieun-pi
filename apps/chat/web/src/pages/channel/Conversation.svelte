@@ -171,7 +171,7 @@
   const olderThreads = $derived((roomRow(id) ?? listed)?.newThreads?.filter((root) => !items.some((item) => item.id === root)) ?? []);
 
   function statusOf(principal: string): Status | null {
-    const status = (agents.byId(principal) ?? jobs.byId(principal))?.status;
+    const status = (agents.byId(principal) ?? jobs.find(principal))?.status;
     return status ? dotOf(status) : null;
   }
 
@@ -186,7 +186,7 @@
     if (!threadParam) return "";
     if (postThread) return "Thread";
     for (const item of store.items) for (const job of jobsOf(item)) if (job.conversation === threadParam) return job.name;
-    return jobs.byId(threadParam)?.name ?? "Thread";
+    return jobs.find(threadParam)?.name ?? "Thread";
   });
 
   /** `?board=<id>` opens the chat's board in the side pane focused on that id, and `?board=1` opens it unfocused. */
@@ -239,15 +239,18 @@
   $effect(() => () => authorBoards.close());
   /**
    * The same lists and Maps while no job name or mention target changes, so a `job`, `times` or `status` event that moves only a job's
-   * status or time gives no post a new context (test/dm/job-names-context.spec.ts).
+   * status or time gives no post a new context (test/dm/job-names-context.spec.ts). The live list holds only recent jobs, so the names
+   * of the agent's older jobs come from the server once (stores.svelte.ts `jobs.olderNames`).
    */
-  const heldNames = new Map<string, readonly string[]>();
+  const heldNames = new Map<string, { live: readonly string[]; older: readonly string[] | undefined; names: readonly string[] }>();
   function jobNames(agentId: string): readonly string[] {
     const list = jobs.of(agentId);
+    const older = jobs.olderNames(agentId);
     const held = heldNames.get(agentId);
-    if (held?.length === list.length && list.every((job, i) => job.name === held[i])) return held;
-    const names = list.map((job) => job.name);
-    heldNames.set(agentId, names);
+    if (held && held.older === older && held.live.length === list.length && list.every((job, i) => job.name === held.live[i])) return held.names;
+    const live = list.map((job) => job.name);
+    const names = older?.length ? [...new Set([...live, ...older])] : live;
+    heldNames.set(agentId, { live, older, names });
     return names;
   }
   let heldAuthors = new Map<string, AuthorContext>();
@@ -324,9 +327,10 @@
     const value = restParts.join(":");
     if (scheme === "job") {
       for (const item of store.items) for (const job of jobsOf(item)) if (job.name === value || job.conversation.endsWith(`:${value}`)) return openThread(job.conversation);
-      const byName = jobs.list.find((job) => job.name === value);
-      if (byName) openView({ kind: "thread", id: byName.id });
-      else toast.show(`No job named ${value} in this chat`);
+      void jobs.named(value, isDm && agent ? agent.id : undefined).then((byName) => {
+        if (byName) openView({ kind: "thread", id: byName.id });
+        else toast.show(`No job named ${value} in this chat`);
+      });
     } else if (scheme === "file") {
       e.preventDefault();
       void navigator.clipboard.writeText(value).then(() => toast.show("Path copied"));

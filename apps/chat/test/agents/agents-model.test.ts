@@ -47,10 +47,18 @@ test("an agent's card counts its live jobs, nested ones included, by the agent e
     agent({ id: "p:2", kind: "job", parent: vp, agent: vp }),
     agent({ id: "p:3", kind: "job", parent: vp, agent: vp, archived: true }),
   ];
-  const counts = jobCounts(list);
+  const counts = jobCounts([], list);
   assert.equal(jobsLabel(counts.get("ag_vent")), "2 jobs, 1 working");
   assert.equal(jobsLabel(counts.get("ag_vp")), "1 job");
   assert.equal(jobsLabel(counts.get("ag_none")), null);
+});
+
+test("an agent's card reads its job total from the agent's jobCount, since the hello lists only recent jobs, and its working jobs from the list", () => {
+  const vent = { id: "ag_vent", name: "Vent" };
+  const list = [agent({ id: "v:3", kind: "job", parent: vent, agent: vent, status: "working" })];
+  const counts = jobCounts([agent({ id: "ag_vent", jobCount: 1081 }), agent({ id: "ag_vp", jobCount: 0 })], list);
+  assert.equal(jobsLabel(counts.get("ag_vent")), "1081 jobs, 1 working");
+  assert.equal(jobsLabel(counts.get("ag_vp")), null);
 });
 
 test("models are keyed provider/id with family labels and their levels", () => {
@@ -83,10 +91,11 @@ test("#/agents/<id> names the agent or job whose page is open, and old section i
 
 test("the sidebar marks an agent while its page or one of its jobs is open", () => {
   const jobs = [agent({ id: "t1:4", kind: "job", agent: { id: "ag_vent", name: "Vent" } })];
-  assert.equal(agentOfRoute(null, jobs), null);
-  assert.equal(agentOfRoute("ag_vent", jobs), "ag_vent");
-  assert.equal(agentOfRoute("t1:4", jobs), "ag_vent");
-  assert.equal(agentOfRoute("t9:2", jobs), "t9:2");
+  const job = (id: string) => jobs.find((row) => row.id === id);
+  assert.equal(agentOfRoute(null, job), null);
+  assert.equal(agentOfRoute("ag_vent", job), "ag_vent");
+  assert.equal(agentOfRoute("t1:4", job), "ag_vent");
+  assert.equal(agentOfRoute("t9:2", job), "t9:2");
 });
 
 test("the sidebar groups live agents into Working, Failed only when one failed, and Idle, each by name", () => {
@@ -150,5 +159,5 @@ test("an agent whose runs sit on an away box reads Paused with when the box was 
   assert.deepEqual(groups.map((g) => [g.label, g.agents.map((a) => a.name)]), [["Working", ["vent"]], ["Paused", ["5180 designer"]], ["Idle", ["seo"]]]);
   assert.deepEqual(actionsFor(designer), ["open", "rename", "archive"]);
   const job = agent({ id: "t9:3", kind: "job", conversation: 3, status: "away", agent: { id: "ag_designer", name: "5180 designer" } });
-  assert.deepEqual(jobCounts([job]).get("ag_designer"), { total: 1, working: 0 });
+  assert.deepEqual(jobCounts([], [job]).get("ag_designer"), { total: 1, working: 0 });
 });

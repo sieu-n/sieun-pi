@@ -29,7 +29,7 @@
     if (!thread) return null;
     const conversation = conversations.byId(thread as never);
     const agentId = conversation?.agent ?? thread;
-    const agent = agents.byId(agentId as never) ?? jobs.byId(agentId as never);
+    const agent = agents.byId(agentId as never) ?? jobs.find(agentId);
     return { name: agent?.name ?? conversation?.name ?? thread, model: agent?.model ?? null };
   });
   const modelId = $derived(threadInfo?.model?.id ?? null);
