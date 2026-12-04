@@ -86,6 +86,13 @@ export const MAC_WINDOW_MS = 24 * 60 * 60_000;
  */
 export const MAC_REPO = "$HOME/Documents/Github/auto-sns-agent";
 /**
+ * The crawler the Mac's local Vent calls: CRAWLER_API_URL of its .cache/dev/vent-crawler.env, which `pnpm dev:crawler` writes. Its reading keeps
+ * the 8787 key. With the box target it is us-metal02's :18787, and the store box runs no crawler-v3 at all: from c7b39fb7fa (11-29) crawler-v3
+ * runs there only under the `local-crawler` profile, so every d12 run read the Mac's idle :8787 socat forward as a down server. A missing file
+ * gives an empty URL and a 000, so it counts as down.
+ */
+export const MAC_CRAWLER_URL = `$(sed -n 's/^CRAWLER_API_URL=//p' "${MAC_REPO}/.cache/dev/vent-crawler.env" 2>/dev/null)`;
+/**
  * The shell line that prints `convex-push <status json>` and `convex-src <newest convex/ mtime>`; `mtimes` lists each file's mtime in that format.
  * printf, not echo: dash's echo turns the `\n` escapes of a failed push's reason into newlines, so on 10-28 at 07:18Z the one-line JSON broke and
  * d1 read convex_read instead of convex_push_stale while us-metal02's watcher failed on a type error.
@@ -103,7 +110,7 @@ export const MAC_CONVEX_COMMAND = convexCommand("$HOME/.hermes/node/bin/node", M
 export const LOCAL_CONVEX_COMMAND = convexCommand(process.execPath, REPO, "-printf '%TY-%Tm-%TdT%TT\\n' | cut -c1-19");
 /** One read-only shell line on the Mac: load averages and free memory as run detail, each dev server's HTTP code within the owner's 5 s (000 is no answer), and the Convex watcher's push state. */
 export const MAC_COMMAND = ["sysctl -n vm.loadavg", "memory_pressure -Q",
-  ...MAC_PORTS.map(({ port, path }) => `curl -s -o /dev/null -m ${ANSWER_TIMEOUT_MS / 1000} -w 'port ${port} %{http_code}\\n' http://localhost:${port}${path}`),
+  ...MAC_PORTS.map(({ port, path }) => `curl -s -o /dev/null -m ${ANSWER_TIMEOUT_MS / 1000} -w 'port ${port} %{http_code}\\n' ${port === 8787 ? MAC_CRAWLER_URL : `http://localhost:${port}`}${path}`),
   MAC_CONVEX_COMMAND, "exit 0"].join("; ");
 
 /** The M2 Air store box, the m2-air target of auto-sns-agent ops/dev-boxes/install.sh (ops/runbooks/local-runtime.md there). */

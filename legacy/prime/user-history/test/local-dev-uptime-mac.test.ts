@@ -36,8 +36,8 @@ test("Vent :8791 is probed on /healthz, and a Vent with no answer counts as a se
   assert.deepEqual(macDown(parseMacReading(reading("7.26", 37, ["200", "200", "000"]))), ["Vent :8791 gave no answer"]);
 });
 
-test("the crawler API :8787 is probed on /health, and a crawler with no 200 counts as a server down", () => {
-  assert.match(MAC_COMMAND, /http:\/\/localhost:8787\/health;/);
+test("the crawler API is probed at the local Vent's target URL on /health under the 8787 key, and a crawler with no 200 counts as a server down", () => {
+  assert.match(MAC_COMMAND, /-w 'port 8787 %\{http_code\}\\n' \$\(sed -n 's\/\^CRAWLER_API_URL=\/\/p' "\$HOME\/Documents\/Github\/auto-sns-agent\/\.cache\/dev\/vent-crawler\.env" 2>\/dev\/null\)\/health;/);
   assert.deepEqual(macDown(parseMacReading(reading("7.26", 37, ["200", "200", "200", "000"]))), ["crawler API :8787 gave no answer"]);
 });
 
