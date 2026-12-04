@@ -63,6 +63,11 @@ test("a count above 0 is one red item with the count by box and layer and the fi
     assert.deepEqual(away.metrics, { unjudged_commands_24h: 3 });
     assert.deepEqual(away.flagged.map(flag => flag.kind), ["source_error", "unjudged_commands"]);
     assert.match(away.flagged[0]!.excerpt, /did not read mac's log: ssh mac failed: timed out/);
+    const quiet = unjudgedReview("ag_agent-factory", [{ box: "us-metal02", lines: [] }, { box: "mac", notRead: "ssh mac failed: timed out" }]);
+    assert.deepEqual(quiet.metrics, {});
+    assert.equal(quiet.lights[0]!.value, "not measured");
+    assert.equal(quiet.lights[0]!.color, "amber");
+    assert.deepEqual(quiet.flagged.map(flag => flag.kind), ["source_error"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

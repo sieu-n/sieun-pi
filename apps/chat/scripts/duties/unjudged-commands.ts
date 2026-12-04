@@ -6,7 +6,8 @@
  * The guard fails open (c108), so before p572 such a command showed only as a stderr line in the session that ran it: from 16:59Z on 12-04
  * auto-sns-agent 021ce73e0b made the guard import a file its loaded copy lacked, and every kernel git command ran unjudged.
  * A log that is not there reads 0, since the writer makes it at the first event. This box's log that cannot be read leaves the metric out
- * with an item that names the reason; a Mac that does not answer leaves its count out with an item, and the metric counts this box alone.
+ * with an item that names the reason. A Mac that does not answer adds an item, and with no line counted on this box the metric is left out,
+ * so the light reads not measured and never 0 for a box it did not read; with lines here it counts them, a floor, and stays red.
  *
  * Usage: node <apps/chat>/scripts/duties/unjudged-commands.ts [--hours 24] [--no-mac]
  * It runs with plain node (type stripping) and imports only node: modules and files beside it, as area-review.ts does.
@@ -77,7 +78,8 @@ export async function readUnjudged(now = Date.now(), windowMs = DAY_MS, mac = tr
 
 /**
  * What the count adds to an Area review: its metric, its light, and one item when it is above 0. The first read is this box's, whose failure
- * leaves the metric out, so the light reads not measured. A Mac read that failed adds an item and leaves the Mac out of the count.
+ * leaves the metric out, so the light reads not measured. A Mac read that failed adds an item, and the light reads not measured unless
+ * this box's lines already make it red.
  */
 export function unjudgedReview(agentId: string, reads: readonly BoxRead[]): { metrics: Record<string, number>; flagged: Flag[]; lights: Light[] } {
   const [local] = reads;
@@ -86,6 +88,7 @@ export function unjudgedReview(agentId: string, reads: readonly BoxRead[]): { me
     : []);
   if (!local || "notRead" in local) return { metrics: {}, flagged, lights: [light(LABEL, undefined, "<=", 0)] };
   const lines = reads.flatMap(read => "lines" in read ? read.lines : []);
+  if (!lines.length && reads.some(read => "notRead" in read)) return { metrics: {}, flagged, lights: [light(LABEL, undefined, "<=", 0)] };
   if (lines.length) {
     const counts = new Map<string, number>();
     for (const line of lines) counts.set(`${line.box} ${line.layer}`, (counts.get(`${line.box} ${line.layer}`) ?? 0) + 1);
