@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WatchLine } from "../src/mac-usable-watch.ts";
 import { hostAwayOf, judge, type DutyMetric, type FlaggedSlice } from "../src/shared/chat-duties.ts";
-import { convexCommand, convexPushStale, crawlerHeld, LOCAL_CONVEX_COMMAND, MAC_COMMAND, measureLocalConvex, MAC_RETRY_MS, MAC_WINDOW_MS, MAC_PORTS, macDown, macRedHolders, macUnusableMinutes, measureMac, measureStoreBox, parseConvexReading, parseMacReading, parseStoreBox, STORE_BOX, STORE_COMMAND, STORE_VM_IO_FULL_PCT, uptimeLights } from "../scripts/duties/local-dev-uptime.ts";
+import { type UptimeDeps, measureUptime } from "../scripts/duties/local-dev-uptime.ts";
+import { convexCommand, convexPushStale, crawlerHeld, LOCAL_CONVEX_COMMAND, MAC_COMMAND, measureLocalConvex, MAC_RETRY_MS, MAC_WINDOW_MS, MAC_PORTS, macDown, macLastReadOf, macRedHolders, macUnusableMinutes, MAC_UNREAD_DAYS, measureMac, measureStoreBox, parseConvexReading, parseMacReading, parseStoreBox, STORE_BOX, STORE_COMMAND, STORE_VM_IO_FULL_PCT, uptimeLights } from "../scripts/duties/local-dev-uptime.ts";
 
 const push = (outcome: string, at: string, lastGoodAt: string | null) =>
   `convex-push {  "count": 1,  "watchers": [],  "push": {    "outcome": "${outcome}",    "at": "${at}",    "reason": ${outcome === "failed" ? '"schema eval timed out (1s)"' : "null"},    "lastGoodAt": ${lastGoodAt ? `"${lastGoodAt}"` : "null"}  }}\n`;
@@ -278,5 +279,54 @@ test("the lights read a sleeping Mac's servers and an unread store box as not me
   ]);
   const asleep = uptimeLights({ metrics: { servers_not_answering: 0, mac_unusable_min: 0, mac_unreachable: 1 },
     n: { servers_not_answering: 4, mac_unusable_min: 600, mac_servers_not_answering: 0, store_box_swap_used_mb: 0 }, flagged: [] });
-  assert.deepEqual(asleep.map(one => [one.value, one.color]), [[0, "green"], ["0 min", "green"], ["not measured", "amber"], ["not measured", "amber"], ["not measured", "amber"]]);
+  assert.deepEqual(asleep.map(one => [one.value, one.color]), [[0, "green"], ["0 min", "green"], ["no read on record", "red"], ["not measured", "amber"], ["not measured", "amber"]]);
+});
+
+// From 11-28 17:14 KST to 12-05 the Mac slept at every 08:08 run of d12, sw factory started no rerun when it woke, and the light read an
+// amber "not measured" for a week (agent factory's d7 run 261205-061510, light_quiet).
+test("a sleeping Mac's servers light shows how long ago they were read, amber at first and red from MAC_UNREAD_DAYS", () => {
+  const now = Date.parse("2026-12-05T06:15:00+09:00");
+  const lastRead = Date.parse("2026-11-28T17:14:43+09:00");
+  const asleep = (at: number) => uptimeLights({ metrics: { servers_not_answering: 0, mac_unreachable: 1 }, n: { mac_servers_not_answering: 0 }, flagged: [],
+    macLastRead: { at, down: 0 } }, now)[2]!;
+  assert.deepEqual(asleep(lastRead), { label: "Mac dev servers not answering", value: "not read for 6 days, 0 on 2026-11-28 KST", target: `at most 0, read within ${MAC_UNREAD_DAYS} days`, color: "red" });
+  assert.deepEqual([asleep(now - 86_400_000).value, asleep(now - 86_400_000).color], ["not read for 1 day, 0 on 2026-12-04 KST", "amber"]);
+  const awake = uptimeLights({ metrics: { mac_servers_not_answering: 1 }, n: { mac_servers_not_answering: 5 }, flagged: [], macLastRead: { at: lastRead, down: 0 } }, now)[2]!;
+  assert.deepEqual([awake.value, awake.color], [1, "red"]);
+});
+
+test("the Mac's last read comes from the newest run whose Mac servers light read a number, under its old label too", () => {
+  const runs = [
+    { at: 5, lights: [{ label: "Mac dev servers not answering", value: "not measured", color: "amber" }] },
+    { at: 4, lights: [] },
+    { at: 3, lights: [{ label: "mac servers not answering", value: 0, color: "green" }] },
+    { at: 2, lights: [{ label: "mac servers not answering", value: 2, color: "red" }] },
+  ];
+  assert.deepEqual(macLastReadOf(runs), { at: 3, down: 0 });
+  assert.equal(macLastReadOf([runs[0], runs[1]]), undefined);
+  assert.equal(macLastReadOf("not runs"), undefined);
+});
+
+test("a run keeps the Mac's last read in its state: a read sets it, and a run that cannot read the Mac carries it and says when it was", async () => {
+  const at = Date.parse("2026-12-05T06:15:00+09:00");
+  const deps = (macAnswers: boolean): UptimeDeps => ({
+    fetch: (async () => new Response("ok")) as typeof fetch, now: () => at, platform: "linux", env: {},
+    wiki: "https://us-metal02-dev.tail0c093d.ts.net:5176", pm2: { bin: "pm2", home: "/pm2" }, watch: async () => [], wait: async () => {},
+    read: async path => { throw new Error(`ENOENT: ${path}`); },
+    exec: async (file, args) => {
+      if (macAnswers && file === "ssh" && args.at(-1) === MAC_COMMAND) return reading("4.5", 44, ["200", "000"]);
+      throw Object.assign(new Error(`Command failed: ${file}`), { code: 255 });
+    },
+  });
+  const read = await measureUptime(deps(true), { restarts: {}, mac: { at: 1, down: 0 } });
+  assert.deepEqual(read.state?.mac, { at, down: 1 });
+  assert.deepEqual(read.output.macLastRead, { at, down: 1 });
+  const before = Date.parse("2026-11-28T17:14:43+09:00");
+  const asleep = await measureUptime(deps(false), { restarts: {}, mac: { at: before, down: 0 } });
+  assert.deepEqual(asleep.state?.mac, { at: before, down: 0 });
+  assert.match(asleep.output.flagged?.find(item => item.kind === "mac_unread")?.excerpt ?? "", /^Mac dev servers were last read at 2026-11-28T08:14:43.000Z \(0 not answering\)/);
+  assert.equal(uptimeLights(asleep.output, at)[2]!.color, "red");
+  const never = await measureUptime(deps(false), undefined);
+  assert.equal(never.output.macLastRead, undefined);
+  assert.equal(uptimeLights(never.output, at)[2]!.value, "no read on record");
 });
