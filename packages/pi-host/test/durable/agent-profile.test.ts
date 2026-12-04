@@ -481,7 +481,7 @@ test("a post answers each of his questions in his order before any fix or status
   // p10 led with a fix and gave no date, and p55 says yes with the date on its first line, then when, why and how it is now.
   assert.match(pair.bad.text, /^Scalar Test now sends max_pages=1/);
   assert.doesNotMatch(pair.bad.text, /\b\d{2}-\d{2}\b/);
-  assert.deepEqual(pair.good.text.split("\n").map(line => /^(?:- )?(\S+ \S+)/.exec(line)?.[1]), ["Yes, a", "On 09-21", "It came", "Today user_feed?handle=nike"]);
+  assert.deepEqual(pair.good.text.split("\n").map(line => /^(?:- )?(\S+ \S+)/.exec(line)?.[1]), ["Yes, a", "On 09-21", "It came", "Today a"]);
   // The pair answers no blind ask: blind-replies.mjs asks about symphony's SSH failover, the checkout's state and other apps' snooze.
   assert.doesNotMatch(`${pair.bad.text}\n${pair.good.text}`, /symphony|ssh|fail ?over|uncommitted|comm[- ]guard|origin\/main|snooz/i);
 });

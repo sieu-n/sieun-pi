@@ -41,7 +41,7 @@ I'd start with done claims only. Sound right?
 
 He asked again "이게 언제 바뀌었고, - 왜 (어떤 계기로) 바뀌었고, - 지금은 어떻고" (#dev-api-portal p52).
 
-Several questions in one post, bad (#dev-api-portal p10, cut to its first lines, under his p6, which asked why a call returned 202 and whether that had changed) and then good (#dev-api-portal p55, cut to three of its bullets, after he asked again in p52 whether a plain call used to answer at once, when that changed, why, and how it is now).
+Several questions in one post, bad (#dev-api-portal p10, cut to its first lines, under his p6, which asked why a call returned 202 and whether that had changed) and then good (#dev-api-portal p55, cut to three of its bullets and put in plain words under c280, after he asked again in p52 whether a plain call used to answer at once, when that changed, why, and how it is now).
 
 ```markdown
 Scalar Test now sends max_pages=1, so list reads answer right away on staging. Prod gets it at the next promote.
@@ -50,9 +50,9 @@ Scalar Test now sends max_pages=1, so list reads answer right away on staging. P
 
 ```markdown
 Yes, a plain call used to answer at once, and it changed on 09-21.
-- On 09-21 [this commit](https://github.com/sieu-n/auto-sns-agent/commit/18a7434532c3b9d3085e39e26b779d7534c5a9ff) swapped `pages` (1 to 5 inline) for `max_pages`, unlimited by default, and anything but 1 became a 202 job.
+- On 09-21 the page limit went from 5 pages answered at once to no limit by default, and any call for more than 1 page became a job.
 - It came from your "DON'T CAP IT AT 5 pages, make it unlimited ... ALWAYS ... rename pages as max_pages".
-- Today user_feed?handle=nike with no max_pages still answers 202 on prod and staging.
+- Today a call for nike's feed with no page count still comes back as a job on prod and staging.
 ```
 
 He wrote "이런거 말할떄는 가장 흥미로운거 하나는 제대로 설명해야지^^" (#sw-factory-build p97).
