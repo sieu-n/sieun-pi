@@ -5,7 +5,8 @@
  *
  * 1. A root post wakes every member whose `wakeOn` is `all`, minus its author, as if it tagged each one. A thread reply wakes only the
  *    agents involved in that thread, as Slack notifies only those in a thread: its root's author, any agent that replied in it or that its
- *    root or a reply @mentions, and every agent a root with no mention woke. A mentions-only member (`none`) wakes only on a post that
+ *    root or a reply @mentions, and every agent a root with no mention woke. An agent's reply in a thread the owner marked done wakes
+ *    only the agents it @mentions (thread-done.ts). A mentions-only member (`none`) wakes only on a post that
  *    @mentions it and in a thread it is involved in; `setWakeOn` switches it, with no system line. Each woken member gets one delivery
  *    to its comm thread for the room (`Agents.ensureComm`), never to its work thread, keyed `d:<room>:<post>:<agent>`, with retries; a restart resubmits every delivery still `sending` with the same key.
  *    Deliveries that waited for an offline box go as one bundled input per member when the box is back, keyed `b:<room>:<first post>:<agent>`.
@@ -634,7 +635,12 @@ export class GroupRooms {
    */
   private wakes(row: GroupRoom, draft: Draft): AgentId[] {
     const named = draft.mentions ?? [];
-    const thread = draft.threadRoot === undefined ? undefined : this.involved(row, draft.threadRoot);
+    // An agent's reply in a thread he marked done wakes only the agents it names (thread-done.ts). From 11-27 to 12-03 product analytics
+    // bot's duty d3 posted 6 daily reports in his done thread p1 of #api-portal-outreach, and each woke API portal, VP of GTM and seo:
+    // 18 turns, $6.07, 0 posts (d10 12-04). His own reply still wakes the whole thread: `write` runs before `ownerPost` reopens it.
+    const root = draft.threadRoot === undefined ? undefined : this.store.postsOf(row.id).find(p => p.id === draft.threadRoot);
+    const closed = root?.done?.done === true && draft.author !== "owner";
+    const thread = draft.threadRoot === undefined ? undefined : closed ? new Set<string>() : this.involved(row, draft.threadRoot);
     const hears = (m: RoomMember) => named.includes(m.agent) || (thread ? thread.has(m.agent) : m.wakeOn === "all");
     const woken = row.members.filter(m => hears(m)).map(m => m.agent);
     const outside = [...named, ...(thread ?? [])].filter((agent): agent is AgentId => !row.members.some(m => m.agent === agent));

@@ -90,3 +90,27 @@ test("an agent that replied in a thread is involved, and an agent root post's au
   const followUp = await send(solo, { text: "quiet, since when?", threadRoot: ventRoot.id, requestId: "tw-10" });
   assert.deepEqual(targets(followUp), [agents.vent], "the root's author is involved and the member it did not name is not");
 });
+
+test("in a thread the owner marked done an agent's reply wakes only the agents it names, and his reply wakes the whole thread again", async () => {
+  // d10 12-04: product analytics bot's daily reports in his done thread p1 of #api-portal-outreach woke three agents each day, 0 posts.
+  const room = ids.cutoverChannel;
+  const root = await send(room, { text: "@frontend bro quiet, is the done page up?", mentions: [agents.frontend], requestId: "tw-11" });
+  const comm = await until(async () => s.app.agents.record(agents.crawler)!.comm?.[room], id => id !== undefined);
+  const answer = (id: string, text: string) => {
+    told(comm!, id, text, root.item.id);
+    return s.app.groups.feed(comm!).then(() => s.app.agentStore.postsOf(room).find(p => p.requestId === `m:${comm}:${id}`)!);
+  };
+  const open = await answer("tw-c2", "It is up, quiet.");
+  assert.deepEqual((open.deliveries ?? []).map(d => d.target), [agents.frontend], "in an open thread the agent's reply wakes the agent the root named");
+
+  assert.equal((await s.send("POST", `/api/c/${room}/posts/${root.item.id}/done`, { done: true })).status, 200);
+  const late = await answer("tw-c3", "A later note, quiet.");
+  assert.equal(late.threadRoot, root.item.id);
+  assert.deepEqual((late.deliveries ?? []).map(d => d.target), [], "in a done thread an agent's reply that names no one wakes no one");
+  const named = await answer("tw-c4", "@frontend bro one more look, quiet.");
+  assert.deepEqual((named.deliveries ?? []).map(d => d.target), [agents.frontend], "an agent it names still wakes");
+
+  const his = await send(room, { text: "quiet, back to this", threadRoot: root.item.id, requestId: "tw-12" });
+  assert.deepEqual(targets(his), [agents.crawler, agents.frontend], "his reply wakes every agent involved, and reopens the thread");
+  assert.equal(s.app.agentStore.postsOf(room).find(p => p.id === root.item.id)!.done?.done, false);
+});
