@@ -1,0 +1,119 @@
+/**
+ * The core wiki pages an agent wrote that agent factory's audit marks as leftovers, for that agent's Area review (area-review.ts). The
+ * owner, c283 (#dev-api-portal p101, mx9cf0s5, 12-05): "make each Agent be responsible of keeping the wiki clean. the core wiki MUST be super
+ * clean no agent-artifacts" and "make sure each agent has a duty setup to tidy up (“dreaming”) their relevant wiki files". His shot showed
+ * apps/api-portal holding a survey, a design study and a question page next to its architecture pages.
+ *
+ * The core wiki is apps/, domains/, projects/ and experiments/. Agent factory's d13 reads every core page each day and writes its leftover
+ * rows to LEFTOVERS_FILE as `{ at, rows }`, each row with the page's `path`, its `writer` (the agent's slug, or "agent", "prime" or
+ * "unknown"), its `mover`, `why` and `move_to`. The mover is the writer when a live sw factory agent wrote the page, else the agent that owns
+ * the page's folder, else "unassigned", which d13's own job moves: most leftovers came from old sessions that named no agent, and the owner
+ * asked for each agent to tidy "their relevant wiki files". The review of an agent gets the rows it moves whose page still stands in the core wiki, read once from the wiki's find route
+ * (`livePaths`), so a page the agent moved yesterday drops off before d13's next pass. An agent with no such row reads nothing extra.
+ * Knowledge manager's d3 "Wiki tidiness" acts only on a row the writer left in place for a day, so the two never move one page.
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+export interface LeftoverRow { path: string; writer: string; mover?: string; why?: string; move_to?: { where?: string; path?: string } | null; verdict?: string }
+interface Flag { kind: string; sig: string; excerpt: string; color?: "red" }
+
+export const CORE_FOLDERS = ["apps", "domains", "projects", "experiments"] as const;
+/** Where d13 writes the leftover rows; LEFTOVERS_FILE overrides it for a test. */
+export const leftoversFile = (): string =>
+  process.env.LEFTOVERS_FILE ?? join(process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat"), "agents/ag_agent-factory/wiki-leftovers.json");
+
+/** The leftover rows of the file, or none when it is missing; a row with a verdict other than "leftover" is left out. */
+export function readLeftovers(file = leftoversFile()): LeftoverRow[] {
+  if (!existsSync(file)) return [];
+  const parsed = JSON.parse(readFileSync(file, "utf8")) as { rows?: unknown } | unknown[];
+  const rows = Array.isArray(parsed) ? parsed : Array.isArray((parsed as { rows?: unknown }).rows) ? (parsed as { rows: unknown[] }).rows : [];
+  return rows.filter((row): row is LeftoverRow => typeof (row as LeftoverRow)?.path === "string" && typeof (row as LeftoverRow)?.writer === "string" &&
+    ((row as LeftoverRow).verdict ?? "leftover") === "leftover");
+}
+
+/**
+ * The core pages that stand now: every page the wiki's find route lists under a core folder, less the short page a move leaves at the old
+ * path, which carries `superseded_by` and no status (apps/wiki wiki-write.ts `redirectPage`). Undefined when the wiki does not answer.
+ */
+export async function livePaths(server: string, get: typeof fetch = fetch): Promise<Set<string> | undefined> {
+  try {
+    const found = await Promise.all(CORE_FOLDERS.map(async folder => {
+      const res = await get(`${server}/wiki/api/agent/find?glob=${encodeURIComponent(`${folder}/**`)}`, { signal: AbortSignal.timeout(30_000) });
+      if (!res.ok) throw new Error(`find ${folder} answered ${res.status}`);
+      return ((await res.json()) as { results?: { path: string; status?: string | null; superseded_by?: string | null }[] }).results ?? [];
+    }));
+    return new Set(found.flat().filter(page => !(page.superseded_by && !page.status)).map(page => page.path));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What to do with one leftover: fold it into the current page the audit names and then move it, or move it to the audit's target, else
+ * to a page of the same name in the agent's own folder.
+ */
+function stepOf(row: LeftoverRow, slug: string): string {
+  const own = `agents/${slug}/notes/${row.path.split("/").pop()}`;
+  const to = row.move_to?.path;
+  if (to && /fold/i.test(row.move_to?.where ?? "")) return `Fold what is still true into ${to}, then move it to ${own}.`;
+  return `Move it to ${to ?? own}.`;
+}
+
+/** The two lines on the tidy, which the review's area_review item carries only when the agent has a leftover. */
+export const TIDY_LINES = (slug: string): string =>
+  ` Tidy your core wiki pages: read each wiki_leftover page, move a one-off study, survey, answer or report to your own folder agents/${slug}/ ` +
+  `with POST /wiki/api/agent/move {path, to} (the old path keeps a redirect, so its links still open), and fold what is still true into the current page of that app or domain. ` +
+  `For a page you wrote, find the line in your brief, memory or skill that made you write it in the core wiki and fix it, so your next job puts such a page in your own folder. ` +
+  `A page another session wrote in a folder you own has no such line of yours: move it and say so in your report.`;
+
+/** Whether the agent moves the row: its mover, or for a row from before the mover field, its writer. */
+export const movedBy = (row: LeftoverRow, agent: { id: string; slug: string }): boolean => [agent.slug, agent.id].includes(row.mover ?? row.writer);
+
+/**
+ * The review's part on leftovers: the `wiki_leftovers` count and, when it is above 0, one red `wiki_tidy` item that reaches the job's brief
+ * (duty.ts `parseRed`) and one `wiki_leftover` item per page. `live` undefined means the wiki did not answer: every row counts, and the red
+ * item says so. An agent with no row gets no key and no item.
+ */
+export function leftoverReview(agent: { id: string; slug: string }, rows: readonly LeftoverRow[], live: Set<string> | undefined):
+  { metrics: Record<string, number>; flagged: Flag[]; tidyLines: string } {
+  const mine = rows.filter(row => movedBy(row, agent));
+  const standing = live ? mine.filter(row => live.has(row.path)) : mine;
+  if (!mine.length) return { metrics: {}, flagged: [], tidyLines: "" };
+  return {
+    metrics: { wiki_leftovers: standing.length },
+    tidyLines: standing.length ? TIDY_LINES(agent.slug) : "",
+    flagged: standing.length ? [
+      {
+        kind: "wiki_tidy", color: "red", sig: `${agent.id}:wiki_tidy`,
+        excerpt: `${standing.length} core wiki ${standing.length === 1 ? "page" : "pages"} you wrote or own ${standing.length === 1 ? "is a leftover" : "are leftovers"} by agent factory's audit` +
+          `${live ? "" : " (the wiki did not answer, so some may be moved already)"}: move each to agents/${agent.slug}/ as the area_review item says; the wiki_leftover items name them.`,
+      },
+      ...standing.map((row): Flag => ({
+        kind: "wiki_leftover", sig: `${agent.id}:leftover:${row.path}`,
+        excerpt: `${row.path}${row.why ? `: ${row.why.replace(/\.$/, "")}` : ""} (${[agent.slug, agent.id].includes(row.writer) ? "you wrote it" : `${row.writer} wrote it in a folder you own`}). ${stepOf(row, agent.slug)}`,
+      })),
+    ] : [],
+  };
+}
+
+/** How long a leftover must have stood on an agent's list before d7 counts it as left: one Area review cycle, less a few hours of drift. */
+export const KEPT_AFTER_MS = 20 * 3_600_000;
+
+/**
+ * The leftover pages an agent's Area review handed it and did not tidy, for agent factory's d7 (agent-boards.ts): the wiki_leftover pages
+ * of its newest review run that its run from KEPT_AFTER_MS or more earlier listed too. The newest run reads the wiki again, so a page
+ * in both stood through a whole review. `read` gives a run's output file, or undefined when it is gone.
+ */
+export function leftoversKept(runs: readonly { at: number; detail?: string }[], read: (file: string) => unknown): string[] {
+  const pages = (run: { detail?: string } | undefined): Set<string> => {
+    const output = run?.detail ? read(run.detail) as { flagged?: { kind?: string; sig?: string }[] } | undefined : undefined;
+    return new Set((output?.flagged ?? []).filter(flag => flag.kind === "wiki_leftover" && typeof flag.sig === "string")
+      .map(flag => flag.sig!.slice(flag.sig!.indexOf(":leftover:") + ":leftover:".length)));
+  };
+  const [newest, ...older] = [...runs].sort((a, b) => b.at - a.at);
+  if (!newest) return [];
+  const before = pages(older.find(run => newest.at - run.at >= KEPT_AFTER_MS));
+  return [...pages(newest)].filter(page => before.has(page));
+}

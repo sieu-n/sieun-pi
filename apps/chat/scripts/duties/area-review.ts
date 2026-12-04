@@ -46,6 +46,11 @@
  *   unjudged_commands_24h, for agent factory only, with a light of its own placed first among this role's: the commands of the last 24 h on
  *     this box and the Mac that ran with no auto-sns-agent repo rule judging them, because the repo guard did not load (unjudged-commands.ts).
  *     From 16:59Z on 12-04 every kernel git command ran so with only a stderr line to show it (p572). A count above 0 is one flagged item.
+ *   wiki_leftovers, for an agent that wrote, or owns the folder of, a core wiki page agent factory's d13 marks as a leftover (a one-off study, survey, answer or
+ *     report in apps/, domains/, projects/ or experiments/): how many such pages still stand there, with one red wiki_tidy item for the
+ *     job's brief, one wiki_leftover item per page, and the tidy's steps added to the area_review item (wiki-leftovers.ts). It moves no
+ *     light (c133). An agent with no such page gets no key and no item. The owner, c283 (#dev-api-portal p101, mx9cf0s5, 12-05): "make
+ *     sure each agent has a duty setup to tidy up (“dreaming”) their relevant wiki files".
  *
  * Usage: OUTPUT_FILE=<file> node <apps/chat>/scripts/duties/area-review.ts --agent <agent id> [--db <chat.sqlite> | --api] [--agents-dir <dir>]
  *   [--ledger <corrections.json>] [--ideal <ideal.json>] [--server http://127.0.0.1:5184] [--box <this box>]
@@ -72,6 +77,7 @@ import { publicEmailReview, readPublicEmails } from "./public-emails.ts";
 import { pool429Review, readPool429s } from "./pool-429s.ts";
 import { readUnjudged, unjudgedReview } from "./unjudged-commands.ts";
 import { light } from "./light.ts";
+import { leftoverReview, livePaths, movedBy, readLeftovers, type LeftoverRow } from "./wiki-leftovers.ts";
 import { DEFAULT_IDEAL, publicValuesOf, selfCheck, type SelfCheck } from "./memory-ideal.ts";
 import { holders, type RoleAgent } from "./role-holder.ts";
 import { liveTestsReview, readSpecRun, runWebChecks, specRunReview, startSpecRun, webCheckReview } from "./web-checks.ts";
@@ -310,7 +316,9 @@ export async function runAreaReview(options: { agent: string; db?: string; api?:
   /** The agent's jobs of the last 24 h by its name in the model call store; a test passes its own. */
   jobStarts?: (agentName: string, now: number) => Promise<JobStarts>;
   /** The model the agent's work thread runs, or undefined when unknown; a test passes its own. */
-  agentModel?: (agentId: string) => Promise<string | undefined> }): Promise<AreaReview & { n: number; lights: Light[] }> {
+  agentModel?: (agentId: string) => Promise<string | undefined>;
+  /** d13's leftover rows and the core pages that stand now; a test passes its own. */
+  leftovers?: { rows: () => LeftoverRow[]; live: (server: string) => Promise<Set<string> | undefined> } }): Promise<AreaReview & { n: number; lights: Light[] }> {
   const now = options.now ?? Date.now();
   // A test agent's review, in its fence, reads the chat through its API and opens no chat.sqlite (area-input.ts).
   const api = options.api ?? process.env[AREA_READS_ENV] === "api";
@@ -330,7 +338,10 @@ export async function runAreaReview(options: { agent: string; db?: string; api?:
   // A thread on the job default runs its jobs on that model whether they name one or not, so only another thread model gets the light.
   const threadModel = await (options.agentModel ?? (id => agentThreadModel(server, id)))(agent.id);
   const jobs = threadModel === jobDefaultModel() ? { lights: [], metrics: {}, flagged: [] } : fableJobsReview(agent.id, await (options.jobStarts ?? readJobStarts)(agent.name, now));
-  const review = { ...folderReview, lights: [...folderReview.lights, ...jobs.lights], metrics: { ...folderReview.metrics, ...jobs.metrics }, flagged: [...folderReview.flagged, ...jobs.flagged] };
+  const wiki = await wikiLeftovers(agent, server, options.leftovers);
+  const flagged = folderReview.flagged.map(flag => flag.kind === "area_review" && wiki.tidyLines ? { ...flag, excerpt: flag.excerpt + wiki.tidyLines } : flag);
+  const review = { ...folderReview, lights: [...folderReview.lights, ...jobs.lights], metrics: { ...folderReview.metrics, ...jobs.metrics, ...wiki.metrics },
+    flagged: [...flagged, ...wiki.flagged, ...jobs.flagged] };
   const checks = options.ownChecks ?? OWN_CHECKS;
   // Which roles no live agent holds reads every agent's record, which a review through the API does not see.
   let out = { ...review, flagged: [...review.flagged, ...records ? unheldRoles(agent.id, records, checks) : []] };
@@ -339,6 +350,21 @@ export async function runAreaReview(options: { agent: string; db?: string; api?:
     if (own) out = { ...out, lights: [...out.lights, ...own.lights ?? []], metrics: { ...out.metrics, ...own.metrics }, flagged: [...out.flagged, ...own.flagged] };
   }
   return { ...out, lights: cardLights(out.lights) };
+}
+
+/**
+ * The agent's part of d13's leftover rows (wiki-leftovers.ts `leftoverReview`). The wiki is read only for an agent with a row. A rows file
+ * that does not parse leaves the count out, with one item that names the error.
+ */
+async function wikiLeftovers(agent: { id: string; slug: string }, server: string, source = { rows: () => readLeftovers(), live: (at: string) => livePaths(at) }):
+  Promise<ReturnType<typeof leftoverReview>> {
+  let rows: LeftoverRow[];
+  try {
+    rows = source.rows().filter(row => movedBy(row, agent));
+  } catch (error) {
+    return { metrics: {}, tidyLines: "", flagged: [{ kind: "source_error", sig: `${agent.id}:wiki_leftovers`, excerpt: `agent factory's wiki leftover rows did not read: ${String(error).slice(0, 200)}` }] };
+  }
+  return leftoverReview(agent, rows, rows.length ? await source.live(server) : undefined);
 }
 
 /** The agent's input and every agent's record from chat.sqlite, opened read-only and closed in the same call. */

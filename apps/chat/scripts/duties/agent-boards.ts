@@ -19,6 +19,9 @@
  *    threads answer "what are you working on" from that file. An agent is off it too while a light of its duties went quiet
  *    (duty-health.ts `quietLights`): it read a number in the last 7 days and reads not measured in its 2 newest runs, and the item names the
  *    commits to the duty's helper since its last number (p569: six lights went quiet on 12-03 and 12-04 and no light of d7 changed).
+ *    An agent is off it too while a core wiki leftover its Area review handed it still stands a review later (wiki-leftovers.ts
+ *    `leftoversKept`), by the owner's c283 (#dev-api-portal p101, mx9cf0s5): "make sure each agent has a duty setup to tidy up (“dreaming”)
+ *    their relevant wiki files".
  * 2. Open steps nobody moves or holds for the owner (`agentBoards`), by his rule in #sw-factory-build p205 (11-24, msg mwtu5kfz: "all
  *    board items should be either user-bottlenecked or actively being worked on"). It reads each agent's `GET /api/agents/:id/steps`,
  *    which counts by the same rule as the check-in (server/check-in-job.ts `checkInPrecheck`): a step is moved while its own job is at
@@ -51,6 +54,7 @@ import { CARD_LIGHTS, gapMs, type DutyRow, type Light } from "../../web/src/lib/
 import { agentHomes, homeReads, INDEX_FILE } from "./agent-homes.ts";
 import { blindChecks, dutiesNotKept, dutyColors, helperCommits, kst, lastCalls, quietLights, readPastProblems, readReturns, redAgain, replay, type Reading } from "./duty-health.ts";
 import { light } from "./light.ts";
+import { leftoversKept } from "./wiki-leftovers.ts";
 import { isMain } from "./main-module.ts";
 import { realAgents } from "./real-agents.ts";
 import { homedir } from "node:os";
@@ -170,6 +174,8 @@ export interface AgentRead {
   workingAt?: number | null;
   /** When its work thread's newest finished turn started, from GET /api/c/<thread>/items; null when the page holds no finished turn. */
   turnAt?: number | null;
+  /** The core wiki leftovers its Area review handed it a review ago that still stand (wiki-leftovers.ts `leftoversKept`). */
+  wikiKept?: readonly string[];
 }
 /** An owner post to an agent: `ref` is "#room pN", `ids` the Prime message ids its inputs carried, which an agent quotes as "msg <id>". */
 export interface Ask { ref: string; ids: readonly string[]; at: number; text: string }
@@ -252,7 +258,7 @@ export function stalePause(pause: { since: number; reason?: string }, now: numbe
 export const WORKING_MEMORY_LAG_MS = 12 * 3_600_000;
 
 /** The kinds of item that put an agent off the pattern of c249. */
-const OFF_PATTERN_KINDS = new Set(["uncovered_agent", "duty_paused", "duty_overdue", "common_missing", "common_late", "empty_run", "ask_unheld", "pause_stale", "working_memory_stale", "light_quiet"]);
+const OFF_PATTERN_KINDS = new Set(["uncovered_agent", "duty_paused", "duty_overdue", "common_missing", "common_late", "empty_run", "ask_unheld", "pause_stale", "working_memory_stale", "light_quiet", "wiki_untidied"]);
 
 /** The commits to a duty's helper since a time (duty-health.ts `helperCommits`), null when they cannot be read. */
 export type CommitsSince = (agent: Agent, row: DutyRow, since: number) => { script: string; commits: readonly string[] } | null;
@@ -281,9 +287,15 @@ export function agentPattern(agents: readonly AgentRead[], areas: readonly Agent
   let stale = 0;
   let behind = 0;
   let quiet = 0;
+  let untidied = 0;
   const everyDuty = agents.flatMap(({ agent, duties }) => duties.map(row => ({ ...row, agent })));
-  for (const { agent, duties, checkIn, stuck = 0, boardAt, planOpenAt, asks = [], pauseReasons = {}, workingAt, turnAt } of agents) {
+  for (const { agent, duties, checkIn, stuck = 0, boardAt, planOpenAt, asks = [], pauseReasons = {}, workingAt, turnAt, wikiKept = [] } of agents) {
     const flag = (kind: string, key: string, excerpt: string) => flagged.push({ kind, sig: `${agent.id}/${key}`, item: agent.id, excerpt: `${agent.name}: ${excerpt}` });
+    if (wikiKept.length) {
+      untidied += 1;
+      flag("wiki_untidied", "wiki-leftovers", `its Area review left ${wikiKept.length} core wiki ${wikiKept.length === 1 ? "leftover" : "leftovers"} in place a review after it got ${wikiKept.length === 1 ? "it" : "them"}: ` +
+        `${wikiKept.slice(0, 4).join(", ")}${wikiKept.length > 4 ? ` and ${wikiKept.length - 4} more` : ""}; read its review job for why and fix that cause`);
+    }
     // A missing file is not stale: the comm thread's prompt then carries no working memory to answer from.
     if (agent.hostState !== "away" && typeof workingAt === "number" && typeof turnAt === "number" && turnAt - workingAt > WORKING_MEMORY_LAG_MS) {
       behind += 1;
@@ -360,7 +372,7 @@ export function agentPattern(agents: readonly AgentRead[], areas: readonly Agent
     light: light("agents not keeping their duties", off, "<=", 0, "", agents.length),
     counts: {
       agents_off_pattern: off, common_duties_missing: missing, common_duties_late: late, empty_runs: empty, ...coverage.counts,
-      asks_unheld: unheld, asks_unsorted: unsorted.size, pauses_stale: stale, working_memory_stale: behind, lights_quiet: quiet,
+      asks_unheld: unheld, asks_unsorted: unsorted.size, pauses_stale: stale, working_memory_stale: behind, lights_quiet: quiet, wiki_untidied: untidied,
     },
     flagged,
   };
@@ -645,7 +657,8 @@ if (isMain(import.meta.url)) {
           .then(answer => answer.items.findLast(item => item.kind === "turn" && !item.live)?.at ?? null) : null,
       ]);
       return {
-        agent, duties, checkIn, steps, withdrawn: withdrawnAsks(board), stuck: steps.stuck.length, turnAt, workingAt: folder?.workingMemory?.exists ? folder.workingMemory.modifiedAt ?? null : null, boardAt: board?.updatedAt ? Date.parse(board.updatedAt) : null, planOpenAt: planOpenSince(board),
+        agent, duties, checkIn, steps, withdrawn: withdrawnAsks(board), stuck: steps.stuck.length, turnAt,
+        wikiKept: leftoversKept(duties.find(row => row.duty.name.trim().toLowerCase() === AREA_REVIEW.toLowerCase())?.runs ?? [], file => readJson(file)), workingAt: folder?.workingMemory?.exists ? folder.workingMemory.modifiedAt ?? null : null, boardAt: board?.updatedAt ? Date.parse(board.updatedAt) : null, planOpenAt: planOpenSince(board),
         pauseReasons: Object.fromEntries(duties.filter(pausedDuty).flatMap(row => { const reason = pauseReason(row, board); return reason ? [[row.duty.id, reason]] : []; })),
         // An unread folder leaves its brief unknown: the agent keeps its area and its asks wait for a run that reads the brief.
         ...folder ? { brief: folder.brief?.text ?? "", asks: asksTo(store, agent, folder.brief?.text?.trim() ? folder.brief.modifiedAt ?? 0 : 0, sorted.standing.filter(entry => entry.agent === agent.id || entry.agent === agent.name)) } : { brief: "(its folder did not answer)", asks: [] },

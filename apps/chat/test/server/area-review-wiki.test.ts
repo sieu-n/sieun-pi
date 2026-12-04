@@ -1,0 +1,122 @@
+/**
+ * An agent's Area review hands it the core wiki pages it wrote that agent factory's d13 marks as leftovers (scripts/duties/wiki-leftovers.ts),
+ * by the owner's c283 (#dev-api-portal p101, mx9cf0s5): "make sure each agent has a duty setup to tidy up (“dreaming”) their relevant wiki
+ * files". An agent with such a page reads it in its next review, and an agent with none reads nothing extra. Agent factory's d7 counts an
+ * agent whose review left such a page in place a review later among the agents not keeping their duties (agent-boards.ts).
+ */
+import { strict as assert } from "node:assert";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { after, test } from "node:test";
+import { runAreaReview } from "../../scripts/duties/area-review.ts";
+import { jobDefaultModel } from "../../scripts/duties/job-models.ts";
+import { agentPattern } from "../../scripts/duties/agent-boards.ts";
+import { leftoversKept, livePaths, readLeftovers, type LeftoverRow } from "../../scripts/duties/wiki-leftovers.ts";
+import { parseRed } from "../../web/src/lib/api/shared/duty.ts";
+
+const NOW = Date.parse("2026-12-05T06:50:00Z");
+const dir = mkdtempSync(join(tmpdir(), "area-review-wiki-"));
+after(() => rmSync(dir, { recursive: true, force: true }));
+
+const db = new DatabaseSync(join(dir, "chat.sqlite"));
+db.exec("CREATE TABLE agents_agents (id TEXT PRIMARY KEY, body TEXT); CREATE TABLE posts (room TEXT, ord INTEGER, body TEXT)");
+for (const slug of ["api-portal", "vent"]) {
+  db.prepare("INSERT INTO agents_agents VALUES (?, ?)").run(`ag_${slug}`, JSON.stringify({ id: `ag_${slug}`, slug, name: slug, room: `dm_${slug}` }));
+  mkdirSync(join(dir, "agents", slug), { recursive: true });
+}
+db.close();
+
+const rows: LeftoverRow[] = [
+  { path: "apps/api-portal/api-landing-survey.html", writer: "api-portal", why: "a survey of five API sites for one design ask", move_to: null },
+  { path: "apps/api-portal/architecture-questions.html", writer: "api-portal", why: "answers to one question", move_to: { where: "fold into", path: "apps/api-portal/architecture.html" } },
+  { path: "apps/api-portal/moved-yesterday.html", writer: "api-portal", why: "a study" },
+  { path: "domains/devops/someone-elses.html", writer: "devops-guy", why: "a report" },
+  { path: "apps/api-portal/old-session-report.html", writer: "agent", mover: "api-portal", why: "a job report" },
+  { path: "apps/api-portal/nobodys.html", writer: "prime", mover: "unassigned", why: "a study" },
+];
+// The wiki lists the first two pages; the third left the core wiki and its old path is a redirect.
+const live = new Set(["apps/api-portal/api-landing-survey.html", "apps/api-portal/architecture-questions.html", "apps/api-portal/architecture.html",
+  "apps/api-portal/old-session-report.html", "apps/api-portal/nobodys.html"]);
+
+type Source = { rows: () => LeftoverRow[]; live: () => Promise<Set<string> | undefined> };
+const review = (agent: string, source: Source = { rows: () => rows, live: async () => live }) => runAreaReview({
+  agent, db: join(dir, "chat.sqlite"), agentsDir: join(dir, "agents"), ledger: join(dir, "none.json"), now: NOW, ownChecks: {},
+  agentModel: async () => jobDefaultModel(), jobStarts: async () => ({ jobs: [] }), leftovers: source,
+});
+
+test("an agent with leftover pages reads them in its next review: a red item in its brief, one item per page and the tidy's steps", async () => {
+  const out = await review("ag_api-portal");
+  assert.equal(out.metrics.wiki_leftovers, 3, "its own two pages and the one an old session wrote in its folder; the unassigned row is d13's");
+  const pages = out.flagged.filter(flag => flag.kind === "wiki_leftover").map(flag => flag.excerpt);
+  assert.equal(pages.length, 3);
+  assert.match(pages[0]!, /^apps\/api-portal\/api-landing-survey\.html: a survey .* \(you wrote it\)\. Move it to agents\/api-portal\/notes\/api-landing-survey\.html\.$/);
+  assert.match(pages[2]!, /^apps\/api-portal\/old-session-report\.html: a job report \(agent wrote it in a folder you own\)\. Move it to /);
+  assert.match(pages[1]!, /Fold what is still true into apps\/api-portal\/architecture\.html, then move it to agents\/api-portal\/notes\/architecture-questions\.html\./);
+  assert.match(out.flagged.find(flag => flag.kind === "area_review")!.excerpt, /Tidy your core wiki pages: .*POST \/wiki\/api\/agent\/move .*fix it, so your next job/);
+  // The red item is what reaches the duty job's brief (duty-run.ts `dutyBrief` over `parseRed`).
+  const red = parseRed(out)!;
+  assert.equal(red.rows.length, 1);
+  assert.equal(red.rows[0]!.kind, "wiki_tidy");
+  assert.match(red.rows[0]!.excerpt, /^3 core wiki pages you wrote or own are leftovers/);
+  assert.equal(out.lights.length, 1, "the leftovers move no light (c133)");
+});
+
+test("an agent with no leftover reads nothing extra, and the wiki is not asked", async () => {
+  let asked = 0;
+  const out = await review("ag_vent", { rows: () => rows, live: async () => { asked += 1; return live; } });
+  assert.equal(asked, 0);
+  assert.ok(!("wiki_leftovers" in out.metrics));
+  assert.ok(!out.flagged.some(flag => /^wiki_/.test(flag.kind)));
+  assert.doesNotMatch(out.flagged.find(flag => flag.kind === "area_review")!.excerpt, /Tidy your core wiki/);
+});
+
+test("pages the agent moved all away read 0 with no item; a wiki that does not answer counts every row; a broken file names its error", async () => {
+  const moved = await review("ag_api-portal", { rows: () => rows, live: async () => new Set() });
+  assert.equal(moved.metrics.wiki_leftovers, 0);
+  assert.ok(!moved.flagged.some(flag => /^wiki_/.test(flag.kind)));
+  const down = await review("ag_api-portal", { rows: () => rows, live: async () => undefined });
+  assert.equal(down.metrics.wiki_leftovers, 4);
+  assert.match(parseRed(down)!.rows[0]!.excerpt, /the wiki did not answer/);
+  const broken = await review("ag_api-portal", { rows: () => { throw new SyntaxError("Unexpected token"); }, live: async () => live });
+  assert.ok(!("wiki_leftovers" in broken.metrics));
+  assert.match(broken.flagged.find(flag => flag.kind === "source_error")!.excerpt, /wiki leftover rows did not read: SyntaxError/);
+});
+
+test("the rows file keeps leftover rows only, and the live set drops a move's redirect page", async () => {
+  const file = join(dir, "wiki-leftovers.json");
+  writeFileSync(file, JSON.stringify({ at: "2026-12-05T06:22:00Z", rows: [...rows, { path: "apps/x.html", writer: "vent", verdict: "current" }] }));
+  assert.deepEqual(readLeftovers(file).map(row => row.path), rows.map(row => row.path));
+  assert.deepEqual(readLeftovers(join(dir, "missing.json")), []);
+  const found = { results: [{ path: "apps/a.html", status: "current", superseded_by: null }, { path: "apps/old.html", superseded_by: "agents/x/notes/old.html" },
+    { path: "apps/b.html", status: "superseded", superseded_by: "apps/a.html" }] };
+  const get = (async (url: string) => new Response(JSON.stringify(String(url).includes("apps%2F") ? found : { results: [] }))) as unknown as typeof fetch;
+  assert.deepEqual([...(await livePaths("http://127.0.0.1:1", get))!].sort(), ["apps/a.html", "apps/b.html"]);
+  assert.equal(await livePaths("http://127.0.0.1:1", (async () => new Response("", { status: 502 })) as unknown as typeof fetch), undefined);
+});
+
+test("d7 counts an agent whose review left a leftover in place a review later, and not one that moved it or got it today", () => {
+  const H = 3_600_000;
+  const outputs: Record<string, unknown> = {
+    old: { flagged: [{ kind: "wiki_leftover", sig: "ag_api-portal:leftover:apps/api-portal/a.html" }, { kind: "wiki_leftover", sig: "ag_api-portal:leftover:apps/api-portal/b.html" }] },
+    today: { flagged: [{ kind: "wiki_leftover", sig: "ag_api-portal:leftover:apps/api-portal/a.html" }, { kind: "wiki_leftover", sig: "ag_api-portal:leftover:apps/api-portal/c.html" }] },
+  };
+  const read = (file: string) => outputs[file];
+  assert.deepEqual(leftoversKept([{ at: NOW, detail: "today" }, { at: NOW - 24 * H, detail: "old" }], read), ["apps/api-portal/a.html"]);
+  assert.deepEqual(leftoversKept([{ at: NOW, detail: "today" }, { at: NOW - 2 * H, detail: "old" }], read), [], "a run 2 h earlier is the same review cycle");
+  assert.deepEqual(leftoversKept([{ at: NOW, detail: "today" }, { at: NOW - 24 * H, detail: "gone" }], read), []);
+  assert.deepEqual(leftoversKept([], read), []);
+
+  const agent = (id: string, wikiKept: string[]) => ({
+    agent: { id, name: id }, brief: "a brief", wikiKept,
+    duties: [{ duty: { id: "d1", name: "Area review", text: "", schedule: { kind: "daily", at: "06:50" }, status: "active", createdAt: NOW - 9 * 24 * H, updatedAt: NOW - 9 * 24 * H, runCount: 9, lastRunAt: NOW - H },
+      nextAt: NOW + 23 * H, running: false, runs: [{ at: NOW - H, trigger: "schedule", ms: 1, lights: [] }] }],
+  });
+  const reading = agentPattern([agent("ag_api-portal", ["apps/api-portal/a.html"]), agent("ag_vent", [])] as never, [], NOW);
+  const items = reading.flagged.filter(flag => flag.kind === "wiki_untidied");
+  assert.equal(items.length, 1);
+  assert.match(items[0]!.excerpt, /^ag_api-portal: its Area review left 1 core wiki leftover in place .*apps\/api-portal\/a\.html; read its review job/);
+  assert.equal(reading.counts.wiki_untidied, 1);
+  assert.equal(reading.counts.agents_off_pattern, 1, "it counts inside the light agents not keeping their duties");
+});
