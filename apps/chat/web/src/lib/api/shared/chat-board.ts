@@ -1266,7 +1266,7 @@ function waitPushes(before: ChatBoard, plan: readonly PlanItem[]): string[] {
     const prior = was.get(item.id);
     if (!prior?.waitUntil || !item.waitUntil || Date.parse(item.waitUntil) <= Date.parse(prior.waitUntil)) return;
     if (before.todos.some(todo => !todo.done && coversStep(todo, item))) return;
-    flags.push(`${item.id} ${quote(item.text)} already waited until ${prior.waitUntil}` +
+    flags.push(`Saved, but ${item.id} ${quote(item.text)} already waited until ${prior.waitUntil}` +
       `${prior.waitFor ? ` for ${quote(prior.waitFor)}` : ""}, and a later waitUntil is a new wait the owner did not ask for (c47). Act on the step in ` +
       "this run: check whether what it waits for already happened, do its next action yourself, or start a job that removes the blocker. If only the " +
       `owner can unblock it, add a For you todo with step "${item.id}". If nothing you can do moves it, clear waitUntil with null, mark it ` +
