@@ -2,7 +2,7 @@
 
 The owner wrote "HAVE A CLEAR DEFININTION OF WHICH SKILLS, WHICH TOOL CALLS (like history read) should be read for each query, and check whether that actually happens." (#1128-api-portal-v2-dev p67, mx22opdj, 11-30, c260). This file is that definition. The helper `ask-reads.ts` beside it checks real sessions against it every day, and the wiki page "What each kind of ask must read" shows it. A skill's own description tells an agent when to read the skill, so this file is in no prompt. Only the past row is also a sentence in the shared rules, rule 13 of `config/AGENTS.md`.
 
-How to read a kind. The heading holds the key and the kind in plain words. The paragraph says what he asks for and where the next kind starts. The two bullets are real posts of his. The `Before the answer` line lists what the agent reads or calls before its last answer to the ask: parts split by `;` are each needed, and the names in backticks inside one part are alternatives. A name is a skill of the skill list, a tool, or a mark from the last section. The comm thread, the work thread and the jobs they start all count. A `Not firm yet` line is measured and shown but stays out of the headline. The helper's `--agents-table` prints a short table for the shared rules: for each kind only the parts that name a tool, a call or an address, with a mark's name as plain words. That table is in no prompt. On 11-30, 18 fresh agents made every read of the past, status and number rows without it (36 of 36 asks), so a row goes into the shared rules only after a blind run shows it moves a read. The past row did move one where the agent's own notes held an out-of-date answer: 4 of 6 asks searched without the table and 6 of 6 with it at high thinking, 0 of 6 and 6 of 6 at low. So that row landed as one sentence, rule 13, and the other rows stay out. A kind with the line `Not in rule 13 yet.` has no row in that table. A kind with neither line has nothing he named, and the check leaves it unmeasured. `From` gives the corrections behind the row.
+How to read a kind. The heading holds the key and the kind in plain words. The paragraph says what he asks for and where the next kind starts. The two bullets are real posts of his. The `Before the answer` line lists what the agent reads or calls before its last answer to the ask: parts split by `;` are each needed, and the names in backticks inside one part are alternatives. A name is a skill of the skill list, a tool, or a mark from the last section. The comm thread, the work thread and the jobs they start all count. A `Not firm yet` line is measured and shown but stays out of the headline. The helper's `--agents-table` prints a short table for the shared rules: for each kind only the parts that name a tool, a call or an address, with a mark's name as plain words. That table is in no prompt. On 11-30, 18 fresh agents made every read of the past, status and number rows without it (36 of 36 asks), so a row goes into the shared rules only after a blind run shows it moves a read. The past row did move one where the agent's own notes held an out-of-date answer: 4 of 6 asks searched without the table and 6 of 6 with it at high thinking, 0 of 6 and 6 of 6 at low. So that row landed as one sentence, rule 13, and the other rows stay out. A kind with the line `Not in rule 13 yet.` has no row in that table. A kind with neither line has nothing he named, and the check leaves it unmeasured. `From` gives the corrections behind the row. A heading with no key and a `When` line holds reads for every kind: each thread or job whose call shows the `When` mark makes the reads of its `Before the first such call` line itself, in a call before its first such call, and that part is firm.
 
 ## ui_build: Build or change a screen
 
@@ -95,9 +95,8 @@ He wants a document, wiki page, diagram, table or list written, rewritten or fix
 - "also Console for Convex. 이 console들 싹 모아져있는 문서 만들어봐" (#dev-app-search-prospect p29, 11-22)
 - "can you make a wiki page explaining the system? have a look at other docs & open-source-Grokbot projects" (#sw-factory-build p77, 11-20)
 
-Before the answer: the page written by `a job of its own`.
-Not firm yet: the skill `wiki`.
-From: c20, c247, c243, c245.
+Before the answer: the page written by `a job of its own`; the skill `wiki`.
+From: c20, c247, c243, c245, c283.
 
 ## change: Change something that is not a screen
 
@@ -129,6 +128,14 @@ Before the answer: the rule written down with `correction_add` or in `the skill 
 Not firm yet: the skill `refine-harness`.
 From: c86, c81. The refine-harness skill puts a rule about one repo's code, screens or copy in that repo's skill or AGENTS.md, as API portal wrote his "Brief 이런 slop 금지" (#1128-api-portal-v2-dev p355, 12-03) into the virev-design skill.
 
+## Any ask whose work writes a wiki page
+
+He wrote "make sure these agents actually read them" of the md and skill files that guide agents on the wiki, so the core wiki holds no agent leftovers (#dev-api-portal p101, mx9cf0s5, 12-05, c283). Whatever the kind of the ask, each thread or job that writes a wiki page reads the wiki skill before its first page write. A page in the agent's own folder counts too, because the skill's folder rules and its writing.md hold for every page.
+
+When: `a wiki page write`.
+Before the first such call: the skill `wiki`.
+From: c283, c20, c243.
+
 ## Where the right number lives
 
 A read that happens can still read the wrong place. On 11-30 three fresh agents at low thinking counted the folders under the agents folder and said 19 agents where 18 was right, and three others checked the Mac over ssh when he asked whether it was online in sw factory. Each line below names the read that gives the right answer.
@@ -147,4 +154,5 @@ A mark is what a session's transcript shows when the read happened. A skill name
 - `search the web`: websearch, aside_browser, open_tab, goto(, curl http
 - `the room's posts`: chat.sqlite, /api/search, /posts, pi-history, durable/threads, tool:read_post
 - `a job of its own`: rlm.spawn, tool:subagent
+- `a wiki page write`: wiki.write(, wiki.edit(, wiki.publish(, wiki.supersede(, /wiki/ & -x put, /wiki/ & -x patch, /wiki/ & --request put, /wiki/ & requests.put(, /wiki/ & requests.patch(, /wiki/ & httpx.put(, /wiki/ & httpx.patch(, /wiki/api/agent/page & -x post, /wiki/api/agent/page & requests.post(, /wiki/api/agent/page & httpx.post(, /wiki/api/agent/supersede
 - `the skill or AGENTS.md that holds the rule`: skills/ & edit(, skills/ & write(, skills/ & tool:edit, skills/ & tool:write, skills/ & commit, skills/ & apply_patch, agents.md & edit(, agents.md & write(, agents.md & tool:edit, agents.md & tool:write, agents.md & commit, agents.md & apply_patch, sw skills , harness.create_skill, harness.update_skill

@@ -8,8 +8,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import {
-  agentsTable, callMatches, haystack, printedSkills, kindSystem, markOf, pageRows, parseDefinition, parseKind, staleRuleKeys, steered, unmarked,
-  REAL_SCREEN, type Call, type Definition, type Mark,
+  agentsTable, callMatches, haystack, printedSkills, kindSystem, markOf, pageRows, parseDefinition, parseKind, staleRuleKeys, steered, unmarked, whenParts,
+  REAL_SCREEN, type Call, type CallRow, type Definition, type Mark,
 } from "../../scripts/duties/ask-reads.ts";
 
 const DEFINITION_FILE = resolve(import.meta.dirname, "../../scripts/duties/ask-reads.md");
@@ -294,4 +294,42 @@ test("a job ran the real-screen call when a shell call holds it, and a brief or 
   assert.ok(haystack(call("ipython", "r = await bash('cd ~/Documents/Github/auto-sns-agent && node scripts/skills/real-screen.mjs list')")).includes(REAL_SCREEN));
   assert.ok(!haystack(call("ipython", "h = await rlm.spawn('''Run node scripts/skills/real-screen.mjs list first.''', name='builder')")).includes(REAL_SCREEN));
   assert.ok(!haystack(call("tell_owner", "I ran real-screen.mjs for the list page.")).includes(REAL_SCREEN));
+});
+
+test("a wiki page write in any kind of ask needs the wiki skill read first, in the thread or job that wrote it (c283)", () => {
+  const doc = live.kinds.find(kind => kind.key === "doc")!;
+  assert.ok(doc.parts.some(part => part.tokens.includes("wiki")), "the wiki skill is a firm read of a doc ask");
+  const when = live.whens.find(one => one.trigger.tokens.includes("a wiki page write"));
+  assert.ok(when, "ask-reads.md has a section with the line When: `a wiki page write`");
+  assert.deepEqual(when.parts.map(part => part.tokens), [["wiki"]]);
+  assert.ok(!live.kinds.some(kind => kind.name === when.name), "a When section is no kind");
+  assert.deepEqual(pageRows(live).whens, [{ name: when.name, when: "`a wiki page write`", before: "the skill `wiki`", from: when.from }]);
+
+  const write = markOf(live, when.trigger, "a wiki page write")!;
+  for (const text of [
+    "wiki.write('report.html', html)",
+    "r = wiki.publish('apps/api-portal/index.html', html)",
+    "wiki.edit('plan.html', [(old, new)])",
+    "curl -s -X PUT --data-binary @page.html http://127.0.0.1:5184/wiki/apps/x/index.html",
+    "requests.post('http://127.0.0.1:5184/wiki/api/agent/page', json=body)",
+  ]) assert.ok(callMatches(write, call("ipython", text)), text);
+  for (const text of [
+    "print(wiki.read('apps/x/index.html'))",
+    "curl -s http://127.0.0.1:5184/wiki/apps/x/index.html",
+    "h = await rlm.spawn('''Write the page with wiki.publish('apps/x/index.html', html).''', name='writer')",
+  ]) assert.ok(!callMatches(write, call("ipython", text)), text);
+
+  const row = (who: string, entry: number, text: string, resultChars = 5000): CallRow => ({ call: { ...call("ipython", text, resultChars), entry }, kind: who.endsWith(":1") ? "work" : "job", who });
+  const read = "print(open('/home/sieun/.prime/agent/skills/wiki/SKILL.md').read())";
+  assert.deepEqual(whenParts(live, [row("t:2", 5, "print(1)")]), [], "an ask with no page write gets no part");
+  const [first] = whenParts(live, [row("t:2", 3, read, 10405), row("t:2", 5, "wiki.write('a.html', h)")]);
+  assert.equal(first!.firm, true);
+  assert.equal(first!.done, true);
+  assert.deepEqual(first!.writers, [{ who: "t:2", kind: "job", read: true }]);
+  const late = whenParts(live, [row("t:2", 5, "wiki.write('a.html', h)"), row("t:2", 7, read, 10405)])[0]!;
+  assert.equal(late.done, false, "a read after the first page write is no read first");
+  const parent = whenParts(live, [row("t:1", 2, read, 10405), row("t:3", 9, "wiki.publish('apps/x/index.html', h)")])[0]!;
+  assert.deepEqual([parent.done, parent.writers], [false, [{ who: "t:3", kind: "job", read: false }]], "the work thread's read does not count for a job that writes");
+  const same = whenParts(live, [row("t:2", 5, read, 10405), row("t:2", 5, "wiki.write('a.html', h)")])[0]!;
+  assert.equal(same.done, false, "calls of one message run side by side");
 });

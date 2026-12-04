@@ -21,6 +21,8 @@
  *      by its place is a candidate and is not counted.
  *   3. Each `;` part of the kind's `Before the answer` line is done when a call before the agent's last post or edit in the ask's
  *      thread has the mark of one of its names. A `Not firm yet` part is checked and shown and stays out of the headline.
+ *   4. Each section with a `When` line, of any kind: every linked thread or job whose call shows the `When` mark makes each part of its
+ *      `Before the first such call` line itself, in an entry before its first such call. Such a part is firm.
  * `asks_all_reads_pct` is the asks with every part done, of the asks checked. An ask is not checked when its kind names nothing firm, when a
  * thread file is on another box, when the agent posted nothing and handed nothing on, or when the work was handed on and no answer is
  * posted yet. Each miss is a candidate: the agent or a person reads the session before calling it a miss.
@@ -65,7 +67,12 @@ export interface Kind {
   before: string | null; notFirm: string | null; from: string | null; inRule13: boolean;
   parts: Part[]; notFirmParts: Part[];
 }
-export interface Definition { kinds: Kind[]; marks: Map<string, string[] | "built in">; rightSources: string[] }
+/**
+ * A read every kind of ask needs once a linked thread or job makes a call: a section with a `When` line, such as the wiki skill before
+ * the first page write (c283). Each thread or job whose call shows the trigger's mark makes the parts itself, before its first such call.
+ */
+export interface When { name: string; trigger: Part; parts: Part[]; from: string | null }
+export interface Definition { kinds: Kind[]; marks: Map<string, string[] | "built in">; rightSources: string[]; whens: When[] }
 export type Mark =
   | { how: "image" }
   | { how: "skill"; skill: string }
@@ -89,6 +96,7 @@ export function parseDefinition(text: string): Definition {
   const kinds: Kind[] = [];
   const marks = new Map<string, string[] | "built in">();
   let rightSources: string[] = [];
+  const whens: When[] = [];
   for (const block of text.split(/^## /m).slice(1)) {
     const [heading = "", ...lines] = block.split("\n");
     if (heading.trim() === RIGHT_SOURCES) rightSources = lines.filter(line => line.startsWith("- ")).map(line => line.slice(2).trim());
@@ -101,9 +109,14 @@ export function parseDefinition(text: string): Definition {
       }
       continue;
     }
+    const labelled = (label: string): string | null => lines.find(line => line.startsWith(`${label}: `))?.slice(label.length + 2).trim() ?? null;
+    const when = partsOf(labelled("When"))[0];
+    if (when) {
+      whens.push({ name: heading.trim(), trigger: when, parts: partsOf(labelled("Before the first such call")), from: labelled("From") });
+      continue;
+    }
     const head = /^([a-z_]+): (.+)$/.exec(heading.trim());
     if (!head) continue;
-    const labelled = (label: string): string | null => lines.find(line => line.startsWith(`${label}: `))?.slice(label.length + 2).trim() ?? null;
     const before = labelled("Before the answer");
     const notFirm = labelled("Not firm yet");
     kinds.push({
@@ -114,7 +127,7 @@ export function parseDefinition(text: string): Definition {
       parts: partsOf(before), notFirmParts: partsOf(notFirm),
     });
   }
-  return { kinds, marks, rightSources };
+  return { kinds, marks, rightSources, whens };
 }
 
 const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -140,11 +153,15 @@ export function markOf(def: Definition, part: Part, token: string): Mark | null 
 
 /** Every name of every part with nothing to check it by, as "kind: name". */
 export function unmarked(def: Definition): string[] {
-  return def.kinds.flatMap(kind => [...kind.parts, ...kind.notFirmParts].flatMap(part => part.tokens.filter(token => !markOf(def, part, token)).map(token => `${kind.key}: \`${token}\``)));
+  return [
+    ...def.kinds.map(kind => ({ label: kind.key, parts: [...kind.parts, ...kind.notFirmParts] })),
+    ...def.whens.map(when => ({ label: when.name, parts: [when.trigger, ...when.parts] })),
+  ].flatMap(({ label, parts }) => parts.flatMap(part => part.tokens.filter(token => !markOf(def, part, token)).map(token => `${label}: \`${token}\``)));
 }
 
 const marksOf = (def: Definition, how: "skill" | "address"): string[] =>
-  [...new Set(def.kinds.flatMap(kind => [...kind.parts, ...kind.notFirmParts].flatMap(part => part.tokens.filter(token => markOf(def, part, token)?.how === how))))];
+  [...new Set([...def.kinds.flatMap(kind => [...kind.parts, ...kind.notFirmParts]), ...def.whens.flatMap(when => when.parts)]
+    .flatMap(part => part.tokens.filter(token => markOf(def, part, token)?.how === how)))];
 
 /**
  * The table for a rule 13 of config/AGENTS.md, which that file does not hold today: one row per kind in file order, with the `;` parts
@@ -163,8 +180,9 @@ export function agentsTable(def: Definition): string[] {
   return ["| His ask | Before the answer |", "|---|---|", ...rows];
 }
 
-export const pageRows = (def: Definition): { rows: object[]; rightSources: string[] } => ({
+export const pageRows = (def: Definition): { rows: object[]; whens: object[]; rightSources: string[] } => ({
   rows: def.kinds.map(({ key, name, paragraph, posts, before, notFirm, from }) => ({ key, name, paragraph, posts, before, notFirm, from })),
+  whens: def.whens.map(({ name, trigger, parts, from }) => ({ name, when: trigger.text, before: parts.map(part => part.text).join("; "), from })),
   rightSources: def.rightSources,
 });
 
@@ -698,7 +716,11 @@ export function linkAsk(store: AgentStore, threadsDir: string, ask: Ask, agent: 
 
 // ---------- the check of one ask and one agent
 
-export interface PartResult { part: string; firm: boolean; done: boolean; by: ThreadKind[]; with?: string }
+export interface PartResult {
+  part: string; firm: boolean; done: boolean; by: ThreadKind[]; with?: string;
+  /** For a part of a `When` section: its name, and each thread or job that made the trigger call, by "<thread>:<conversation>", with whether it made the read before its first such call. */
+  when?: string; writers?: { who: string; kind: ThreadKind; read: boolean }[];
+}
 export type PairState = "checked" | "answer_pending" | "stood_by" | "not_measured";
 export interface PairResult {
   agent: string; agentName: string; state: PairState; note?: string;
@@ -740,6 +762,36 @@ function postTimes(store: AgentStore, ask: Ask, link: Link): { piece: Piece; ts:
   return times;
 }
 
+/** One linked call, with the thread kind and the "<thread>:<conversation>" that made it. */
+export interface CallRow { call: Call; kind: ThreadKind; who: string }
+
+/**
+ * The parts of the definition's `When` sections for one ask: for each section whose mark a call shows, one firm part per read, done when
+ * every thread or job that made such a call made the read itself in an earlier entry. Calls of one message run side by side, so a read in
+ * the entry of the first such call does not count.
+ */
+export function whenParts(def: Definition, calls: readonly CallRow[], addresses: readonly string[] = []): PartResult[] {
+  const marksIn = (part: Part): Mark[] => part.tokens.flatMap(token => markOf(def, part, token) ?? []);
+  return def.whens.flatMap(when => {
+    const trigger = marksIn(when.trigger);
+    const firstAt = new Map<string, { entry: number; kind: ThreadKind }>();
+    for (const row of calls) {
+      if ((firstAt.get(row.who)?.entry ?? Infinity) > row.call.entry && trigger.some(mark => callMatches(mark, row.call, addresses))) firstAt.set(row.who, { entry: row.call.entry, kind: row.kind });
+    }
+    if (!firstAt.size) return [];
+    return when.parts.map(part => {
+      const marks = marksIn(part);
+      const writers = [...firstAt].map(([who, first]) => ({
+        who, kind: first.kind, read: calls.some(row => row.who === who && row.call.entry < first.entry && marks.some(mark => callMatches(mark, row.call, addresses))),
+      }));
+      return {
+        part: `${part.text} before the first ${when.trigger.text}`, firm: true, done: writers.every(writer => writer.read),
+        by: [...new Set(writers.filter(writer => writer.read).map(writer => writer.kind))], when: when.name, writers,
+      };
+    });
+  });
+}
+
 /** What one agent's sessions did for one ask, checked against the kind's parts. */
 export function checkPair(store: AgentStore, def: Definition, kind: Kind, ask: Ask, agent: AgentRecord, link: Link, now: number): PairResult {
   const base = { agent: agent.id, agentName: agent.name, candidates: link.candidates, parts: [], allDone: false, missing: [], skillGaps: [], skillLists: [] } satisfies Partial<PairResult>;
@@ -756,9 +808,9 @@ export function checkPair(store: AgentStore, def: Definition, kind: Kind, ask: A
   const waits = link.handedOn && !beyondFirstTurn && now - ask.post.at < ASK_AGE_MS;
   const state: PairState = !posted.length && !link.handedOn ? "stood_by" : waits ? "answer_pending" : "checked";
   const end = state === "checked" && answerAt !== undefined ? answerAt : Infinity;
-  const calls: { call: Call; kind: ThreadKind }[] = [
-    ...link.pieces.flatMap(piece => piece.thread.calls(piece.conv, piece.lo, piece.hi, piece.turnHi).map(call => ({ call, kind: piece.kind as ThreadKind }))),
-    ...link.jobs.flatMap(job => job.thread.calls(job.conv).map(call => ({ call, kind: "job" as const }))),
+  const calls: CallRow[] = [
+    ...link.pieces.flatMap(piece => piece.thread.calls(piece.conv, piece.lo, piece.hi, piece.turnHi).map(call => ({ call, kind: piece.kind as ThreadKind, who: `${piece.thread.id}:${piece.conv}` }))),
+    ...link.jobs.flatMap(job => job.thread.calls(job.conv).map(call => ({ call, kind: "job" as const, who: `${job.thread.id}:${job.conv}` }))),
   ].filter(row => row.call.ts <= end);
   const addresses = marksOf(def, "address");
   const parts: PartResult[] = [...kind.parts.map(part => ({ part, firm: true })), ...kind.notFirmParts.map(part => ({ part, firm: false }))].map(({ part, firm }) => {
@@ -771,6 +823,7 @@ export function checkPair(store: AgentStore, def: Definition, kind: Kind, ask: A
     }
     return { part: part.text, firm, done: by.size > 0, by: [...by], ...(first ? { with: first } : {}) };
   });
+  parts.push(...whenParts(def, calls, addresses));
   const missing = parts.filter(part => part.firm && !part.done).map(part => part.part);
   const skills = marksOf(def, "skill");
   // A comm thread's list holds 8 skills by design (packages/pi-host/src/durable/skill-lists.ts, d01425e1c): it hands build work to the work
@@ -1031,12 +1084,13 @@ if (isMain(import.meta.url)) {
     if (verdict.kind === "none") return { ...base, kind: "none", state: "none", pairs: [] };
     if (verdict.second && !verdict.hand) return { ...base, kind: verdict.kind, state: "unsure", pairs: [] };
     const kind = kindBy.get(verdict.kind)!;
-    if (!kind.parts.length && !kind.notFirmParts.length) return { ...base, kind: kind.key, state: "unmeasured_kind", pairs: [] };
+    if (!kind.parts.length && !kind.notFirmParts.length && !def.whens.length) return { ...base, kind: kind.key, state: "unmeasured_kind", pairs: [] };
     const pairs = askedOf(ask).flatMap(id => {
       const agent = store.agentOf(id);
       return agent ? [checkPair(store, def, kind, ask, agent, linkAsk(store, threadsDir, ask, agent, windowStart), now)] : [];
     });
-    return { ...base, kind: kind.key, state: !pairs.some(pair => pair.state === "checked") ? "not_checked" : kind.parts.length ? "checked" : "nothing_firm", pairs };
+    const firm = kind.parts.length > 0 || pairs.some(pair => pair.state === "checked" && pair.parts.some(part => part.when));
+    return { ...base, kind: kind.key, state: !pairs.some(pair => pair.state === "checked") ? "not_checked" : firm ? "checked" : "nothing_firm", pairs };
   });
 
   const linkSeconds = Math.round((Date.now() - linkStarted) / 1000);
@@ -1066,9 +1120,21 @@ if (isMain(import.meta.url)) {
     return { id, name, of: of.length, done: of.filter(({ pair }) => pair.allDone).length };
   });
   const perPart = def.kinds.flatMap(kind => [...kind.parts.map(part => ({ part, firm: true })), ...kind.notFirmParts.map(part => ({ part, firm: false }))].map(({ part, firm }) => {
-    const of = shownPairs.filter(({ ask }) => ask.kind === kind.key).map(({ pair }) => pair.parts.find(one => one.part === part.text && one.firm === firm)).filter(one => one !== undefined);
+    const of = shownPairs.filter(({ ask }) => ask.kind === kind.key).map(({ pair }) => pair.parts.find(one => !one.when && one.part === part.text && one.firm === firm)).filter(one => one !== undefined);
     const by = (thread: ThreadKind): number => of.filter(one => one.by.includes(thread)).length;
     return { kind: kind.key, part: part.text, firm, of: of.length, done: of.filter(one => one.done).length, comm: by("comm"), work: by("work"), job: by("job") };
+  }));
+  // Each part of a `When` section over the checked pairs whose sessions made its trigger call, in all and per agent.
+  const perWhen = def.whens.flatMap(when => when.parts.map(part => {
+    const text = `${part.text} before the first ${when.trigger.text}`;
+    const of = checkedPairs.flatMap(({ ask, pair }) => pair.parts.filter(one => one.when === when.name && one.part === text).map(one => ({ ask, pair, one })));
+    const names = [...new Set(of.map(({ pair }) => pair.agentName))];
+    return {
+      when: when.name, part: text, of: of.length, done: of.filter(({ one }) => one.done).length,
+      writers: of.reduce((sum, { one }) => sum + (one.writers?.length ?? 0), 0), writersRead: of.reduce((sum, { one }) => sum + (one.writers?.filter(writer => writer.read).length ?? 0), 0),
+      agents: names.map(name => { const mine = of.filter(({ pair }) => pair.agentName === name); return { name, of: mine.length, done: mine.filter(({ one }) => one.done).length }; }),
+      misses: of.filter(({ one }) => !one.done).map(({ ask, pair, one }) => ({ ask, pair, writers: (one.writers ?? []).filter(writer => !writer.read).map(writer => writer.who) })),
+    };
   }));
 
   const stamp = (ms: number): string => new Date(ms).toISOString().slice(0, 16).replace("T", " ");
@@ -1088,6 +1154,12 @@ if (isMain(import.meta.url)) {
     ...table(["kind", "part", "firm", "checked", "done", "comm", "work", "job", "colour"], perPart.map(part =>
       [part.kind, part.part.replaceAll("|", "/"), part.firm ? "yes" : "not yet", part.of, part.done, part.comm, part.work, part.job, colourOf(part.done, part.of)])),
     "",
+    ...perWhen.flatMap(row => [
+      `${row.when}: ${row.of} asks checked made the call, and ${row.done} of them made "${row.part}" in every thread or job that made it (${row.writersRead} of ${row.writers} threads and jobs).`,
+      ...table(["agent", "asks", "read first", "share", "colour"], row.agents.map(({ name, of, done: n }) => [name, of, n, `${pct(n, of)}%`, colourOf(n, of)])),
+      ...row.misses.map(({ ask, pair, writers }) => `- ${where(ask, pair)} (${ask.kind}): no read first in ${writers.join(", ")}`),
+      "",
+    ]),
     `Misses (${misses.length}), each a candidate to read:`,
     ...misses.map(({ ask, pair }) => `- ${where(ask, pair)} (${ask.kind}): missing ${pair.missing.map(part => `"${part}"`).join("; ")}`),
     "",
@@ -1122,6 +1194,7 @@ if (isMain(import.meta.url)) {
       light(READS_LABEL, pct(checked.filter(done).length, checked.length), ">=", 100, "%", checked.length),
       ...perKind.filter(({ kind }) => kind.parts.length > 0).map(({ kind, of, done: n }) => light(`${kind.name}: asks with every read made (${n} of ${of})`, pct(n, of), ">=", 100, "%", of)),
       ...perAgent.map(({ name, of, done: n }) => light(`${name}: asks with every read made (${n} of ${of})`, pct(n, of), ">=", 100, "%", of)),
+      ...perWhen.map(row => light(`${row.when}: ${row.part} (${row.done} of ${row.of})`, pct(row.done, row.of), ">=", 100, "%", row.of)),
       light("UI build jobs that ran the real-screen call before the answer", pct(uiRan, uiJobs.length), ">=", 100, "%", uiJobs.length),
       light("linked conversations whose skill list lacks a skill the definition names", gaps.lacking, "<=", 0, "", gaps.read),
       shots.light,
@@ -1143,7 +1216,7 @@ if (isMain(import.meta.url)) {
   };
   const runFile = resolve(values["run-file"] ?? join(RUNS_DIR, `${new Date(now).toISOString().replace(/[:.]/g, "-")}.json`));
   mkdirSync(dirname(runFile), { recursive: true });
-  writeFileSync(runFile, `${JSON.stringify({ at: now, windowStart, hours, ageHours: ageMs / 3600_000, definition: definitionFile, ...output, perKind: perKind.map(({ kind, ...rest }) => ({ kind: kind.key, name: kind.name, ...rest })), perAgent, perPart, asks: results, shots: shots.rows }, null, 1)}\n`);
+  writeFileSync(runFile, `${JSON.stringify({ at: now, windowStart, hours, ageHours: ageMs / 3600_000, definition: definitionFile, ...output, perKind: perKind.map(({ kind, ...rest }) => ({ kind: kind.key, name: kind.name, ...rest })), perAgent, perPart, perWhen: perWhen.map(({ misses: rows, ...rest }) => ({ ...rest, misses: rows.map(({ ask, pair, writers }) => ({ ask: ask.key, agent: pair.agentName, kind: ask.kind, writers })) })), asks: results, shots: shots.rows }, null, 1)}\n`);
   const json = JSON.stringify(output, null, 1);
   if (process.env.OUTPUT_FILE) writeFileSync(process.env.OUTPUT_FILE, json);
   process.stdout.write(values.json && !process.env.OUTPUT_FILE ? `${json}\n` : `${report}\n\nEvery pair with its links: ${runFile}\n`);
