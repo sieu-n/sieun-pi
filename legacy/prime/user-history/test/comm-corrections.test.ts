@@ -40,6 +40,17 @@ test("a comm thread's block leaves out c50, c257 and c261, even with a post them
   assert.deepEqual(jobLedgerPrompt(ledger).split("\n").slice(1).map(line => line.split(" ")[1]).sort(), ["c257", "c261", "c50", "c62"]);
 });
 
+// d10 on 12-04: tell_owner's text, the comm brief and comm role steps 11 and 13 hold c117, c232 and c280, and a comm thread runs no
+// script, so c35's `call.mjs` read is the work thread's. A job still reads c35, and the chat's own block keeps all four.
+test("a comm thread's block leaves out c117, c232, c280 and c35, which a job still reads", () => {
+  const ledger: Ledger = { corrections: [rule("c117", "Message the owner only with what he needs.", ["reply"]), rule("c232", "One point per line.", ["reply"]),
+    rule("c280", "A post to the owner names no source code.", ["post", "source", "code", "path"]), rule("c35", "Read Convex with call.mjs.", ["direct", "convex"]),
+    rule("c18", "Replies read like Slack.", ["reply"])] };
+  assert.deepEqual(ids(ledger), ["c18"]);
+  assert.ok(JOB_RULES.has("c35"));
+  assert.deepEqual(jobLedgerPrompt(ledger).split("\n").slice(1).map(line => line.split(" ")[1]).sort(), ["c18", "c35"]);
+});
+
 // d10 on 12-02 read c20 (a wiki article by its own subagent), c31 (the model a spawn names) and c210 (how the wip 👀 was built) in vent's
 // comm block. A comm thread writes no wiki page, starts no job and is told to react by its role text, so none of the three is in its block.
 test("a comm thread's block leaves out c20, c31 and c210, also under a merged id, and a job still reads c20 and c31", () => {

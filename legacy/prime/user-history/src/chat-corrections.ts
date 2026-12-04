@@ -469,9 +469,12 @@ export const COMM_THEMES: ReadonlySet<string> = new Set(["post", "reply"]);
  * c50 and c257 repeat global rules 8 and 12, which a comm thread reads with both ids, and c261 is global rule 11, which a comm thread goes
  * without since 940b71e6a (d10, 12-02: in 6,772 comm messages c50 was named 0 times and c257 3 times). c207 left on 12-03 (d10): role steps
  * 3, 4 and 9 and the comm brief hold each of its clauses, the one-minute first reply, 👀 until the result, no relay and no plan opener, with
- * the words of c224 and c234, which it took in.
+ * the words of c224 and c234, which it took in. c117, c232 and c280 left on 12-04 (d10): tell_owner's text, the comm brief and comm role
+ * steps 11 and 13 hold each of them with its id or its clauses, so a comm thread read c117 five times. c35 left too: in the 14 days to
+ * 12-04, 94 comm threads ran `call.mjs` or `convex-run` 0 times in 6,675 tool calls, since a comm thread runs no script
+ * (~/work/d10-261204/room-comm-seo.md). A job and a work thread still read all four.
  */
-export const COMM_SKIPS: ReadonlySet<string> = new Set(["c210", "c207", "c50", "c257", "c261"]);
+export const COMM_SKIPS: ReadonlySet<string> = new Set(["c210", "c207", "c50", "c257", "c261", "c117", "c232", "c280", "c35"]);
 /**
  * Whether a comm thread's block holds the rule's line: one of a job's rules other than `WORK_RULES`, or a rule with a `COMM_THEMES` word,
  * and in both cases none of `COMM_SKIPS` by its own id or a merged one.
