@@ -160,7 +160,9 @@ test("a leftover with facts to keep stays in the ledger and the leftovers light 
     "moved whole while its page for the facts did not change: the row stays");
   const lights = coreLights(left, [page("domains/devops/komodo/containers.html", 5)], now);
   assert.equal(lights.metrics.leftovers, 1);
-  assert.match(lights.flagged.find(one => one.kind === "leftover")!.excerpt, /Put 1 facts on domains\/devops\/komodo\/containers\.html first\./);
+  assert.equal(lights.metrics.facts_to_keep, 1);
+  assert.match(String(lights.lights[0]!.value), /^1: devops-guy 1; 1 of them are facts to keep from pages already moved;/, "inside the leftovers light, said so (c133)");
+  assert.match(lights.flagged.find(one => one.kind === "facts_to_keep")!.excerpt, /Put 1 facts on domains\/devops\/komodo\/containers\.html first\./);
   const held = mergeRound(left, [], [], [page("domains/devops/komodo/containers.html", 0)], iso(0), "r2", new Set(["devops-guy"]));
   assert.deepEqual(held.rows, [], "the page named for the facts changed after the row was told");
   const bare = mergeRound(undefined, [{ ...read[0]!, keep_facts: null }], [read[0]!.path], [], at, "r", new Set(["devops-guy"]));

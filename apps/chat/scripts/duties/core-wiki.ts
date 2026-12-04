@@ -91,6 +91,8 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
   const byPath = new Map(ledger!.rows.map(row => [row.path, row]));
   const leftovers = ledger!.rows.filter(row => row.verdict === "leftover" && keptFor(row, livePaths, updatedMap(live!)));
   const old = leftovers.filter(row => now - ms(row.told_at) > TIDY_DAYS * DAY);
+  // A moved page whose facts wait for their page counts inside this light as its own kind (c133), so the card does not read it as a stray page.
+  const factsOnly = leftovers.filter(row => !livePaths.has(row.path));
   const unread = pages.filter(page => {
     const row = byPath.get(page.path);
     const read = ms(row?.read_at);
@@ -104,7 +106,7 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
   const fileRows = new Map((ledger!.files ?? []).map(row => [row.path, row]));
   const fileLeft = onDisk.flatMap(file => { const row = fileRows.get(file.path); return row?.verdict === "leftover" ? [{ ...row, bytes: file.bytes }] : []; });
   const fileUnread = onDisk.filter(file => { const row = fileRows.get(file.path); return !row || !(ms(row.read_at) >= file.mtime); });
-  const metrics = { leftovers: leftovers.length + fileLeft.length, leftovers_not_tidied: old.length, pages_without_verdict: unread.length + fileUnread.length };
+  const metrics = { leftovers: leftovers.length + fileLeft.length, leftovers_not_tidied: old.length, pages_without_verdict: unread.length + fileUnread.length, facts_to_keep: factsOnly.length };
   const n = { leftovers: pages.length + onDisk.length, leftovers_not_tidied: leftovers.length || pages.length, pages_without_verdict: pages.length + onDisk.length };
   const byWriter = new Map<string, number>();
   const who = (row: Row): string => row.mover || "no owner";
@@ -119,13 +121,13 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
   for (const row of fileLeft) { const one = fileGroups.get(who(row)) ?? { count: 0, bytes: 0, first: row.path }; one.count += 1; one.bytes += row.bytes ?? 0; fileGroups.set(who(row), one); }
   return {
     lights: [
-      filesPart(first, metrics.leftovers ? `${metrics.leftovers}: ${writers}` : first.value),
+      filesPart(first, metrics.leftovers ? `${metrics.leftovers}: ${writers}${factsOnly.length ? `; ${factsOnly.length} of them are facts to keep from pages already moved` : ""}` : first.value),
       light(labels[1]!, metrics.leftovers_not_tidied, "<=", 0, "", n.leftovers_not_tidied),
       filesPart(third, third.value),
     ],
     metrics, n,
     flagged: [
-      ...leftovers.map(row => ({ kind: "leftover", item: row.path, excerpt: `${row.mover || "no owner"}: ${row.kind}, ${row.why}${row.keep_facts ? ` Put ${row.keep_facts.facts.length} facts on ${row.keep_facts.page} first.` : ""} Move to ${row.move_to?.where ?? "?"} ${row.move_to?.path ?? ""}`.trim() })),
+      ...leftovers.map(row => ({ kind: factsOnly.includes(row) ? "facts_to_keep" : "leftover", item: row.path, excerpt: `${row.mover || "no owner"}: ${row.kind}, ${row.why}${row.keep_facts ? ` Put ${row.keep_facts.facts.length} facts on ${row.keep_facts.page} first.` : ""} Move to ${row.move_to?.where ?? "?"} ${row.move_to?.path ?? ""}`.trim() })),
       ...[...fileGroups].map(([mover, one]) => ({ kind: "leftover_files", item: mover, excerpt: `${one.count} files no current page names, ${Math.round(one.bytes / 1e5) / 10} MB, such as ${one.first}` })),
       ...unread.slice(0, 50).map(page => ({ kind: "no_verdict", item: page.path, excerpt: byPath.has(page.path) ? "changed or older than the full pass since its last read" : "never read" })),
       ...fileUnread.slice(0, 20).map(file => ({ kind: "no_verdict", item: file.path, excerpt: fileRows.has(file.path) ? "a file changed since its last judging" : "a file never judged" })),

@@ -87,7 +87,9 @@ export async function livePaths(server: string, get: typeof fetch = fetch): Prom
  */
 function stepOf(row: LeftoverRow, slug: string, live: LiveCore | undefined): string {
   const keep = factsOpen(row, live) ? row.keep_facts! : undefined;
-  const facts = keep ? `Put these facts on ${keep.page} first, and start that page when it does not exist: ${keep.facts.join("; ")}. ` : "";
+  // A reader lists every fact it found on no current page, also code facts the page named in passing, so the mover decides which to keep.
+  const facts = keep ? `Put on ${keep.page} first each of these facts that a reader of that page would miss, starting the page when it does not exist, ` +
+    `and drop the rest with one line why in your report: ${keep.facts.join("; ")}. ` : "";
   if (keep && live && !live.has(row.path)) return `${facts}The page already left the core wiki, so these facts are all that is left to do.`;
   const own = `agents/${slug}/notes/${row.path.split("/").pop()}`;
   const fold = /^fold/i.test(row.move_to?.where ?? "") ? row.move_to?.path : undefined;
@@ -109,7 +111,8 @@ export const TIDY_LINES = (slug: string): string =>
   `with POST /wiki/api/agent/move {path, to}, which moves a data file too (a page's old path keeps a redirect, and a data file's links are repointed), and fold what is still true into the current page of that app or domain. ` +
   `For a page you wrote, find the line in your brief, memory or skill that made you write it in the core wiki and fix it, so your next job puts such a page in your own folder. ` +
   `A page another session wrote in a folder you own has no such line of yours: move it and say so in your report. ` +
-  `When an item names facts to keep, put them on the page it names first, then move the rest; the item stays on your list until that page changes.`;
+  `When an item names facts to keep, put on the page it names each fact a reader of that page would miss, drop the rest with one line why, then move the rest of the page; ` +
+  `the item stays on your list until that page changes, or until your report answers it "none kept" with the reason.`;
 
 /** Whether the agent moves the row: its mover, or for a row from before the mover field, its writer. */
 export const movedBy = (row: LeftoverRow, agent: { id: string; slug: string }): boolean => [agent.slug, agent.id].includes(row.mover ?? row.writer);

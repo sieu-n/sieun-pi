@@ -156,8 +156,8 @@ test("a leftover with facts to keep says to put them on their page first, and st
   const standing = leftoverReview(agent, [row], new Map([[row.path, before]]));
   assert.equal(standing.metrics.wiki_leftovers, 1);
   const item = standing.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt;
-  assert.match(item, /Put these facts on domains\/devops\/komodo\/containers\.html first, and start that page when it does not exist: crawler-v3 runs on us-metal01; meilisearch runs on us-metal02\. Then move the rest to agents\/devops-guy\/notes\/docker-map\.html\.$/);
-  assert.match(standing.tidyLines, /When an item names facts to keep, put them on the page it names first, then move the rest/);
+  assert.match(item, /Put on domains\/devops\/komodo\/containers\.html first each of these facts that a reader of that page would miss, starting the page when it does not exist, and drop the rest with one line why in your report: crawler-v3 runs on us-metal01; meilisearch runs on us-metal02\. Then move the rest to agents\/devops-guy\/notes\/docker-map\.html\.$/);
+  assert.match(standing.tidyLines, /When an item names facts to keep, put on the page it names each fact a reader of that page would miss, drop the rest with one line why, then move the rest of the page; the item stays on your list until that page changes, or until your report answers it "none kept" with the reason\./);
   const moved = leftoverReview(agent, [row], new Map([["domains/devops/komodo/containers.html", before]]));
   assert.equal(moved.metrics.wiki_leftovers, 1, "moved whole, its facts still wait: the page named for them has not changed since the row was told");
   assert.match(moved.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt, /already left the core wiki, so these facts are all that is left to do\.$/);
