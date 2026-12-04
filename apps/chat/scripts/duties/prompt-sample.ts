@@ -65,6 +65,17 @@ export const IDLE_MS = 7 * 24 * 3600_000;
 export const idleMiss = (kind: Kind, at: number, now: number): string | undefined =>
   now - at > IDLE_MS ? `its ${KIND_WORDS[kind]} got no input in ${Math.floor(IDLE_MS / 86_400_000)} days, so its next request has a newer layout than a capture would show` : undefined;
 
+/**
+ * Why a rebuilt request is not what the thread's next request reads, or undefined when it is: its sections have no `thread` part, so its
+ * context still holds the layout from before 11-30, and its newest request is `coldMs` or more ago, so pi-host moves that context to the
+ * layout it builds now on the next request (prime-prompt.ts `moves`). On 12-05 the d10 read took fable auditor's DM comm thread, idle
+ * since 11-30 11:06Z, within IDLE_MS: its capture held all 13 global rules, 26 skills and the delegation and MCP parts, which pi-host
+ * builds for no comm thread now (~/work/d10-261205/dm-comm-fable-auditor.md, finding 2).
+ */
+export const layoutMiss = (kind: Kind, sections: readonly string[], at: number, now: number, coldMs: number): string | undefined =>
+  !sections.includes("thread") && now - at >= coldMs
+    ? `its ${KIND_WORDS[kind]}'s newest request still has the layout from before 11-30, and its next request gets the layout pi-host builds now` : undefined;
+
 export interface AgentRow { id: string; slug: string; name: string; host?: string; workThread?: string; comm?: Record<string, string>; archived?: boolean; test?: boolean }
 /** An agent as GET /api/agents answers it: its work thread as `thread` and one `comm` item per room. */
 export interface ApiAgent { id: string; name: string; kind?: string; host?: string; thread?: string; comm?: { room: string; thread: string }[]; archived?: boolean; test?: boolean }
@@ -541,7 +552,7 @@ type Message = { role: string; content?: unknown; timestamp?: number; sections?:
 type View = { messages: Message[]; entries: { id: number }[] };
 type Loaded = Record<string, (...args: never[]) => unknown>;
 
-export interface Rebuilt { body: Body; sections: [string, string][]; release: string; note?: string; stages: Record<string, number> }
+export interface Rebuilt { body: Body; sections: [string, string][]; release: string; note?: string; stages: Record<string, number>; coldMs: number }
 
 /**
  * The request body of `ref`, built by the pi-host release's own code from the thread file's entries; nothing is sent. `comm` is whether
@@ -629,7 +640,9 @@ export async function rebuild(release: string, file: string, ref: RequestRef, co
     if (Array.isArray(message.content)) message.content = message.content.map(block => (block.type === "tool_result" && Array.isArray(block.content) ? { ...block, content: block.content.map(bare) } : bare(block)));
   }
   const sections = Object.entries(sent[0]?.role === "system" ? sent[0].sections ?? {} : {}).filter((pair): pair is [string, string] => typeof pair[1] === "string");
-  return { body, sections, release, stages, ...(ref.api === "anthropic-messages" ? {} : { note: `the thread runs ${ref.model} on ${ref.api}; the body is the Anthropic conversion of the same messages, so the text is what the model read and the block shapes and the tools' wrapping are not` }) };
+  const coldMs: unknown = shape.COLD_MS;
+  if (typeof coldMs !== "number") throw new Error(`pi-host ${basename(release)} exports no COLD_MS: this helper's rebuild needs an update for it`);
+  return { body, sections, release, stages, coldMs, ...(ref.api === "anthropic-messages" ? {} : { note: `the thread runs ${ref.model} on ${ref.api}; the body is the Anthropic conversion of the same messages, so the text is what the model read and the block shapes and the tools' wrapping are not` }) };
 }
 
 const slug = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
@@ -642,6 +655,8 @@ async function capture(server: string, release: string, runDir: string, agent: A
   if ("miss" in found) return found;
   const { thread, ref } = found;
   const built = await rebuild(release, threadFile(thread), ref, kind === "room-comm" || kind === "dm-comm");
+  const moved = layoutMiss(kind, built.sections.map(([key]) => key), ref.at, Date.now(), built.coldMs);
+  if (moved) return { miss: moved };
   const { usage } = ref;
   const claude = ref.api === "anthropic-messages";
   const { text, rows, tokens, ranges, images, scale } = split(built.body, built.sections, usage, [

@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
-  AGAIN_MS, FACTORS, IDLE_MS, KINDS, agentOrder, idleMiss, agentRow, imageSize, imageTokens, lights, newestRequest, nextState, sample, seeded, split, userText, withoutHistory,
+  AGAIN_MS, FACTORS, IDLE_MS, KINDS, agentOrder, idleMiss, layoutMiss, agentRow, imageSize, imageTokens, lights, newestRequest, nextState, sample, seeded, split, userText, withoutHistory,
   type AgentRow, type Body, type Kind, type State, type Tokens, type Try, type Usage,
 } from "../../scripts/duties/prompt-sample.ts";
 import { parseLights } from "../../web/src/lib/api/shared/duty.ts";
@@ -90,6 +90,15 @@ test("a thread whose newest input is over 7 days old is too old to read, so its 
   assert.equal(idleMiss("dm-comm", NOW - IDLE_MS, NOW), undefined);
   assert.equal(idleMiss("dm-comm", NOW - 8 * DAY, NOW), "its DM comm thread got no input in 7 days, so its next request has a newer layout than a capture would show");
   assert.match(idleMiss("duty-job", NOW - 12.8 * DAY, NOW)!, /^its duty job got no input in 7 days/);
+});
+
+test("a request with the layout from before 11-30 and a cold cache is not what the next request reads, so its kind goes to the next agent", () => {
+  // 12-05: fable auditor's DM comm thread, idle 4.5 days, showed 13 global rules and 26 skills that its next, cold request moves away from.
+  const COLD = 65 * 60_000;
+  const old = ["preamble", "delegation", "mcp", "context", "skills", "corrections", "writing"];
+  assert.equal(layoutMiss("dm-comm", old, NOW - 4.5 * DAY, NOW, COLD), "its DM comm thread's newest request still has the layout from before 11-30, and its next request gets the layout pi-host builds now");
+  assert.equal(layoutMiss("dm-comm", old, NOW - 30 * 60_000, NOW, COLD), undefined, "a warm context keeps its layout on the next request");
+  assert.equal(layoutMiss("dm-comm", [...old, "thread"], NOW - 4.5 * DAY, NOW, COLD), undefined);
 });
 
 const USAGE: Usage = { input: 4, output: 60, cacheRead: 900, cacheWrite: 96 };
