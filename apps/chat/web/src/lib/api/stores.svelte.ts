@@ -706,9 +706,21 @@ class Global {
     return this.sidebar ? { sidebar: this.sidebar, agents: this.agents } : {};
   }
 
+  /** The kept lists' read, which the socket's first open waits for so it names them (`restorePages`); a view that starts the lists before it ends waits too. */
+  private listsRead: Promise<void> | undefined;
+
+  openAfter(read: Promise<void>): void {
+    this.listsRead = read.catch(() => undefined);
+  }
+
   start(): void {
     if (this.started) return;
     this.started = true;
+    if (this.listsRead) void this.listsRead.then(() => this.open());
+    else this.open();
+  }
+
+  private open(): void {
     live.holding(() => {
       // A page that holds no lists, or only a first cut, asks for the first screen's rows first, with the threads its address opens.
       const lists = (this.offered = this.restDue ? undefined : this.heldNow());
@@ -1231,12 +1243,15 @@ const repliesPages = new PageCache<RepliesRead, RepliesShown>("replies", 200, pa
  * listening, so its first hello names the kept pages and reaches them (live.svelte.ts `on`).
  */
 export async function restorePages(): Promise<void> {
-  const pages = await pageDb.all([timelinePages.name, patchCache(timelinePages.name), repliesPages.name, patchCache(repliesPages.name), KEPT_CACHE, HELLO_BUCKET_CACHE, OLD_RECORD, OPENED_CACHE]);
+  // The kept hello lists only name what the socket's first open holds; no view draws from them. They are every job and conversation, 10.1 MB
+  // of JSON on live on 12-04 and about 1 MB more each day, against 2.2 MB for every other kept page. Read with the pages, they held the mount
+  // until the biggest read ended; now the mount waits only for the pages, and the socket opens once the lists are in (`Global.start`).
+  global.openAfter(pageDb.all([HELLO_BUCKET_CACHE, OLD_RECORD]).then(lists => global.restoreLists(lists)));
+  const pages = await pageDb.all([timelinePages.name, patchCache(timelinePages.name), repliesPages.name, patchCache(repliesPages.name), KEPT_CACHE, OPENED_CACHE]);
   restoreOpened(pages);
   timelinePages.restore(pages);
   repliesPages.restore(pages);
   restoreKept(pages);
-  global.restoreLists(pages);
   global.start();
 }
 const repliesKey = (channel: ConversationId, root: string) => `${channel}\u0000${root}`;
