@@ -787,6 +787,25 @@ export function routeVerdict(route: Route, ops: Map<string, Operation> | null, b
 }
 
 /**
+ * The live search operations whose 502 scrape_blocked Crawler guy's d9 counts with every call of 24 h, by the d9 light that counts them
+ * (auto-sns-agent scripts/duties/crawler/platform-parity.mjs, bing_live_served_pct and google_live_served_pct, target 50%). Bing decoys
+ * fresh sessions on one query in waves (Crawler guy's p78, p130 and p212 found no lever), so this run's one probe of 'best korean skincare
+ * creators instagram' at 00:00Z answered 502 scrape_blocked twice on 11-27, 11-28, 12-02 and 12-04, while staging and other queries served
+ * in the same minutes. routes_failing_crawler counted each as a failing route and went red again on 12-01 and 12-04 for a share d9 owns
+ * (agent factory d7 run 261205-061510). Crawler guy's d5 drops the same answer from its count (auto-sns-agent 544956eb7).
+ */
+export const SERVED_SHARE_OPS: Readonly<Record<string, string>> = {
+  "GET /v1/search/bing": "Crawler guy's d9 'Bing live searches answered'",
+  "GET /v1/search/google": "Crawler guy's d9 'Google live searches answered'",
+};
+
+/** True when a crawler-failing route fails only by SERVED_SHARE_OPS answers of 502 scrape_blocked; any other failure still counts. */
+export function decoyedSearchOnly(route: Route, byOp: ReadonlyMap<string, ProbeResult>): boolean {
+  const failed = route.portal.map(op => byOp.get(op)).filter((probe): probe is ProbeResult => probe !== undefined && probe.verdict !== "ok" && probe.verdict !== "skipped");
+  return failed.length > 0 && failed.every(probe => probe.verdict === "crawler" && probe.status === 502 && probe.code === CRAWLER_BLOCKED && SERVED_SHARE_OPS[probe.op] !== undefined);
+}
+
+/**
  * The duty's metrics. The headline is the share of customer crawler routes whose /v1 route works on prod; staging_working_pct is the same on
  * staging with every select endpoint of staging's openapi counted in too (v2SelectRoutes). Each env scores the routes its own crawler openapi lists (scoredRoutes), and an env whose crawler openapi is unread has an
  * unmeasured share. routes_failing_portal counts routes that fail on either env for a portal cause (no /v1 or /v2/raw route there, or a portal error), and
@@ -811,11 +830,13 @@ export function parityMetrics(input: {
   const metrics: Record<string, number> = {};
   const n: Record<string, number> = { prod_working_pct: 0, staging_working_pct: 0, routes_failing_portal: 0, routes_failing_crawler: 0 };
   const verdicts: Record<Env, Map<Route, RouteVerdict>> = { prod: new Map(), staging: new Map() };
+  const decoyed: Record<Env, Set<Route>> = { prod: new Set(), staging: new Set() };
   for (const env of ENVS) {
     const doc = input.docs[env];
     const ops = doc && operations(doc);
     const byOp = new Map(input.probes[env].map(probe => [probe.op, probe]));
     for (const route of scoredBy[env]) verdicts[env].set(route, crawlerOps[env] ? routeVerdict(route, ops, byOp) : "unprobed");
+    for (const route of scoredBy[env]) if (verdicts[env].get(route) === "crawler" && decoyedSearchOnly(route, byOp)) decoyed[env].add(route);
     const count = (verdict: RouteVerdict) => [...verdicts[env].values()].filter(value => value === verdict).length;
     const judged = scoredBy[env].length - count("skipped");
     metrics[`${env}_routes_scored`] = scoredBy[env].length;
@@ -858,7 +879,12 @@ export function parityMetrics(input: {
   const portalRoutes = either(["missing", "portal"]);
   const portalSet = new Set(portalRoutes);
   metrics.routes_failing_portal = portalRoutes.length;
-  metrics.routes_failing_crawler = either(["crawler", "held"]).filter(route => !portalSet.has(route)).length;
+  // A route whose only crawler failure on an env is a decoyed search (decoyedSearchOnly) is d9's served share, so it counts here only when
+  // it fails some other way on the other env.
+  const crawlerFails = (route: Route) => ENVS.some(env => { const verdict = verdicts[env].get(route); return verdict === "held" || (verdict === "crawler" && !decoyed[env].has(route)); });
+  metrics.routes_failing_crawler = scored.filter(route => !portalSet.has(route) && crawlerFails(route)).length;
+  for (const route of scored) for (const env of ENVS) if (decoyed[env].has(route) && !portalSet.has(route) && !crawlerFails(route)) for (const op of route.portal) if (SERVED_SHARE_OPS[op])
+    flagged.push({ at, kind: `served_share_${env}`, excerpt: `${op} on ${env} answered 502 scrape_blocked. ${SERVED_SHARE_OPS[op]} counts it with every call of 24 h, so routes_failing_crawler leaves it out.` });
   const failing = new Set(either(["missing", "portal", "crawler"]));
   metrics.routes_held = either(["held"]).filter(route => !failing.has(route)).length;
   metrics.routes_scored = scored.length;

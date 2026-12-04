@@ -25,12 +25,14 @@ test("a first-try scrape_blocked and a second-try 200 scores the route working, 
     `GET /v1/search/bing on staging: first try 502 scrape_blocked after ${answer.firstTry!.ms} ms, second try 200 after ${answer.ms} ms`]);
 });
 
-test("a second block fails the route and its flag names both tries", async (t) => {
+test("a second block fails the route and its flag names both tries; d9's Bing share counts it, not routes_failing_crawler", async (t) => {
   let sent = 0;
   t.mock.method(globalThis, "fetch", async () => { sent++; return blocked(); });
   const { metrics, flagged = [] } = await score(await againOnRetry(bing));
   assert.equal(sent, 2);
-  assert.equal(metrics.routes_failing_crawler, 1);
+  assert.equal(metrics.staging_routes_crawler, 1);
+  assert.equal(metrics.routes_failing_crawler, 0);
+  assert.ok(flagged.some(slice => slice.kind === "served_share_staging"));
   const broken = flagged.find(slice => slice.kind === "broken_crawler_staging")!;
   assert.match(broken.excerpt, /502 scrape_blocked .*on a second try after 502 scrape_blocked/);
 });
