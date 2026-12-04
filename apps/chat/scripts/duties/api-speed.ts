@@ -590,7 +590,7 @@ const SLOW_CALL_ROWS = 5;
  * held statuses coming back read red.
  * 50 ms for his typing delay p90 is the p495 target (12-01): RAIL's budget for the work after an input, so a key shows within 100 ms (web.dev/rail).
  */
-export const TARGETS = { slowestMs: 1000, searchMs: 260, threadOpenMs: 200, failedSends: 0, idlePageKbPerMin: 300, typingMs: 50 };
+export const TARGETS = { slowestMs: 1000, searchMs: 260, threadOpenMs: 200, failedSends: 0, idlePageKbPerMin: 300, typingMs: 50, indexBusyMinPerHour: 10 };
 
 /**
  * The owner's own waits of SLOW_CALL_MS or more in the window that the p90 of their route does not show: the slowest of each route, with
@@ -621,6 +621,61 @@ export async function readPageEvents(base: string): Promise<PageEventsReport | n
   }
 }
 
+/** One finished Meilisearch task as GET /tasks lists it. */
+export interface MeiliTaskRow { batchUid: number | null; type: string; startedAt: string | null; finishedAt: string | null; details?: { receivedDocuments?: number } }
+
+/** The minutes of each UTC hour Meilisearch spent indexing, with the documents it took, busiest first. */
+export interface IndexBusy { hours: { hour: string; busyMin: number; docs: number }[] }
+
+/**
+ * Meilisearch's busy minutes by hour from its finished tasks: each batch once, its run split across the hours it spans. From 15:00Z to
+ * 21:00Z 12-04 it indexed 43 to 53 min of each hour at about 2 cores, and no number of the duty showed it (p581).
+ */
+export function indexBusy(tasks: readonly MeiliTaskRow[], from: number, to: number): IndexBusy {
+  const hours = new Map<number, { ms: number; docs: number }>();
+  const batches = new Set<number>();
+  for (const task of tasks) {
+    if (!task.startedAt || !task.finishedAt) continue;
+    const start = Math.max(Date.parse(task.startedAt), from);
+    const end = Math.min(Date.parse(task.finishedAt), to);
+    const first = Math.floor(start / 3600_000) * 3600_000;
+    const row = hours.get(first) ?? { ms: 0, docs: 0 };
+    row.docs += task.details?.receivedDocuments ?? 0;
+    hours.set(first, row);
+    if (end <= start || (task.batchUid !== null && batches.has(task.batchUid))) continue;
+    if (task.batchUid !== null) batches.add(task.batchUid);
+    for (let hour = first; hour < end; hour += 3600_000) {
+      const spent = hours.get(hour) ?? { ms: 0, docs: 0 };
+      spent.ms += Math.min(end, hour + 3600_000) - Math.max(start, hour);
+      hours.set(hour, spent);
+    }
+  }
+  return {
+    hours: [...hours].map(([hour, row]) => ({ hour: new Date(hour).toISOString().slice(0, 13) + "Z", busyMin: Math.round(row.ms / 6000) / 10, docs: row.docs }))
+      .sort((a, b) => b.busyMin - a.busyMin),
+  };
+}
+
+/** Meilisearch's finished tasks of the window, read with the key the server uses, or null when the read failed. */
+export async function readIndexBusy(now: number, windowMs: number, env = process.env): Promise<IndexBusy | null> {
+  try {
+    const url = env.APPS_CHAT_MEILI_URL ?? "http://127.0.0.1:7700";
+    const key = readFileSync(resolve(env.APPS_CHAT_MEILI_KEY_FILE ?? join(homedir(), ".config/meilisearch/master.key")), "utf8").trim();
+    const tasks: MeiliTaskRow[] = [];
+    for (let from: number | null | undefined; from !== null;) {
+      const res = await fetch(new URL(`/tasks?statuses=succeeded,failed&limit=1000&afterFinishedAt=${new Date(now - windowMs).toISOString()}${from === undefined ? "" : `&from=${from}`}`, url),
+        { headers: { authorization: `Bearer ${key}` } });
+      if (!res.ok) return null;
+      const page = await res.json() as { results: MeiliTaskRow[]; next: number | null };
+      tasks.push(...page.results.filter(task => task.type.startsWith("document")));
+      from = page.next;
+    }
+    return indexBusy(tasks, now - windowMs, now);
+  } catch {
+    return null;
+  }
+}
+
 /** The fewest minutes a server has run for its count to say a rate: a new server sends each page its rows again in its first minute. */
 const PAGE_EVENTS_MINUTES = 10;
 
@@ -637,7 +692,7 @@ const PAGE_EVENTS_MINUTES = 10;
  * are metrics with flagged rows and never a light; each failed send of his and each restart hit is a flagged row with `color: "red"`.
  */
 export function apiSpeed(dir: string, now: number, windowMs: number, probes: readonly Probe[] = [], restarts: readonly number[] = [], pageEvents?: PageEventsReport | null,
-  log: readonly string[] = readLog(dir, now, Math.max(windowMs, LOOKBACK_MS))) {
+  log: readonly string[] = readLog(dir, now, Math.max(windowMs, LOOKBACK_MS)), searchIndex?: IndexBusy | null) {
   const all = readTimings(dir, now, Math.max(windowMs, LOOKBACK_MS), log);
   const timings = all.filter(t => t.at >= now - windowMs);
   const before = ownBefore(all, now - windowMs);
@@ -680,6 +735,9 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
     metrics.idle_page_kb_per_min = sent.kbPerMin;
     metrics.idle_page_events_per_min = sent.eventsPerMin;
   }
+  // Meilisearch's busiest hour has no light (c133); over its target it is a red flagged row, and a failed read is one that says not measured.
+  const busiest = searchIndex?.hours[0];
+  if (busiest) metrics.search_index_busy_min_max_hour = busiest.busyMin;
   const late = timings.filter(t => t.src === "server" && (t.late ?? 0) > 0);
   /** The server line the route's slowest wait of the owner's began behind, when a loop stall explains at least half of it. */
   const frozenOn = (route: string): RequestTiming | undefined => {
@@ -736,6 +794,12 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
         excerpt: `the server sent every open page ${sent.kbPerMin} KB and ${sent.eventsPerMin} events a minute over its ${sent.minutes} minutes, a page that watches no room too; by type since the start: ${
           pageEvents.byType.slice(0, 5).map(row => `${row.type} ${row.kb} KB in ${row.events} events`).join(", ")}`,
       }] : []),
+      ...(searchIndex === null ? [{ kind: "search_index_not_measured", sig: "search_index_busy", excerpt: "Meilisearch's task list did not read, so the minutes it spent indexing each hour are not measured" }]
+        : busiest && busiest.busyMin > TARGETS.indexBusyMinPerHour ? [{
+          kind: "search_index_busy", sig: "search_index_busy", color: "red" as const,
+          excerpt: `Meilisearch indexed ${busiest.busyMin} min of the hour from ${busiest.hour} (${busiest.docs} documents), over the ${TARGETS.indexBusyMinPerHour} min target; ${
+            searchIndex!.hours.filter(h => h.busyMin > TARGETS.indexBusyMinPerHour).length} of ${searchIndex!.hours.length} hours passed it`,
+        }] : []),
       ...probes.flatMap(p => ("error" in p ? [{ kind: "probe_failed", sig: `probe:${p.route}`, excerpt: `${p.route} has no value: a probe from the box at ${new Date(p.at).toISOString()} failed: ${p.error}` }] : [])),
       ...slowest.map(o => ({ kind: "slow_api", sig: `${o.speed.src}:${o.route}`, excerpt: slowExcerpt(o, frozenOn(o.route)) })),
       ...slowCalls(timings, route => speedOf(route)?.p90).map(({ line: t, count }) => ({ line: t, count, frozen: frozenBehind(t, late) })).map(({ line: t, count, frozen }) => ({
@@ -766,7 +830,8 @@ if (isMain(import.meta.url)) {
   const timings = all.filter(t => t.at >= now - windowMs);
   const probes = values.now ? [] : await probeRoutes(base, unmeasured(routeSpeeds(timings), ownBefore(all, now - windowMs)), timings);
   const pageEvents = values.now ? undefined : await readPageEvents(base);
-  const json = JSON.stringify(apiSpeed(dir, now, windowMs, probes, readRestarts(now - windowMs - RESTART_WINDOW_MS), pageEvents, log), null, 1);
+  const searchIndex = values.now ? undefined : await readIndexBusy(now, windowMs);
+  const json = JSON.stringify(apiSpeed(dir, now, windowMs, probes, readRestarts(now - windowMs - RESTART_WINDOW_MS), pageEvents, log, searchIndex), null, 1);
   if (process.env.OUTPUT_FILE) writeFileSync(process.env.OUTPUT_FILE, json);
   else process.stdout.write(`${json}\n`);
 }

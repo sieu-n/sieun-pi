@@ -41,9 +41,12 @@ export const SEARCH_SETTINGS = {
  * 60 s apart kept Meilisearch indexing 43 to 53 min of each hour from 15:00Z to 21:00Z 12-04, when agents wrote 8,000 to 20,600 new entries
  * an hour (p581). With 1.8 million documents a batch rebuilt the word fst (8 s) and the word prefix tables (20 s) whatever its size: one
  * document took 13 s at the median, 200 to 400 took 50 s and 400 to 800 took 53 s (~/work/p581-meili-load). Five minutes apart, an hour
- * holds 12 batches instead of 60; a send of more than one page of a box's rows still goes at once (`readBox`).
+ * holds 12 batches instead of 60; a send of more than one page of a box's rows still goes at once (`readBox`). Five minutes apart still kept
+ * it indexing 12 to 14 min of an hour, at 45 to 78 s a batch whether it held 52 documents or 2,296, so they are ten minutes apart. A
+ * document that waits is left out of Meilisearch's answer by id only while Meilisearch may hold a copy (`mayHold`): a filter naming 3,500
+ * ids took Meilisearch 77 ms at the median against 50 ms with none on 12-04.
  */
-export const SEND_SPACING_MS = 5 * 60_000;
+export const SEND_SPACING_MS = 10 * 60_000;
 /** Another box's index is read this often; its rows wait in memory for the next send. */
 const PULL_SPACING_MS = 5_000;
 /**
@@ -344,7 +347,8 @@ export function docMatches(doc: SearchDoc, words: readonly string[]): number {
  * says whether Meilisearch held a document of this id before that send: `true` once a fetch found one, `false` once a fetch found none,
  * and unset until one asked. A relevance search ranks a held document by Meilisearch's copy and every other one by the engine's rule.
  */
-type Pending = { doc: SearchDoc | null; task?: number; held?: boolean };
+/** `sending` marks a document from the moment its send leaves, before Meilisearch answers with its `task`. */
+type Pending = { doc: SearchDoc | null; task?: number; held?: boolean; sending?: true };
 
 /** The engine's rule for the hits Meilisearch does not rank: tier, then how often the words occur, then newest first. */
 type Ranked = { doc: SearchDoc; score: number };
@@ -915,7 +919,7 @@ export class SearchEngine {
     // A document `pending` holds already stays there in its merged form, so memory never shows an older copy than Meilisearch.
     for (const doc of merged) {
       const was = this.pending.get(doc.id);
-      if (opts.hold || was) this.pending.set(doc.id, { doc, held: looked.get(doc.id) ?? opts.held?.get(doc.id) ?? was?.held });
+      if (opts.hold || was) this.pending.set(doc.id, { doc, held: looked.get(doc.id) ?? opts.held?.get(doc.id) ?? was?.held, sending: true });
     }
     const tasks: number[] = [];
     for (let at = 0; at < merged.length;) {
@@ -1266,6 +1270,12 @@ export class SearchEngine {
       return { docs: ranked.slice(0, opts.limit).map(m => m.doc), total: fresh.length };
     }
     const pendingIds = [...this.pending.keys()];
+    // A waiting document Meilisearch holds no copy of and that no send carried cannot be in its answer, so the filter leaves it unnamed.
+    const mayHold = (id: string) => {
+      const waiting = this.pending.get(id);
+      return !waiting || waiting.held !== false || waiting.sending === true;
+    };
+    const outIds = pendingIds.filter(mayHold);
     const noteFilter = (filter: string) => {
       if (split) {
         split.pending = pendingIds.length;
@@ -1276,7 +1286,7 @@ export class SearchEngine {
     const ask = (filter: string, hitsPerPage: number, sort?: string[], attributesToRetrieve?: string[]) =>
       this.meili.search<SearchDoc>(SEARCH_INDEX, { q, filter, page: 1, hitsPerPage, matchingStrategy: "all", ...(sort ? { sort } : {}), ...(attributesToRetrieve ? { attributesToRetrieve } : {}) });
     if (opts.sort === "recent") {
-      const filter = filterText(pendingIds.length ? and(where, not(isIn("id", pendingIds))) : where);
+      const filter = filterText(outIds.length ? and(where, not(isIn("id", outIds))) : where);
       noteFilter(filter);
       const answer = await ask(filter, opts.limit, ["at:desc"]);
       took("meili");
@@ -1296,9 +1306,9 @@ export class SearchEngine {
     // A pending document that no longer matches leaves Meilisearch's answer now, as it will once indexed. A matching pending document whose
     // copy in Meilisearch no longer matches is out of that answer already, so the pending documents that match nowhere are named. So is
     // every fresh document with no copy there: the send in flight may land it in Meilisearch while this search counts it from memory (c191).
-    const elsewhere = pendingIds.filter(id => !freshIds.has(id));
+    const elsewhere = outIds.filter(id => !freshIds.has(id));
     const filterOut = (unheld: readonly string[]) => {
-      const out = [...new Set([...elsewhere, ...(kept ?? []), ...unheld])];
+      const out = [...new Set([...elsewhere, ...(kept ?? []), ...unheld.filter(mayHold)])];
       return filterText(out.length ? and(where, not(isIn("id", out))) : where);
     };
     const answerOut = (unheld: readonly string[]) =>
@@ -1314,6 +1324,8 @@ export class SearchEngine {
     // matches it, unless its send or the start already said (`putDocs`), and only the held ones are matched.
     const known = ids.filter(id => records.get(id)!.held === true);
     const unknown = ids.filter(id => records.get(id)!.held === undefined);
+    // The fetch that asks about them asks about the waiting documents that do not match too, so the next search's filter leaves out the new ones.
+    const unsentUnknown = pendingIds.filter(id => !freshIds.has(id) && this.pending.get(id)!.held === undefined && !this.pending.get(id)!.sending);
     const guess = loose();
     noteFilter(filterOut(guess));
     const first = answerOut(guess);
@@ -1321,11 +1333,15 @@ export class SearchEngine {
     // A document of `since` that Meilisearch indexed after the first page left memory, so it is read back by id.
     const gone = (kept ?? []).filter(id => !freshIds.has(id) && !this.pending.has(id));
     const [found, matchedKnown, back] = await Promise.all([
-      this.meili.fetch<{ id: string }>(SEARCH_INDEX, unknown, ["id"]).then(docs => new Set(docs.map(doc => doc.id))),
+      this.meili.fetch<{ id: string }>(SEARCH_INDEX, [...unknown, ...unsentUnknown], ["id"]).then(docs => new Set(docs.map(doc => doc.id))),
       matching(known),
       gone.length ? this.meili.fetch<SearchDoc>(SEARCH_INDEX, gone) : [],
     ]);
     for (const id of unknown) records.get(id)!.held = found.has(id);
+    for (const id of unsentUnknown) {
+      const waiting = this.pending.get(id);
+      if (waiting && waiting.held === undefined && !waiting.sending) waiting.held = found.has(id);
+    }
     // A document just learned to be held, such as a post edited a moment ago, is matched now and the answer asked again without it left out.
     const learned = unknown.filter(id => found.has(id));
     const matched = new Set([...matchedKnown, ...(await matching(learned))]);
