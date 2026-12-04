@@ -1,12 +1,14 @@
 // Guards p661 (10-31): a Mac job's Chrome driver ran 2 days on us-metal02 after its job ended, so d2 stops a process only when its own env or its
 // group names a session that ended over 1 h ago, and lists a group with no owner without signalling it.
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { ENDED_FOR_MS, KILL_AFTER_MS, REAP_EVERY_MS, type Group, type ProcRow, type Verdict, containerGroups, decide, describe, groupProcesses, hostMatcher, kernelScopes, leftParent, missedByReaper, ownerOf, piThreadRow, readUnitHolds, readVerdicts, reader, stopGroups, unitFileNames, unitOf, verdict } from "../src/orphan-reaper.ts";
+import { ENDED_FOR_MS, KILL_AFTER_MS, REAP_EVERY_MS, type Group, type ProcRow, type Verdict, containerGroups, decide, describe, groupProcesses, hostMatcher, kernelScopes, leftParent, missedByReaper, ownerOf, piThreadRow, readUnitHolds, readVerdicts, reader, remotePiJob, stopGroups, unitFileNames, unitOf, verdict } from "../src/orphan-reaper.ts";
 
 const JOB = "01a183f7-0a0b-725c-984d-d59f150e6420";
 const LIVE = "01a190a3-1b2e-74ad-88ca-f217e0f956a8";
@@ -504,4 +506,50 @@ test("a container's labels name the pi-host job that started it", () => {
     ["p224-rig", [{ session: thread, host: "us-metal02", job: { jobs: [5469], outlives: false } }]],
     ["kept-rig", [{ session: thread, host: "us-metal02", job: { jobs: [5469], outlives: true } }]],
   ]);
+});
+
+// 12-05: three box Chrome runners that Mac jobs of the designer's thread started here over ssh ran up to 56 h after both jobs were removed.
+// Their owner was a Mac pi-host job, which has no transcript, so the reaper read it as unknown and held it.
+test("a Mac job's leftover on this box is judged by its job on the Mac, and stops an hour after the job was removed", async () => {
+  const thread = "4f9dad47-ee36-446b-a689-7611335e0354";
+  const box = (pid: number, job: number) => row(pid, 1, "node box.mjs", { lcSession: `${thread}@Sieuns-MacBook-Pro`, lcJob: `${thread}:${job}`, sshFrom: "100.66.173.18" });
+  const groups = group([box(200, 18480), box(300, 18444)]);
+  assert.deepEqual(groups.map(entry => entry.owners), [[{ session: thread, host: "mac", job: { jobs: [18480], outlives: false } }], [{ session: thread, host: "mac", job: { jobs: [18444], outlives: false } }]]);
+  const now = 20_000_000;
+  const asked: string[] = [];
+  const verdicts = await readVerdicts(groups, { here: "us-metal02", home: "/nonexistent", dataDir: "/nonexistent/chat", now, remote: async () => "",
+    list: async () => JSON.stringify({ sessions: [] }), piThread: async () => null,
+    piJob: async (id, jobs, outlives, host) => {
+      asked.push(`${host}:${id}:${jobs.join("/")}`);
+      return jobs[0] === 18480 ? { state: "ended", at: now - 2 * ENDED_FOR_MS, why: "job 18480 was removed" } : { state: "live", why: "job 18444 has a pi.tool task that is not over" };
+    } });
+  assert.deepEqual(asked, [`mac:${thread}:18480`, `mac:${thread}:18444`]);
+  const decision = decide(groups, verdicts, now);
+  assert.deepEqual(decision.stop.map(entry => entry.root), [200]);
+  assert.deepEqual(decision.held.map(entry => entry.group.root), [300]);
+});
+
+test("remotePiJob runs pi-job-state.ts on the job's box and reads its line", async () => {
+  const home = await mkdtemp(join(tmpdir(), "orphan-reaper-remote-job-"));
+  try {
+    const thread = "4f9dad47-ee36-446b-a689-7611335e0354";
+    const threads = join(home, ".prime/agent/pi-host/durable/threads");
+    await mkdir(threads, { recursive: true });
+    await mkdir(join(home, ".prime/agent/extensions"), { recursive: true });
+    await symlink(dirname(dirname(fileURLToPath(import.meta.url))), join(home, ".prime/agent/extensions/user-history"));
+    const db = new DatabaseSync(join(threads, `${thread}.sqlite`));
+    db.exec(`CREATE TABLE conversations (id INTEGER PRIMARY KEY, owner_conversation_id INTEGER, owner_task_id INTEGER, record TEXT NOT NULL);
+      CREATE TABLE documents (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, family INTEGER NOT NULL, key_value TEXT NOT NULL, scope_kind TEXT NOT NULL, owner_id INTEGER NOT NULL, created_at INTEGER NOT NULL, retired_at INTEGER, record TEXT NOT NULL);
+      CREATE TABLE document_revisions (document_id INTEGER NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, version INTEGER NOT NULL, content TEXT NOT NULL, PRIMARY KEY (document_id, seq));
+      CREATE TABLE tasks (id INTEGER PRIMARY KEY, conversation_id INTEGER NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, abort_requested INTEGER NOT NULL, background INTEGER NOT NULL, record TEXT NOT NULL);
+      CREATE TABLE entries (id INTEGER PRIMARY KEY, conversation_id INTEGER NOT NULL, head INTEGER, commit_seq INTEGER NOT NULL, record TEXT NOT NULL);
+      INSERT INTO documents VALUES (1, '"rlm.child"', 0, '""', 'conversation', 18480, 0, NULL, '{}');`);
+    db.prepare("INSERT INTO document_revisions VALUES (1, 1, 'base', 1, ?)").run(JSON.stringify({ status: "cancelled", endedAt: 1_796_276_516_158, deleted: true }));
+    db.close();
+    const remote = (command: string) => new Promise<string>((resolve, reject) => execFile("sh", ["-c", command], { env: { ...process.env, HOME: home, SHELL: "/bin/sh" } },
+      (error, stdout, stderr) => (error ? reject(new Error(`${error.message}: ${stderr}`)) : resolve(stdout))));
+    assert.deepEqual(await remotePiJob(remote, thread, [18480], false), { state: "ended", at: 1_796_276_516_158, why: "job 18480 was removed" });
+    assert.equal(await remotePiJob(remote, thread, [18444], false), null, "a job with no record");
+    await assert.rejects(remotePiJob(remote, "not-a-thread; rm -rf ~", [1], false), /not a job tag/);
+  } finally { await rm(home, { recursive: true, force: true }); }
 });

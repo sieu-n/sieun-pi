@@ -345,10 +345,10 @@ async function dirSession(dir: string, home: string): Promise<{ session: string;
 /** `list` prints a host's `prime-agent list --json` (the sessions its daemon holds), `remote` runs a shell command on another host. */
 /** `piThread` reads a pi-host thread's row from its durable index, null when no thread has that id. */
 /** `archived` reads whether a saved session file is archived (session-file-end.ts), null when it does not read. */
-/** `piJob` reads whether the jobs of a pi-host thread on this box still work (`pi-job.ts` `piJobState`), null when the thread's file or a job's record is missing. */
+/** `piJob` reads whether the jobs of a pi-host thread still work (`pi-job.ts` `piJobState`), on this box or on `host`, null when the thread's file or a job's record is missing. */
 export interface ReadContext { here: string; home: string; dataDir: string; now: number; list: (host: string) => Promise<string>; remote: (host: string, command: string) => Promise<string>;
   piThread: (id: string) => Promise<PiThread | null>; archived?: (file: string) => boolean | null;
-  piJob?: (thread: string, jobs: readonly number[], outlives: boolean) => Promise<PiJobState | null>;
+  piJob?: (thread: string, jobs: readonly number[], outlives: boolean, host?: string) => Promise<PiJobState | null>;
   /** Whether a pi-host thread that is itself a job still works (`pi-job.ts` `piRootJobState`); null for any other thread. */
   piRootJob?: (thread: string) => Promise<PiJobState | null> }
 export interface PiThread { archived: boolean; updatedAt: number }
@@ -408,7 +408,7 @@ export async function readVerdicts(groups: Group[], context: ReadContext, read: 
       facts = await boxFacts(found, owner.dir, context, read);
     } else {
       if (verdicts.has(ownerKey(owner))) continue;
-      const job = owner.job && owner.host === context.here ? await jobVerdict(owner, context) : null;
+      const job = await jobVerdict(owner, context);
       if (job) { verdicts.set(ownerKey(owner), job); continue; }
       try { facts = owner.host === context.here ? await boxFactsById(owner.session, context, read, owner.outlives === true) : await remoteFacts(owner, context, read); }
       catch (error) { verdicts.set(ownerKey(owner), { state: "unreachable", why: `${owner.host} did not answer: ${error instanceof Error ? error.message.slice(0, 160) : String(error)}` }); continue; }
@@ -419,12 +419,15 @@ export async function readVerdicts(groups: Group[], context: ReadContext, read: 
 }
 
 /**
- * The verdict of a unit a pi-host job on this box started: ended with its archived thread, else as its jobs read (`pi-job.ts`). Null when
- * the thread or a job is not found or does not read, and the unit is then judged by its thread, which holds it.
+ * The verdict of a unit a pi-host job started: ended with its archived thread, else as its jobs read (`pi-job.ts`). Null when the thread or a
+ * job is not found or does not read, and the unit is then judged by its thread, which holds it. A job on another box, such as a Mac job's box
+ * Chrome here, is read from its thread file there (`remotePiJob`), since its thread has no transcript: on 12-05 three box runners of two Mac
+ * jobs removed 2 days before still ran here, each read as unknown, "no transcript of it was found".
  */
 async function jobVerdict(owner: Owner, context: ReadContext): Promise<Verdict | null> {
   if (!owner.job || !context.piJob) return null;
   try {
+    if (owner.host !== context.here) return await context.piJob(owner.session, owner.job.jobs, owner.job.outlives, owner.host);
     const thread = await context.piThread(owner.session);
     if (!thread) return null;
     if (thread.archived) return { state: "ended", at: thread.updatedAt, why: "its thread is archived" };
@@ -651,12 +654,26 @@ export async function readOrphans(context: ReadContext, hostOf: (address: string
     stop: decision.stop, held: decision.held, unknown, verdicts, listFailure: read.failure(), groups: groups.length } };
 }
 
+/**
+ * `piJobState` of a job whose thread lives on another box, run there by `scripts/pi-job-state.ts` from that box's user-history extension.
+ * The login shell finds node, which is on no non-login PATH on the Mac. Null when the script printed null; a failed run throws.
+ */
+export async function remotePiJob(remote: (command: string) => Promise<string>, thread: string, jobs: readonly number[], outlives: boolean): Promise<PiJobState | null> {
+  const tag = parseJobTag(`${thread}:${jobs.join("/")}`);
+  if (!tag) throw new Error(`not a job tag: ${thread}:${jobs.join("/")}`);
+  const out = await remote(`"$SHELL" -lc 'node ~/.prime/agent/extensions/user-history/scripts/pi-job-state.ts ${tag.thread} ${tag.jobs.join("/")} ${outlives ? 1 : 0}'`);
+  const state = JSON.parse(out.trim().split("\n").at(-1) ?? "") as PiJobState | null;
+  if (state !== null && state.state !== "live" && state.state !== "ended") throw new Error(`pi-job-state.ts printed ${out.slice(0, 200)}`);
+  return state;
+}
+
 /** The box's own Prime is `prime-agent` on PATH; another box's wrapper is not on its ssh PATH, so it runs by its install path there. */
 export const defaultContext = (here: string, now: number): ReadContext => {
   const remote = (host: string, command: string): Promise<string> => run("ssh", ["-o", "BatchMode=yes", host, command]);
   return { here, home: homedir(), dataDir: join(homedir(), ".prime", "agent", "browser-chat"), now, remote, piThread: async id => piThreadRow(join(homedir(), ".prime", "agent", "pi-host", "durable", "index.sqlite"), id),
-    piJob: async (thread, jobs, outlives) => {
-      const state = piJobState(join(homedir(), ".prime", "agent", "pi-host", "durable", "threads", `${thread}.sqlite`), jobs, outlives);
+    piJob: async (thread, jobs, outlives, host = here) => {
+      const state = host === here ? piJobState(join(homedir(), ".prime", "agent", "pi-host", "durable", "threads", `${thread}.sqlite`), jobs, outlives)
+        : await remotePiJob(command => remote(host, command), thread, jobs, outlives);
       return state?.state === "ended" && !/was removed/.test(state.why) ? await wakeHeld(thread, jobs) ?? state : state;
     },
     piRootJob: async thread => {
