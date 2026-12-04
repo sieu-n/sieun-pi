@@ -59,6 +59,18 @@ test("a kept record stays out of the work block when each record it took in was 
   assert.equal(ledgerPrompt(ledger, brief), null);
 });
 
+// d10 on 12-04: c31 showed in vent's work block only because c221, retired on 11-13, was folded into it.
+test("a retired record folded into a kept record does not bring the kept record into the work block", () => {
+  const ledger: Ledger = { corrections: [rule("c31"), rule("c221"), rule("c61")] };
+  applyCorrection(ledger, parseCorrectionCall({ id: "c221", status: "retired" }), CHAT, AT);
+  applyCorrection(ledger, parseCorrectionCall({ id: "c221", mergeInto: "c31" }), CHAT, AT);
+  applyCorrection(ledger, parseCorrectionCall({ id: "c31", status: "active" }), CHAT, AT);
+  assert.equal(ledger.corrections.find(entry => entry.id === "c31")!.mergedFrom?.[0]?.status, "retired");
+  const brief = new Set(["c31"]);
+  assert.deepEqual(shown(ledgerPrompt(ledger, brief)), ["c61"]);
+  assert.deepEqual(shown(ledgerPrompt(ledger, new Set())), ["c31", "c61"]);
+});
+
 // d10 on 12-02: a work thread's role text cites c234, which c207 took in, so the block held c207 though the text it reads states it.
 test("a brief that names a merged id holds the kept record, in the work block and in the update notice", () => {
   const ledger: Ledger = { corrections: [rule("c207"), rule("c234"), rule("c61")] };

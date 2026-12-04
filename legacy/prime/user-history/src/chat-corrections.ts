@@ -400,11 +400,12 @@ export const READ_RULE = "Read one in full with board.corrections(\"c12\") in Py
  * (`shortLine`), with no count cut (owner 10-18: every arbitrary limit is a soft cap). A reopened rule always shows, and so does a rule
  * that took in a record this block would show: in p467's planned merge, c72 takes in c71 and c100, so without this a work thread would
  * lose 11 lines across 8 kept records that the brief names or code holds. The brief names a kept record also by an id a merge folded into
- * it (`namesRule`): a work thread's role text cites c234, which c207 took in. Null with none.
+ * it (`namesRule`): a work thread's role text cites c234, which c207 took in. A retired folded record brings in nothing: on 12-04 (d10)
+ * c31 showed in vent's work block only through c221, retired on 11-13, though its guidance line already cites c31. Null with none.
  */
 export function ledgerPrompt(ledger: Ledger, brief: ReadonlySet<string>): string | null {
   const shows = (record: Pick<Correction, "id" | "status" | "enforcedBy" | "ref">, named: boolean): boolean => record.status === "reopened" || !(named || landed(record));
-  const shown = liveRules(ledger).filter(entry => shows(entry, namesRule(brief, entry)) || (entry.mergedFrom ?? []).some(record => shows(record, brief.has(record.id))));
+  const shown = liveRules(ledger).filter(entry => shows(entry, namesRule(brief, entry)) || (entry.mergedFrom ?? []).some(record => record.status !== "retired" && shows(record, brief.has(record.id))));
   if (!shown.length) return null;
   return [`[corrections] The owner's corrections in force, live from the ledger. ${READ_RULE}`, ...shown.map(shortLine)].join("\n");
 }
