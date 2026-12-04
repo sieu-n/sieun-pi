@@ -99,7 +99,7 @@ const RULE_13 = [
   "    | How is it set up, what is this, where is it | the real thing, so read the code or the config or run a query, a log or an API call. |",
   "    | Think, research, audit or propose | what exists and how much it is used, so read the code or the config, run a query, a log or an API call, or search the web. |",
   "    | Write or fix a page | the page written by a job of its own. |",
-  "    | A rule, a correction or a complaint | the rule written down with `correction_add`. |",
+  "    | A rule, a correction or a complaint | the rule written down with `correction_add` or in the skill or AGENTS.md that holds the rule. |",
   "",
   "14. The next rule.",
 ].join("\n");
@@ -150,6 +150,18 @@ test("a part's names are alternatives, parts split on the semicolon only, and a 
   assert.deepEqual(small.marks.get("a query, a log or an API call"), ["select ", "curl ", "journalctl"], "a mark name holds commas, and a word keeps its trailing space");
   const loose = parseDefinition(SMALL.replace("`search_history`", "`history`"));
   assert.deepEqual(unmarked(loose), ["past: `history`"]);
+});
+
+test("a Marks word joined with \" & \" counts only when one call holds every part: a rule written into a skill, not a skill read", () => {
+  const live = parseDefinition(readFileSync(DEFINITION_FILE, "utf8"));
+  const written = mark(live, "rule", "the skill or AGENTS.md that holds the rule");
+  const edit = "path='.agents/skills/workflows/virev-design/SKILL.md'\nawait edit(path=path, old_str=old, new_str=new)";
+  assert.ok(callMatches(written, call("ipython", edit)), "#1128-api-portal-v2-dev p355: API portal's job wrote his rule into virev-design");
+  assert.ok(callMatches(written, call("bash", "node scripts/repo/agent/commit.mjs -m 'docs(virev-design): rule' .agents/skills/workflows/virev-design/SKILL.md")));
+  assert.ok(callMatches(written, call("edit", "{\"path\":\"/home/sieun/src/sieun-pi/skills/sw-factory/SKILL.md\",\"edits\":[]}")));
+  assert.ok(!callMatches(written, call("ipython", "print(open('.agents/skills/workflows/virev-design/SKILL.md').read())")), "a read of the skill writes no rule");
+  assert.ok(!callMatches(written, call("ipython", "await edit(path='apps/web/src/routes/+page.svelte', old_str=a, new_str=b)")), "an edit outside a skill writes no rule");
+  assert.ok(callMatches(mark(live, "rule", "correction_add"), call("correction_add", "{}")));
 });
 
 test("the table for rule 13 leaves out skills and kinds not in the rule, and prints a Marks name as plain words", () => {

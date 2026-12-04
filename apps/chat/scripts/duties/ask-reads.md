@@ -125,9 +125,9 @@ He states a rule, a preference, a correction or a complaint about how the agent 
 - "slop slop slop slop blocks of text" (#dev-api-portal p33, 11-26)
 - "ㅇㅇ 자연스럽게 조절한다면 맞아. *cap 이딴거 절대절대 코드로 bloated logic 구현하지마" (#1124-cost-management p4, 11-24)
 
-Before the answer: the rule written down with `correction_add`.
+Before the answer: the rule written down with `correction_add` or in `the skill or AGENTS.md that holds the rule`.
 Not firm yet: the skill `refine-harness`.
-From: c86, c81.
+From: c86, c81. The refine-harness skill puts a rule about one repo's code, screens or copy in that repo's skill or AGENTS.md, as API portal wrote his "Brief 이런 slop 금지" (#1128-api-portal-v2-dev p355, 12-03) into the virev-design skill.
 
 ## Where the right number lives
 
@@ -138,7 +138,7 @@ A read that happens can still read the wrong place. On 11-30 three fresh agents 
 
 ## Marks
 
-A mark is what a session's transcript shows when the read happened. A skill name counts when a tool call reads its SKILL.md or one of its files, or runs `read-skill` on it, and gets the text back. It also counts when `read-skill` printed it whole after the repo skill it was run on, as `workflows/virev-design` prints `frontend-design` and `workflows/frontend-implementation` prints `modern-web-guidance` since p548 (12-03). A tool name counts when the tool is called. A path or address in backticks above, such as `/dev/design`, counts when a call that is no message and no job brief holds it. Every other name is listed below with the words the check looks for in a call's name, code or arguments, where `tool:read` means a call of the tool named read. The words are candidates: a miss names the read, and the agent or a person decides.
+A mark is what a session's transcript shows when the read happened. A skill name counts when a tool call reads its SKILL.md or one of its files, or runs `read-skill` on it, and gets the text back. It also counts when `read-skill` printed it whole after the repo skill it was run on, as `workflows/virev-design` prints `frontend-design` and `workflows/frontend-implementation` prints `modern-web-guidance` since p548 (12-03). A tool name counts when the tool is called. A path or address in backticks above, such as `/dev/design`, counts when a call that is no message and no job brief holds it. Every other name is listed below with the words the check looks for in a call's name, code or arguments, where `tool:read` means a call of the tool named read. A word that joins parts with ` & ` counts only when one call holds every part, so a skill path counts there only beside a write. The words are candidates: a miss names the read, and the agent or a person decides.
 
 - `open the screenshot file`: built in, an image came into the model's context through attach_image or a read of an image file.
 - `open the page in a browser`: aside_browser, open_tab, goto(, snapshot(, screenshot(, playwright, puppeteer
@@ -147,3 +147,4 @@ A mark is what a session's transcript shows when the read happened. A skill name
 - `search the web`: websearch, aside_browser, open_tab, goto(, curl http
 - `the room's posts`: chat.sqlite, /api/search, /posts, pi-history, durable/threads, tool:read_post
 - `a job of its own`: rlm.spawn, tool:subagent
+- `the skill or AGENTS.md that holds the rule`: skills/ & edit(, skills/ & write(, skills/ & tool:edit, skills/ & tool:write, skills/ & commit, skills/ & apply_patch, agents.md & edit(, agents.md & write(, agents.md & tool:edit, agents.md & tool:write, agents.md & commit, agents.md & apply_patch, sw skills , harness.create_skill, harness.update_skill

@@ -5,7 +5,8 @@
  * `Before the answer` line, and a Marks section with the words a transcript shows for each read. This file holds no second copy of the
  * kinds, the reads or the mark words. Three things are built in: a skill name (a call that reads the skill's files and gets over 1,000
  * characters back), a tool name (a call of that tool) and the mark whose Marks line starts with "built in" (an image came back in a tool
- * result). A backticked name with a `/`, a `.` or a port and no Marks line is an address, which counts in any call that is no message, no job brief
+ * result). A Marks word that joins words with " & " counts only when the call holds every one of them, such as a skill path and a write. A
+ * backticked name with a `/`, a `.` or a port and no Marks line is an address, which counts in any call that is no message, no job brief
  * and no post. A port alone, such as `:5184`, counts only where a page is opened: with a path after it that is no `/api/`, or in a call that
  * drives a browser. Any other name has no mark: the helper prints it and exits 1.
  *
@@ -293,7 +294,8 @@ export function callMatches(mark: Mark, call: Call, addresses: readonly string[]
     }
     case "words": {
       const hay = haystack(call).toLowerCase();
-      return mark.words.some(word => (word.startsWith("tool:") ? call.name === word.slice(5).trim() : hay.includes(word.toLowerCase())));
+      const holds = (word: string): boolean => (word.startsWith("tool:") ? call.name === word.slice(5).trim() : hay.includes(word.toLowerCase()));
+      return mark.words.some(word => word.split(" & ").every(holds));
     }
   }
 }
