@@ -13,7 +13,10 @@ file's reading follows fileSlotPark in legacy/prime/user-history/src/slot-park.t
 a provider_quota_park or a pi-pool-queue entry is a wait, and any other assistant message, a provider_quota_resume or an archive for a reason
 other than the daemon's own (idle_unload, daemon_shutdown, update_discarded) ends it.
 
-The prelude in kernel-guard.ts runs this file once per kernel. A Python with no rlm package skips the install.
+The prelude in kernel-guard.ts runs this file once per kernel. A Python with no rlm package skips the install. An rlm package whose
+dataclasses lack a field this file sets (`NEEDS`) gets no install and one line on the kernel's stderr, and tests/test_kernel_park.py fails
+on it for both packages a kernel loads: Prime's and pi-rlm's (packages/pi-rlm/python/src/rlm). Until 12-05 pi-rlm's lacked `resume_at` and
+`RLMChildResult.activity`, so every call here raised TypeError and a bare except hid it in each pi-host kernel.
 """
 
 import dataclasses
@@ -23,6 +26,7 @@ import importlib
 import json
 import os
 import re
+import sys
 
 try:
     m = importlib.import_module("rlm")
@@ -33,7 +37,19 @@ SLOT_ERROR = re.compile(r"pi-pool: this (?:run|session) waits for (?:a working s
 NOT_A_STOP = {"idle_unload", "daemon_shutdown", "update_discarded"}
 TAILS = (256 * 1024, 4 * 1024 * 1024, None)
 MARKS = ('"assistant"', "provider_quota_", "pi-pool-queue", '"session_state"')
+NEEDS = {"RLMSubagentActivity": ("kind", "waiting_for", "waiting_since", "resume_at"), "RLMSubagent": ("status", "activity"),
+         "RLMChildResult": ("status", "settled", "error", "activity")}
 _cache = {}
+
+
+def missing(module):
+    """The `Class.field` names this file sets that the module's dataclasses lack, empty when it can install."""
+    out = []
+    for name, fields in NEEDS.items():
+        cls = getattr(module, name, None)
+        have = {f.name for f in dataclasses.fields(cls)} if cls is not None and dataclasses.is_dataclass(cls) else set()
+        out += [f"{name}.{field}" for field in fields if field not in have]
+    return out
 
 
 def epoch_ms(value):
@@ -146,19 +162,23 @@ def session_file(row):
 
 
 def waiting(row):
-    """The child's open wait as an RLMSubagentActivity, or None. A read that fails leaves the host's row as it is."""
+    """The child's open wait as an RLMSubagentActivity, or None. A session file that cannot be read leaves the host's row as it is."""
     try:
         path = session_file(row)
         wait = file_wait(path) if path else None
-        if wait is None:
-            return None
-        return m.RLMSubagentActivity(kind="waiting", waiting_for=wait["waiting_for"], waiting_since=wait["waiting_since"], resume_at=wait["resume_at"])
-    except Exception:
+    except (OSError, ValueError):
         return None
+    if wait is None:
+        return None
+    return m.RLMSubagentActivity(kind="waiting", waiting_for=wait["waiting_for"], waiting_since=wait["waiting_since"], resume_at=wait["resume_at"])
 
 
 def install():
     if m is None or getattr(m.list_subagents, "global_rules_kernel_park", False):
+        return
+    lacks = missing(m)
+    if lacks:
+        print(f"global-rules: the kernel park view is off, {m.__file__} lacks {', '.join(lacks)}", file=sys.stderr)
         return
     original_list, original_collect = m.list_subagents, m.collect
 

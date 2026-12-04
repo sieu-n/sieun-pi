@@ -12,7 +12,7 @@ import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, 
 import { createModels } from "@earendil-works/pi-ai/models";
 import { durableSettings, SLOT_HANDLE_ID, SLOT_OPEN_TEXT, TURN_HANDLE_ID } from "@sieun-pi/pi-pool/durable";
 import { childWakes } from "../../src/durable/children.ts";
-import { LiveTasks, readsWakes, waitsForPool, type LiveTask } from "../../src/durable/pool-wait.ts";
+import { LiveTasks, poolWaitOf, readsWakes, waitsForPool, type LiveTask } from "../../src/durable/pool-wait.ts";
 import { DurableThreads, type DurableEvent } from "../../src/durable/threads.ts";
 import { MODEL, textOf } from "./crash-scenario.ts";
 
@@ -61,6 +61,26 @@ test("only a delivery held for a wake that has slept once reads wakes", () => {
   assert.equal(live.onlyWaits, true, "a wake read alone is no run");
   live.note(deliver("running", { phase: "report", child: 2 }));
   assert.equal(live.onlyWaits, false, "the wake went out and the delivery reports");
+});
+
+test("a waiting generation gives its conversation's pool wait as the parent's rlm.list_subagents shows it (p574)", () => {
+  const at = (id: number, conversationId: number, status: string, checkpoint: unknown, startedAt = 1_000): LiveTask => ({ ...generation(id, status, checkpoint), conversationId, startedAt });
+  const slotAt = { phase: "poll", handle: { id: SLOT_HANDLE_ID, data: { retryAt: 1_796_411_000.5 } } };
+  const turn = { phase: "poll", handle: { id: TURN_HANDLE_ID, data: { askedAt: 9_000, position: 3, total: 7 } } };
+  assert.deepEqual(poolWaitOf(at(1, 5, "sleeping", slotAt)), { waitingFor: "a pi-pool account slot", since: 1_000, resumeAt: 1_796_411_000_500 });
+  assert.deepEqual(poolWaitOf(at(1, 5, "sleeping", turn)), { waitingFor: "its turn in pi-pool's queue, place 3 of 7", since: 1_000 }, "the turn queue names no time, and since is not the last ask");
+  assert.deepEqual(poolWaitOf(at(1, 5, "sleeping", { phase: "poll", handle: { id: TURN_HANDLE_ID, data: { position: null, total: null } } })), { waitingFor: "its turn in pi-pool's queue", since: 1_000 });
+  assert.equal(poolWaitOf(at(1, 5, "running", { phase: "request" })), undefined);
+  const live = new LiveTasks();
+  live.note(at(20, 5, "sleeping", turn, 2_000));
+  live.note(at(21, 6, "sleeping", slotAt));
+  assert.equal(live.waitOf(5)?.since, 2_000);
+  assert.equal(live.waitOf(6)?.resumeAt, 1_796_411_000_500);
+  assert.equal(live.waitOf(7), undefined);
+  live.note(at(20, 5, "running", { phase: "request" }, 2_000));
+  assert.equal(live.waitOf(5), undefined, "the slot opened");
+  live.note(at(21, 6, "terminal", slotAt));
+  assert.equal(live.waitOf(6), undefined, "the generation ended");
 });
 
 test("a file's tasks read as only a pool wait until another task runs, and again once that task is over", () => {

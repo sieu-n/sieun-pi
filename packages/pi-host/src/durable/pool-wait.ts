@@ -21,7 +21,28 @@ import { SLOT_HANDLE_ID, TURN_HANDLE_ID } from "@sieun-pi/pi-pool/durable";
 export interface LiveTask {
   readonly id: number;
   readonly kind: string;
+  readonly conversationId?: number;
+  readonly startedAt?: number;
   readonly state: { readonly status: string; readonly checkpoint?: unknown };
+}
+
+/**
+ * What a conversation's turn waits for in pi-pool, in the fields of Prime's `RLMSubagentActivity` (kind "waiting"): `rlm.list_subagents`
+ * and `rlm.collect` give it to the parent (rlm.ts `row`). `since` is the generation's start, since each new ask moves the handle's
+ * `askedAt`; `resumeAt` is the slot time pi-pool named, which a place in the turn queue has none of.
+ */
+export interface PoolWait { readonly waitingFor: string; readonly since: number; readonly resumeAt?: number }
+
+/** The pool wait of a generation that `waitsForPool`, else undefined. */
+export function poolWaitOf(task: LiveTask): PoolWait | undefined {
+  if (!waitsForPool(task) || typeof task.startedAt !== "number") return undefined;
+  const handle = (task.state.checkpoint as { handle: { id: string; data?: { retryAt?: unknown; position?: unknown; total?: unknown } } }).handle;
+  const data = handle.data ?? {};
+  if (handle.id === SLOT_HANDLE_ID) {
+    return { waitingFor: "a pi-pool account slot", since: task.startedAt, ...(typeof data.retryAt === "number" ? { resumeAt: Math.round(data.retryAt * 1000) } : {}) };
+  }
+  const place = typeof data.position === "number" && typeof data.total === "number" ? `, place ${data.position} of ${data.total}` : "";
+  return { waitingFor: `its turn in pi-pool's queue${place}`, since: task.startedAt };
 }
 
 /** pi-durable's generation task (`generation.js`). */
@@ -49,6 +70,8 @@ type Part = "look" | "busy" | "parked";
 /** One thread file's tasks that are not over, each as its newest stored record reads. */
 export class LiveTasks {
   private readonly parts = new Map<number, Part>();
+  /** The pool wait of each generation that has one, by task id, with its conversation. */
+  private readonly waits = new Map<number, { conversation: number; wait: PoolWait }>();
   private looks = 0;
   private busy = 0;
 
@@ -57,6 +80,10 @@ export class LiveTasks {
     const was = this.parts.get(task.id);
     if (was === "look") this.looks--;
     else if (was === "busy") this.busy--;
+    const conversation = task.conversationId;
+    const wait = task.state.status === "terminal" ? undefined : poolWaitOf(task);
+    if (wait && conversation !== undefined) this.waits.set(task.id, { conversation, wait });
+    else this.waits.delete(task.id);
     const status = task.state.status;
     if (status === "terminal") {
       this.parts.delete(task.id);
@@ -74,5 +101,12 @@ export class LiveTasks {
    */
   get onlyWaits(): boolean {
     return this.looks > 0 && this.busy === 0;
+  }
+
+  /** The pool wait of the conversation's turn, the oldest when it holds more than one generation that waits. */
+  waitOf(conversation: number): PoolWait | undefined {
+    let out: PoolWait | undefined;
+    for (const held of this.waits.values()) if (held.conversation === conversation && (!out || held.wait.since < out.since)) out = held.wait;
+    return out;
   }
 }

@@ -46,6 +46,7 @@ class RLMSubagentActivity:
     tool_name: str | None = None
     waiting_for: str | None = None
     waiting_since: int | None = None
+    resume_at: int | None = None
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,7 @@ class RLMChildResult:
     duration_ms: int | None
     tool_use_count: int | None
     replied_since_task: bool | None
+    activity: RLMSubagentActivity | None = None
 
 
 def _spawn_handle_from_payload(payload: Any) -> RLMSpawnHandle:
@@ -281,10 +283,12 @@ def _optional_activity_field(payload: dict[str, Any], operation: str) -> RLMSuba
     waiting_for = value.get("waiting_for")
     if waiting_for is not None and not isinstance(waiting_for, str):
         raise RuntimeError(f"{operation} entry has invalid activity waiting_for")
-    waiting_since = value.get("waiting_since")
-    if waiting_since is not None and (isinstance(waiting_since, bool) or not isinstance(waiting_since, int)):
-        raise RuntimeError(f"{operation} entry has invalid activity waiting_since")
-    return RLMSubagentActivity(kind=kind, tool_name=tool_name, waiting_for=waiting_for, waiting_since=waiting_since)
+    times = {}
+    for field in ("waiting_since", "resume_at"):
+        times[field] = value.get(field)
+        if times[field] is not None and (isinstance(times[field], bool) or not isinstance(times[field], int)):
+            raise RuntimeError(f"{operation} entry has invalid activity {field}")
+    return RLMSubagentActivity(kind=kind, tool_name=tool_name, waiting_for=waiting_for, **times)
 
 
 def _subagent_from_payload(payload: Any, operation: str = "rlm.list_subagents") -> RLMSubagent:
@@ -393,6 +397,7 @@ def _child_result_from_payload(payload: Any) -> RLMChildResult:
         duration_ms=_optional_int("duration_ms"),
         tool_use_count=_optional_int("tool_use_count"),
         replied_since_task=replied,
+        activity=_optional_activity_field(payload, "rlm.collect"),
     )
 
 

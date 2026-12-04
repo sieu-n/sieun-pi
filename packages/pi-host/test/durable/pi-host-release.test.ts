@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { testPython } from "@sieun-pi/pi-rlm/test-helpers";
 import { DurableRlm } from "../../src/durable/rlm.ts";
+import { stablePath } from "../../src/durable/release-path.ts";
 import { cell, context, entriesOf, lastText, openThread, results, say } from "./rlm-rig.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-release-"));
@@ -54,10 +55,23 @@ after(async () => {
 
 const CHILD = [
   "import os, subprocess, sys",
-  "print([p for p in os.environ['PYTHONPATH'].split(os.pathsep) if 'pi-host' + os.sep + 'release-' in p])",
+  // A path into the pruned release; a --checks-only export, which current does not point at, keeps its own paths, which exist.
+  "print([p for p in os.environ['PYTHONPATH'].split(os.pathsep) if 'pi-host' + os.sep + 'release-' in p and not os.path.exists(p)])",
   "r = subprocess.run([sys.executable, '-c', 'import relskill; print(relskill.RELEASE)'], capture_output=True, text=True)",
   "print(r.returncode, r.stdout.strip(), r.stderr.strip()[-200:])",
 ].join("\n");
+
+test("a path in the release current points at goes through current, and a path in another release keeps its own folder", () => {
+  installRelease("ccccccc");
+  installRelease("ddddddd");
+  switchTo("ccccccc");
+  const rest = join("skills", "relskill", "SKILL.md");
+  assert.equal(stablePath(join(releaseDir("ccccccc"), rest)), join(share, "current", rest));
+  assert.equal(stablePath(join(releaseDir("ddddddd"), rest)), join(releaseDir("ddddddd"), rest), "a --checks-only export runs its own pi-rlm, not the live one");
+  switchTo("aaaaaaa");
+  rmSync(releaseDir("ccccccc"), { recursive: true, force: true });
+  rmSync(releaseDir("ddddddd"), { recursive: true, force: true });
+});
 
 test("a child Python of a kernel whose pi-host release was pruned still imports the release's skills, through pi-host/current", async () => {
   const thread = await openThread(join(dir, "threads", "t.sqlite"), "t", rlm, ({ messages }) => {

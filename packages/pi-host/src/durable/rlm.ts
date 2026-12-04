@@ -54,6 +54,7 @@ import { getGlobalHarnessStateDir } from "./vendor/prime-harness.ts";
 import { AgentMessageUnconfirmed, CHAT_URL_ENV, ChatApp, DEFAULT_CHAT_URL } from "./chat-app.ts";
 import { agentIdOf, artifactDirOf, childEnded, childWakes, childWork, closingThreads, DeliverTask, jobChain, RlmChildDoc, sessionOf, textOfMessage, type RlmChild } from "./children.ts";
 import { childTitle } from "./job-title.ts";
+import type { PoolWait } from "./pool-wait.ts";
 import { durableTool, loadPiExtension, type PiTool, type PiToolResult } from "./pi-extensions.ts";
 import { stopJobContainers, stopJobUnits, stopThreadContainers, stopThreadUnits, type JobEnd } from "./thread-units.ts";
 import { attachedPaths, noteOpened } from "./shots-opened.ts";
@@ -150,6 +151,8 @@ export interface RlmThread {
   releaseSlot?: (session: string) => Promise<void>;
   /** Records a model call that leaves no entry in the usage ledger; pi-host passes its index's `addUsage`. */
   recordUsage?: (row: UsageRow) => void;
+  /** What a conversation's turn waits for in pi-pool now; pi-host passes the open file's `LiveTasks.waitOf` (`pool-wait.ts`). */
+  poolWait?: (conversation: number) => Promise<PoolWait | undefined>;
   log?: (line: string) => void;
 }
 
@@ -1070,6 +1073,8 @@ export class DurableRlm {
   private async row(thread: RlmThread, child: { id: number; doc: Readonly<RlmChild> }): Promise<Record<string, unknown>> {
     const running = Boolean((await this.harnessOf(thread).snapshot(LiveDoc, child.id as ConversationId, context))?.run);
     const status = running ? "running" : child.doc.status === "error" ? "error" : child.doc.status === "running" ? "running" : "completed";
+    // A child whose turn waits for pi-pool lists as Prime lists it: running, with what it waits for since when, and pi-pool's slot time.
+    const wait = status === "running" ? await thread.poolWait?.(child.id) : undefined;
     return {
       rlm_child_id: child.doc.id,
       active_session_id: agentIdOf(thread.id, child.id),
@@ -1077,7 +1082,7 @@ export class DurableRlm {
       session_name: child.doc.name,
       session_dir: child.doc.sessionDir,
       status,
-      activity: null,
+      activity: wait ? { kind: "waiting", waiting_for: wait.waitingFor, waiting_since: wait.since, resume_at: wait.resumeAt ?? null } : null,
       tool_use_count: null,
       duration_ms: child.doc.endedAt && !running ? child.doc.endedAt - child.doc.createdAt : Date.now() - child.doc.createdAt,
       answer_preview: child.doc.answerPreview || null,
@@ -1102,7 +1107,7 @@ export class DurableRlm {
       return {
         rlm_child_id: c.doc.id, session_name: c.doc.name, session_dir: c.doc.sessionDir, status: row.status === "completed" ? c.doc.status : row.status,
         settled: await settled(c), answer_preview: c.doc.answerPreview || null, error: c.doc.error || null, duration_ms: row.duration_ms, tool_use_count: null,
-        replied_since_task: row.replied_since_task,
+        replied_since_task: row.replied_since_task, activity: row.activity,
       };
     }));
   }
