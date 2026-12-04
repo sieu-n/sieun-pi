@@ -292,3 +292,16 @@ test('a move is refused with 409 naming a page that names the file where the mov
 	assert.equal(file('archive/kept.csv'), CSV);
 	assert.equal(answers[2].status, 400);
 });
+
+test('a page written just before a move is repointed too', (t) => {
+	// On 2026-12-05 a live move missed a page written 9 s before it: the index's page list is a snapshot, while byPath is live.
+	const LATE = page('Late', '<p><img src="chart.png"></p>');
+	const { answers, file } = run(t, { 'index.html': page('Home', ''), 'exp/chart.png': PNG, 'exp/other.html': page('Other', '') }, [
+		['movePage', { rawPath: 'exp/other.html', to: 'exp/other2.html' }],
+		['commitPage', { rawPath: 'exp/late.html', content: LATE }],
+		['movePage', { rawPath: 'exp/chart.png', to: 'exp/sub/chart.png' }],
+	]);
+	assert.equal(answers[2].ok, true, answers[2].message);
+	assert.deepEqual(answers[2].relinked, ['exp/late.html']);
+	assert.ok(file('exp/late.html').includes('<img src="sub/chart.png">'));
+});

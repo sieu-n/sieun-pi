@@ -1242,13 +1242,16 @@ function relocate(from: string, to: string): void {
 
 /**
  * The pages that may name the file `rel`: a link or a tag's src that opens it, or its file name in the page's words. The index holds no
- * tag attributes in `searchText`, so `srcs` covers an `<img>` or `<wiki-figure>`, and the caller reads each page to decide.
+ * tag attributes in `searchText`, so `srcs` covers an `<img>` or `<wiki-figure>`, and the caller reads each page to decide. It reads the
+ * live `byPath`, because a snapshot's `pages` lacks a page written since that snapshot: on 2026-12-05 a live move missed a page written 9 s before it.
  */
 function pagesNaming(index: WikiIndex, rel: string): string[] {
 	const name = path.posix.basename(rel).toLowerCase();
-	return index.pages
-		.filter((page) => page.path !== rel && (page.links.includes(rel) || page.srcs?.includes(rel) || page.searchText.includes(name)))
-		.map((page) => page.path);
+	const pages: string[] = [];
+	for (const page of index.byPath.values()) {
+		if (page.path !== rel && (page.links.includes(rel) || page.srcs?.includes(rel) || page.searchText.includes(name))) pages.push(page.path);
+	}
+	return pages;
 }
 
 /** A page's bytes with every reference to the file `from` repointed to `to`, as moveFile lists them; a page with none comes back unchanged. */
