@@ -1,5 +1,5 @@
 {
- "_about": "Customer crawler-v3 routes (DM left out) and the /v1 operations that reach them, from the 2026-10-12 parity audit inventory (auto-sns-agent apps/llm-wiki/content/sessions/2026/10/12/2140-api-portal-crawler-parity/data/inventory.json). When a job adds a /v1 route for a crawler route, it adds the operation here as \"METHOD /v1/path\". byDesign names the board decision that keeps a route out of the portal. An entry ending in \" job\" is the operation in job mode (max_pages above 1), which is how the portal reaches the crawler jobs routes. Each env scores only the entries its own crawler openapi lists (crawler.virev.ai for prod, staging-crawler.virev.ai for staging), and an entry scores where that openapi lists its \"crawler\" path or one of its \"aliases\", the paths a rename replaced, so a renamed read is one entry that keeps its old /v1 operations beside the new ones and scores once on a crawler that serves either name or both (the 11-01 p1249 deploy and its alias release); an entry the grammar dropped with no crawler successor leaves the map once neither crawler openapi lists it, as the YouTube batch POSTs (now POST /v1/batch, auto-sns-agent 4f494781d9) and LinkedIn search/location (3203dd2d90, whose guest typeahead answers places with no names, crawler BLOCKERS[\"search_location\"]) did on 11-01. The old live Xiaohongshu and Douyin reads (discovery, profile, note, posts) are aliases of their op entries, and their old /v1 operations stay hidden from prod's docs (board s5, api portal vp p53), so they score nothing there. \"envs\" limits an entry to the envs it names.",
+ "_about": "Customer crawler-v3 routes (DM left out) and the /v1 operations that reach them, from the 2026-10-12 parity audit inventory (auto-sns-agent apps/llm-wiki/content/sessions/2026/10/12/2140-api-portal-crawler-parity/data/inventory.json). When a job adds a /v1 route for a crawler route, it adds the operation here as \"METHOD /v1/path\". byDesign names the board decision that keeps a route out of the portal. An entry ending in \" job\" is the operation in job mode (max_pages above 1), which is how the portal reaches the crawler jobs routes. Each env scores only the entries its own crawler openapi lists (crawler.virev.ai for prod, staging-crawler.virev.ai for staging), and an entry scores where that openapi lists its \"crawler\" path or one of its \"aliases\", the paths a rename replaced, so a renamed read is one entry that keeps its old /v1 operations beside the new ones and scores once on a crawler that serves either name or both (the 11-01 p1249 deploy and its alias release); an entry the grammar dropped with no crawler successor leaves the map once neither crawler openapi lists it, as the YouTube batch POSTs (now POST /v1/batch, auto-sns-agent 4f494781d9) and LinkedIn search/location (3203dd2d90, whose guest typeahead answers places with no names, crawler BLOCKERS[\"search_location\"]) did on 11-01. The old live Xiaohongshu and Douyin reads (discovery, profile, note, posts) are aliases of their op entries, and their old /v1 operations stay hidden from prod's docs (board s5, api portal vp p53), so they score nothing there. \"envs\" limits an entry to the envs it names. Since auto-sns-agent 9f3f520f8f the crawler serves each stored read keyed by a handle or post id at /api/stored/<platform>/<profile|post>[/<part>] with the key in the query, so those entries name the /api/stored path and keep the path-key route as an alias until the crawler drops it.",
  "routes": [
   {
    "crawler": "POST /api/crawl/fetch",
@@ -223,28 +223,40 @@
    ]
   },
   {
-   "crawler": "GET /api/tiktok/profiles/{username}",
+   "crawler": "GET /api/stored/tiktok/profile",
+   "aliases": [
+    "GET /api/tiktok/profiles/{username}"
+   ],
    "group": "tiktok",
    "portal": [
     "GET /v1/tiktok/profile"
    ]
   },
   {
-   "crawler": "GET /api/tiktok/profiles/{username}/videos",
+   "crawler": "GET /api/stored/tiktok/profile/videos",
+   "aliases": [
+    "GET /api/tiktok/profiles/{username}/videos"
+   ],
    "group": "tiktok",
    "portal": [
     "GET /v1/tiktok/videos"
    ]
   },
   {
-   "crawler": "GET /api/tiktok/profiles/{username}/stats",
+   "crawler": "GET /api/stored/tiktok/profile/stats",
+   "aliases": [
+    "GET /api/tiktok/profiles/{username}/stats"
+   ],
    "group": "tiktok",
    "portal": [
     "GET /v1/tiktok/stats"
    ]
   },
   {
-   "crawler": "GET /api/tiktok/profiles/{username}/mentioned-in",
+   "crawler": "GET /api/stored/tiktok/profile/mentioned-in",
+   "aliases": [
+    "GET /api/tiktok/profiles/{username}/mentioned-in"
+   ],
    "group": "tiktok",
    "portal": [
     "GET /v1/tiktok/mentioned-in"
@@ -396,14 +408,20 @@
    ]
   },
   {
-   "crawler": "GET /api/tiktok/posts/{video_id}",
+   "crawler": "GET /api/stored/tiktok/post",
+   "aliases": [
+    "GET /api/tiktok/posts/{video_id}"
+   ],
    "group": "tiktok",
    "portal": [
     "GET /v1/tiktok/stored/post"
    ]
   },
   {
-   "crawler": "GET /api/tiktok/posts/{video_id}/comments",
+   "crawler": "GET /api/stored/tiktok/post/comments",
+   "aliases": [
+    "GET /api/tiktok/posts/{video_id}/comments"
+   ],
    "group": "tiktok",
    "portal": [
     "GET /v1/tiktok/stored/post/comments"
@@ -430,21 +448,30 @@
    ]
   },
   {
-   "crawler": "GET /api/youtube/profiles/{handle}",
+   "crawler": "GET /api/stored/youtube/profile",
+   "aliases": [
+    "GET /api/youtube/profiles/{handle}"
+   ],
    "group": "youtube_channel",
    "portal": [
     "GET /v1/youtube/profile"
    ]
   },
   {
-   "crawler": "GET /api/youtube/profiles/{handle}/videos",
+   "crawler": "GET /api/stored/youtube/profile/videos",
+   "aliases": [
+    "GET /api/youtube/profiles/{handle}/videos"
+   ],
    "group": "youtube_channel",
    "portal": [
     "GET /v1/youtube/videos"
    ]
   },
   {
-   "crawler": "GET /api/youtube/profiles/{handle}/stats",
+   "crawler": "GET /api/stored/youtube/profile/stats",
+   "aliases": [
+    "GET /api/youtube/profiles/{handle}/stats"
+   ],
    "group": "youtube_channel",
    "portal": [
     "GET /v1/youtube/stats"
@@ -621,15 +648,19 @@
    ]
   },
   {
-   "crawler": "GET /api/youtube/posts/{video_id}",
+   "crawler": "GET /api/stored/youtube/post",
+   "aliases": [
+    "GET /api/youtube/posts/{video_id}"
+   ],
    "group": "youtube_video",
    "portal": [
     "GET /v1/youtube/stored/post"
    ]
   },
   {
-   "crawler": "GET /api/youtube/posts/{video_id}/comments",
+   "crawler": "GET /api/stored/youtube/post/comments",
    "aliases": [
+    "GET /api/youtube/posts/{video_id}/comments",
     "GET /api/youtube/videos/{video_id}/comments"
    ],
    "group": "youtube_video",
@@ -915,14 +946,20 @@
    ]
   },
   {
-   "crawler": "GET /api/douyin/profile/{sec_uid}",
+   "crawler": "GET /api/stored/douyin/profile",
+   "aliases": [
+    "GET /api/douyin/profile/{sec_uid}"
+   ],
    "group": "xiaohongshu_douyin",
    "portal": [
     "GET /v1/douyin/stored/profile"
    ]
   },
   {
-   "crawler": "GET /api/douyin/posts/{sec_uid}",
+   "crawler": "GET /api/stored/douyin/profile/posts",
+   "aliases": [
+    "GET /api/douyin/posts/{sec_uid}"
+   ],
    "group": "xiaohongshu_douyin",
    "portal": [
     "GET /v1/douyin/stored/profile/posts"
@@ -1243,21 +1280,30 @@
    ]
   },
   {
-   "crawler": "GET /api/profiles/{username}",
+   "crawler": "GET /api/stored/instagram/profile",
+   "aliases": [
+    "GET /api/profiles/{username}"
+   ],
    "group": "instagram_stored",
    "portal": [
     "GET /v1/instagram/profile"
    ]
   },
   {
-   "crawler": "GET /api/profiles/{username}/media-bundle",
+   "crawler": "GET /api/stored/instagram/profile/media-bundle",
+   "aliases": [
+    "GET /api/profiles/{username}/media-bundle"
+   ],
    "group": "instagram_stored",
    "portal": [
     "GET /v1/instagram/stored/profile/media"
    ]
   },
   {
-   "crawler": "GET /api/profiles/{username}/full",
+   "crawler": "GET /api/stored/instagram/profile/full",
+   "aliases": [
+    "GET /api/profiles/{username}/full"
+   ],
    "group": "instagram_stored",
    "portal": [
     "GET /v1/instagram/stored/profile/full"
@@ -1271,35 +1317,50 @@
    ]
   },
   {
-   "crawler": "GET /api/posts/{shortcode}",
+   "crawler": "GET /api/stored/instagram/post",
+   "aliases": [
+    "GET /api/posts/{shortcode}"
+   ],
    "group": "instagram_stored",
    "portal": [
     "GET /v1/instagram/stored/post"
    ]
   },
   {
-   "crawler": "GET /api/posts/{key}/comments",
+   "crawler": "GET /api/stored/instagram/post/comments",
+   "aliases": [
+    "GET /api/posts/{key}/comments"
+   ],
    "group": "instagram_stored",
    "portal": [
     "GET /v1/instagram/stored/post/comments"
    ]
   },
   {
-   "crawler": "GET /api/posts/{shortcode}/media-bundle",
+   "crawler": "GET /api/stored/instagram/post/media-bundle",
+   "aliases": [
+    "GET /api/posts/{shortcode}/media-bundle"
+   ],
    "group": "instagram_stored",
    "portal": [
     "GET /v1/instagram/stored/post/media"
    ]
   },
   {
-   "crawler": "POST /api/profiles/{username}/enrich",
+   "crawler": "POST /api/stored/instagram/profile/enrich",
+   "aliases": [
+    "POST /api/profiles/{username}/enrich"
+   ],
    "group": "enrich_contact_intel",
    "portal": [
     "GET /v1/intelligence/profile"
    ]
   },
   {
-   "crawler": "POST /api/profiles/{username}/visual-enrich",
+   "crawler": "POST /api/stored/instagram/profile/visual-enrich",
+   "aliases": [
+    "POST /api/profiles/{username}/visual-enrich"
+   ],
    "group": "enrich_contact_intel",
    "portal": [
     "POST /v1/intelligence/profile/visual-enrich"
@@ -1320,7 +1381,10 @@
    ]
   },
   {
-   "crawler": "GET /api/brand-research/{username}/creators",
+   "crawler": "GET /api/stored/brand-research/creators",
+   "aliases": [
+    "GET /api/brand-research/{username}/creators"
+   ],
    "group": "enrich_contact_intel",
    "portal": [
     "GET /v1/intelligence/brand/creators"
