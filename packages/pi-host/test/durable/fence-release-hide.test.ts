@@ -28,6 +28,9 @@ const dir = mkdtempSync(join(tmpdir(), "pi-host-release-hide-"));
 // The kernel starts with no TMPDIR, as pi-host.service has none, so the fence's own /tmp is its temp folder. The release test stage's
 // TMPDIR, /tmp/x<pid>/t, shows read-only inside the fence: there the box browser's mkdtemp failed with EROFS on release-0e9a6c3 (p551).
 delete process.env.TMPDIR;
+// pi-host.service has no PYTHONPATH either. A caller's PYTHONPATH that named a runtime skill showed that runtime's rules folder, so this
+// test passed from a job's shell and failed in release-673aab5's test stage, where the fence missed it beside the skill links (p579).
+delete process.env.PYTHONPATH;
 const home = join(dir, "home");
 process.env.HOME = home;
 const agentDir = join(home, ".prime", "agent");

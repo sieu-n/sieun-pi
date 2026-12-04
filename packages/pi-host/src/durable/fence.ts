@@ -478,9 +478,14 @@ function releaseLoaded(path: string): string[] {
   }
   return readdirSync(path).filter(name => !name.endsWith(".ts") || judge.has(name)).map(name => join(path, name));
 }
-/** The runtime release that holds `path` inside an absent tree, by its install-manifest.json; else undefined. */
-function releaseOf(path: string, trees: readonly string[]): string | undefined {
-  for (let dir = dirname(path); trees.some(tree => inside(dir, tree)) && dir !== dirname(dir); dir = dirname(dir)) {
+/**
+ * The release that holds `path`, the nearest folder above it with an install-manifest.json, wherever it is; else undefined. Before, only a
+ * release inside an absent tree counted: a skill link into a runtime outside the agent's home showed its skill folder without the rules
+ * folder it reads, and fence-release-hide.test.ts, whose home is a temp folder, passed only when its caller's PYTHONPATH named a runtime
+ * skill (pi-host release-673aab5's test stage, p579, 12-04).
+ */
+function releaseOf(path: string): string | undefined {
+  for (let dir = dirname(path); dir !== dirname(dir); dir = dirname(dir)) {
     if (existsSync(join(dir, "install-manifest.json"))) return dir;
   }
   return undefined;
@@ -625,7 +630,7 @@ function absentOf(home: string, at: string | undefined, overlays: readonly Overl
  * folders, its ledger and its own duty files in the chat's data folder. A named ledger in a tree with no ledger path of his to show it at stays
  * readable at its own path. A ledger path of his in a tree stays as the mount point the agent's own ledger is bound on.
  */
-function wantedOf(home: string, trees: readonly string[], at: string | undefined, writable: readonly string[], ledger: NamedLedger | undefined, agent?: string): string[] {
+function wantedOf(home: string, at: string | undefined, writable: readonly string[], ledger: NamedLedger | undefined, agent?: string): string[] {
   const linked = LINK_DIRS.map(dir => join(home, dir)).filter(isDir).flatMap(dir => readdirSync(dir, { withFileTypes: true })
     .filter(entry => entry.isSymbolicLink() && !SOURCE_SKILLS.includes(entry.name)).map(entry => join(dir, entry.name)));
   // A PATH folder in which the allow list names entries, such as ~/.local/bin (`LOCAL_BIN`), shows those entries alone. Before, pi-host's
@@ -634,7 +639,7 @@ function wantedOf(home: string, trees: readonly string[], at: string | undefined
   const named = HOME_ALLOW.map(path => join(home, path));
   const paths = [process.env.PATH, process.env.PYTHONPATH].flatMap(list => list ? list.split(":") : [])
     .filter(path => isAbsolute(path) && !named.some(name => name !== resolve(path) && inside(name, resolve(path))));
-  const releases = new Set(linked.filter(existsSync).map(path => releaseOf(realpathSync.native(path), trees)).filter(dir => dir !== undefined));
+  const releases = new Set(linked.filter(existsSync).map(path => releaseOf(realpathSync.native(path))).filter(dir => dir !== undefined));
   const reads = [...releases].flatMap(dir => RELEASE_READS.map(path => join(dir, path)));
   return [...kernelCode, ...binDir ? [binDir] : [], ...linked, ...reads, ...paths, ...at ? [at] : [], ...writable, ...ledger ? ledger.at.length ? ledger.at : [ledger.file] : [],
     ...agent && /^[\w.-]+$/.test(agent) ? [join(home, CHAT_AGENTS, agent)] : []];
@@ -644,7 +649,7 @@ function wantedOf(home: string, trees: readonly string[], at: string | undefined
  * The paths a test agent's allow list keeps, each one that exists: the `homeShown` paths, the paths every fence keeps (`wantedOf`), the
  * kernel's Python install and the folders of each runtime release on PATH or PYTHONPATH that its kernel guard reads.
  */
-function allowedOf(home: string, trees: readonly string[], at: string | undefined, writable: readonly string[], ledger: NamedLedger | undefined, agent: string | undefined, python: string | undefined, platform: NodeJS.Platform): string[] {
+function allowedOf(home: string, at: string | undefined, writable: readonly string[], ledger: NamedLedger | undefined, agent: string | undefined, python: string | undefined, platform: NodeJS.Platform): string[] {
   // The kernel's Python install, two folders above its real interpreter: uv's cpython-<version> folder.
   const install = python && existsSync(python) ? [python, dirname(dirname(realpathSync.native(python)))] : [];
   // The release folders that hold a PATH or PYTHONPATH folder, whose kernel guard a sitecustomize there loads by a relative path.
@@ -654,7 +659,7 @@ function allowedOf(home: string, trees: readonly string[], at: string | undefine
     return undefined;
   }).filter(dir => dir !== undefined));
   install.push(...[...releases].flatMap(dir => [...RELEASE_READS, join("legacy", "prime", "rules")].map(path => join(dir, path))));
-  return [...homeShown(home, platform), ...wantedOf(home, trees, at, writable, ledger, agent), ...install]
+  return [...homeShown(home, platform), ...wantedOf(home, at, writable, ledger, agent), ...install]
     .flatMap(path => platform === "linux" ? releaseLoaded(path) : [path]).filter(existsSync);
 }
 
@@ -692,7 +697,7 @@ function macAllowed(home: string, at: string | undefined, writable: readonly str
   const trees = [...new Set([root, ...data])];
   const links = new Map<string, string>();
   const kept = new Set<string>();
-  for (const path of allowedOf(home, trees, at, writable, ledger, agent, python, "darwin")) {
+  for (const path of allowedOf(home, at, writable, ledger, agent, python, "darwin")) {
     const on = linksOn(path);
     for (const [to, link] of on.links) links.set(link, to);
     if (trees.some(tree => inside(on.to, tree))) kept.add(on.to);
@@ -718,7 +723,7 @@ function homeAllowed(home: string, at: string | undefined, overlays: readonly Ov
   const reals = overlays.map(o => realOf(o.real));
   // fence-bin is read outside the fence alone, where its scripts are copied to the fence's run folder (`binCopy`), and its name would show
   // as a mount of its own.
-  const wanted = allowedOf(home, trees, at, writable, ledger, agent, python, "linux").filter(path => path !== binDir && !reals.some(r => inside(realOf(path), r)));
+  const wanted = allowedOf(home, at, writable, ledger, agent, python, "linux").filter(path => path !== binDir && !reals.some(r => inside(realOf(path), r)));
   const links = new Map<string, string>();
   const kept = new Set<string>();
   const outside = new Set<string>();
