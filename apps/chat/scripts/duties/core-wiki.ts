@@ -208,6 +208,12 @@ export async function livePages(server: string): Promise<LivePage[]> {
 const readJson = <T>(file: string): T | undefined => { try { return JSON.parse(readFileSync(file, "utf8")) as T; } catch { return undefined; } };
 const writeAtomic = (file: string, data: unknown): void => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify(data, null, 1) + "\n"); renameSync(`${file}.tmp`, file); };
 
+/** The sw factory agents, from GET /api/agents, which answers a list; an archived agent runs no tidy. */
+async function agentList(server: string): Promise<{ slug: string; name: string }[]> {
+  const got = await getJson(`${server}/api/agents`) as { id: string; name?: string; archived?: boolean }[] | { agents?: { id: string; name?: string; archived?: boolean }[] };
+  return (Array.isArray(got) ? got : got.agents ?? []).filter(agent => !agent.archived).map(agent => ({ slug: agent.id.replace(/^ag_/, ""), name: agent.name ?? "" }));
+}
+
 async function history(server: string, path: string): Promise<{ writer_raw: string | null; first_summary: string | null; last_change: string | null; revisions: number }> {
   try {
     const got = await getJson(`${server}/wiki/api/agent/history?path=${encodeURIComponent(path)}`) as { revisions?: { version: number; author?: string; ts?: string; summary?: string }[] };
@@ -229,8 +235,7 @@ if (isMain(import.meta.url)) {
   if (mode === "plan") {
     const live = await livePages(server);
     const paths = planPaths(ledger, live);
-    const roster = await getJson(`${server}/api/agents`) as { agents?: { id: string; name?: string }[] };
-    const agents = (roster.agents ?? []).map(agent => ({ slug: agent.id.replace(/^ag_/, ""), name: agent.name ?? "", brief: `agents/${agent.id.replace(/^ag_/, "")}/brief.md` }));
+    const agents = (await agentList(server)).map(agent => ({ ...agent, brief: `agents/${agent.slug}/brief.md` }));
     const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, "");
     const round = join(dir, "rounds", stamp);
     const metaOf = new Map(live.map(page => [page.path, page]));
@@ -248,8 +253,7 @@ if (isMain(import.meta.url)) {
     if (!plan) { process.stderr.write(`core-wiki: no plan.json in ${roundArg}\n`); process.exit(2); }
     const rowsDir = join(roundArg, "rows");
     const read = readdirSync(rowsDir).filter(name => name.endsWith(".json")).flatMap(name => readJson<{ rows?: ReadRow[] }>(join(rowsDir, name))?.rows ?? []);
-    const roster = await getJson(`${server}/api/agents`) as { agents?: { id: string }[] };
-    const agents = new Set((roster.agents ?? []).map(agent => agent.id.replace(/^ag_/, "")));
+    const agents = new Set((await agentList(server)).map(agent => agent.slug));
     if (!agents.size) { process.stderr.write("core-wiki: the agent list came back empty\n"); process.exit(1); }
     const next = mergeRound(ledger, read, plan.planned, await livePages(server), new Date().toISOString(), roundArg, agents);
     writeAtomic(join(roundArg, "rows.json"), next);
