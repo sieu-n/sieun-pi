@@ -23,6 +23,8 @@ export const SIGN_IN_URL = "https://virev.ai/sign-in";
 /** test@konti.bot on the prod Clerk instance, an admin of the house org Cosmetics brands. */
 export const CHECK_USER = "user_3CH07ejSI1KhK0hYfzyznf6WTRB";
 const OPERATION = "tag/instagram/GET/v1/instagram/web_profile_info";
+// measured: on 12-04 at load 430 on 80 cores the section rendered 16-26 s after the docs load in 3 hand runs, and 2 d1 runs passed 30 s.
+export const SECTION_WAIT_MS = 90_000;
 
 /** What the browser saw: whether sign-in held, the Send's HTTP status, the Body pane text and the page's script errors. */
 export interface DocsSendRead { signedIn: boolean; status?: number; body?: string; consoleErrors: string[]; pageErrors: string[]; error?: string; sessionId?: string }
@@ -62,7 +64,7 @@ try {
   p.on("console", m => { if (m.type() === "error") read.consoleErrors.push(m.text().slice(0, 300)); });
   p.on("pageerror", e => read.pageErrors.push(String(e && e.message || e).slice(0, 300)));
   const section = p.locator(${JSON.stringify(`[id$="${OPERATION}"]`)}).first();
-  await section.waitFor({ timeout: 30000 });
+  await section.waitFor({ timeout: ${SECTION_WAIT_MS} });
   await section.getByRole("button", { name: /Test Request/ }).first().click();
   const answer = p.waitForResponse(r => r.url().includes("/v1/instagram/web_profile_info") && r.request().method() === "GET", { timeout: 60000 });
   await p.getByRole("button", { name: /^Send/ }).first().click();

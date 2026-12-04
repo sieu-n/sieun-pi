@@ -3,7 +3,7 @@
 // check naming it. The fixtures are the reads of 11-29.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { docsSendVerdict, type DocsSendRead } from "../scripts/duties/portal-docs-send.ts";
+import { docsSendCode, docsSendVerdict, type DocsSendRead } from "../scripts/duties/portal-docs-send.ts";
 import { refusalsSql, refusalVerdict, searchVerdict, websearchProbe } from "../scripts/duties/portal-house-tools.ts";
 import { UNMEASURED, uptimeMetrics } from "../scripts/duties/portal-uptime.ts";
 
@@ -25,6 +25,11 @@ test("docs Send reads down on the old bundle's empty Body and script error, and 
   assert.equal(docsSendVerdict(FIXED, AT).down, 0, "a 404 icon and the Send's own 401 are resource loads, not script errors");
   assert.equal(docsSendVerdict({ ...FIXED, body: "" }, AT).down, 1, "an empty Body alone is down");
   assert.equal(docsSendVerdict({ ...FIXED, pageErrors: ["TypeError: x is undefined"] }, AT).down, 1, "a JSON Body with a script error is down");
+});
+
+test("docs Send waits for the operation section longer than the slowest render seen on a loaded box", () => {
+  const wait = Number(/section\.waitFor\(\{ timeout: (\d+) \}\)/.exec(docsSendCode("ticket"))?.[1]);
+  assert.ok(wait >= 2 * 26_000, `the section wait is ${wait} ms, and the render took 26 s at load 430 on 12-04, so d1 read a false docs_send at 30 s`);
 });
 
 test("docs Send that never reached the signed-in docs is unmeasured, not up or down", () => {
