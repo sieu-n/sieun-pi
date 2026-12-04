@@ -506,12 +506,27 @@ export function workCites(ref: AgentRef, roleText: string | undefined): string[]
  * in 759 `bash()` commands, while the two parts were 1,483 characters of each auto-sns-agent comm context (d10,
  * ~/work/d10-261204/room-comm-seo.md). Each cut runs from its `from` up to its `to`, and through it when `through` is set. A file that
  * lacks a part, or holds one with no end, keeps its text: a throw here would stop every comm thread at that home on an edit in another
- * repo, so the test that reads the real auto-sns-agent file is what fails when either anchor is gone.
+ * repo, so the test that reads the real auto-sns-agent and sieun-pi files is what fails when an anchor is gone.
  */
-export const COMM_REPO_CUTS: readonly { from: string; to: string; through?: boolean }[] = [
+export interface RepoCut { from: string; to: string; through?: boolean }
+export const AUTO_SNS_AGENT_CUTS: readonly RepoCut[] = [
   { from: "\n## After code changes\n", to: "\n## " },
   { from: "\n<!-- convex-ai-start -->", to: "<!-- convex-ai-end -->\n", through: true },
 ];
+/**
+ * sieun-pi's parts that bind only a thread that changes files: the build commands and the pi-pool install, the commit, release and pi-host
+ * install paragraphs, and everything from the third-party skill line to the end (publishing, the private-index commit steps, the git
+ * hooks). The rules on the supervisor, the live chat process and soft caps stay. In the 29 comm threads at sieun-pi (agent factory, fable
+ * auditor, knowledge manager), 0 of 962 ipython calls up to 12-05 ran a commit, push, release, install, test or build, and the six that
+ * named one handed it to the work thread in a task, while the three parts were 3,088 of the file's 5,337 characters (d10,
+ * ~/work/d10-261205/dm-comm-fable-auditor.md).
+ */
+export const SIEUN_PI_CUTS: readonly RepoCut[] = [
+  { from: "\nUse the root commands `npm run check`", to: "\nEvery box runs `components/prime-sync`" },
+  { from: "\nWorkers own disjoint directories.", to: "\nNever kill the Prime Agent supervisor" },
+  { from: "\nTo install a third-party skill the owner names", to: "files on purpose` in its message.\n", through: true },
+];
+export const COMM_REPO_CUTS: readonly RepoCut[] = [...AUTO_SNS_AGENT_CUTS, ...SIEUN_PI_CUTS];
 
 /**
  * A repo AGENTS.md as a comm root reads it: without each part of `COMM_REPO_CUTS`, but for a part the context's Project Context still

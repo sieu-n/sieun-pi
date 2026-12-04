@@ -1,6 +1,6 @@
 /**
  * A comm root reads its repo's AGENTS.md without the parts that bind only a thread that changes files (`COMM_REPO_CUTS`): auto-sns-agent's
- * "After code changes" steps and the Convex AI block (d10, 12-04). A warm context that still shows a part keeps it until it moves, a work
+ * "After code changes" steps and the Convex AI block (d10, 12-04), and sieun-pi's build, commit, release and install parts (d10, 12-05). A warm context that still shows a part keeps it until it moves, a work
  * root and a Prime chat keep the whole file, and the real auto-sns-agent file still holds both anchors with their ends.
  */
 import { strict as assert } from "node:assert";
@@ -9,11 +9,13 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
-import { COMM_REPO_CUTS, commRepoRules, conversationPromptInput, primePromptParts } from "../../src/durable/prime-prompt.ts";
+import { AUTO_SNS_AGENT_CUTS, commRepoRules, conversationPromptInput, primePromptParts, SIEUN_PI_CUTS } from "../../src/durable/prime-prompt.ts";
 import { COMM_BRIEF } from "../../src/durable/room-post.ts";
 
 /** The box's auto-sns-agent AGENTS.md, read from the home before this file points HOME at a temp folder. */
 const REAL_FILE = join(homedir(), "Documents/Github/auto-sns-agent/AGENTS.md");
+/** sieun-pi's own AGENTS.md, in this checkout. */
+const SIEUN_PI_FILE = join(import.meta.dirname, "../../../../AGENTS.md");
 const dir = mkdtempSync(join(tmpdir(), "pi-host-comm-repo-rules-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 process.env.HOME = join(dir, "home");
@@ -66,7 +68,7 @@ test("a warm context keeps each part its Project Context still shows, and a file
 
 test("the real auto-sns-agent AGENTS.md still holds both parts with their ends", { skip: !existsSync(REAL_FILE) }, () => {
   const real = readFileSync(REAL_FILE, "utf8");
-  for (const { from, to } of COMM_REPO_CUTS) {
+  for (const { from, to } of AUTO_SNS_AGENT_CUTS) {
     const start = real.indexOf(from);
     assert.ok(start >= 0, `auto-sns-agent AGENTS.md no longer holds ${JSON.stringify(from)}`);
     assert.ok(real.indexOf(to, start + from.length) >= 0, `auto-sns-agent AGENTS.md no longer holds ${JSON.stringify(to)} after ${JSON.stringify(from)}`);
@@ -74,6 +76,19 @@ test("the real auto-sns-agent AGENTS.md still holds both parts with their ends",
   const lean = commRepoRules(real);
   assert.doesNotMatch(lean, /uv run ruff|pnpm convex:dev|convex\/_generated\/ai\/guidelines\.md/);
   assert.match(lean, /\n## Map\n[\s\S]*\n## Pointers\n/);
+});
+
+test("sieun-pi's AGENTS.md still holds its three parts, and a comm root keeps only the rules a thread that changes no file can break", () => {
+  const real = readFileSync(SIEUN_PI_FILE, "utf8");
+  for (const { from, to } of SIEUN_PI_CUTS) {
+    const start = real.indexOf(from);
+    assert.ok(start >= 0, `sieun-pi AGENTS.md no longer holds ${JSON.stringify(from)}`);
+    assert.ok(real.indexOf(to, start + from.length) >= 0, `sieun-pi AGENTS.md no longer holds ${JSON.stringify(to)} after ${JSON.stringify(from)}`);
+  }
+  const lean = commRepoRules(real);
+  assert.doesNotMatch(lean, /npm run check|pi-pool\/install\.py|release-apps-chat|install-pi-host-box|commit-tree|core\.hooksPath|third-party skill/);
+  assert.match(lean, /^# sieun-pi\n\nThis repository owns[^\n]*\n\nEvery box runs `components\/prime-sync`/);
+  assert.match(lean, /\n\nNever kill the Prime Agent supervisor[\s\S]*\n\nNever attach a debugger[\s\S]*\n\nEvery limit in sieun-pi and pi-pool is a soft cap[^\n]*\n$/);
 });
 
 /** A copy of the fixture agent dir and a repo cwd whose AGENTS.md has both parts. */
