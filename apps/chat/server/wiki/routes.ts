@@ -11,11 +11,12 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { App } from "../app.ts";
-import { WikiEngine, encodePath, type EngineAnswer } from "./engine.ts";
+import { WikiEngine, encodePath } from "./engine.ts";
 import { callerOf } from "./identity.ts";
 import { fromMarkdown, splitPage, toMarkdown } from "./markdown.ts";
 import { fencedAgent } from "../fence-guard.ts";
-import { engineRoute, FENCED_ROUTES, llmsHead, namedPage, ownReach, pruned, readFence, writeRefusal, type Hidden, type OwnReach, type ReadFence } from "./reach.ts";
+import { fencedList, type FencedAnswer } from "./fenced-list.ts";
+import { engineRoute, FENCED_ROUTES, llmsHead, namedPage, ownReach, readFence, writeRefusal, type OwnReach, type ReadFence } from "./reach.ts";
 import { answer, readJsonBody, readText, send, WikiBodyError } from "./reply.ts";
 import { serveWorkspace, WORKSPACE_ROUTE } from "./workspaces.ts";
 
@@ -45,7 +46,7 @@ export async function serveWiki(app: App, req: IncomingMessage, res: ServerRespo
         return true;
       }
       if (own && (reading || req.method === "OPTIONS")) {
-        await readOwn(engine, req, res, rest, `${path.slice("/wiki".length) || "/"}${url.search}`, url.searchParams, own);
+        await readOwn(engine, req, res, rest, `${path.slice("/wiki".length) || "/"}${url.search}`, url.searchParams, own, app.log);
         return true;
       }
       if (!reading && rest.startsWith("api/agent/")) {
@@ -56,7 +57,7 @@ export async function serveWiki(app: App, req: IncomingMessage, res: ServerRespo
         }
       }
       const enginePath = `${path.slice("/wiki".length) || "/"}${url.search}`;
-      if (fence) await readFenced(engine, req, res, rest, enginePath, url.searchParams, fence);
+      if (fence) await readFenced(engine, req, res, rest, enginePath, url.searchParams, fence, app.log);
       else await engine.proxy(req, res, enginePath);
       return true;
     }
@@ -135,9 +136,11 @@ const NOT_FOUND = "Page not found";
  * An engine route read by a fenced caller (reach.ts): a route that names a page the caller may not read answers as a missing page, an
  * agent API answer and llms.txt come back without the hidden rows, and any other route passes through.
  */
-async function readFenced(engine: WikiEngine, req: IncomingMessage, res: ServerResponse, rest: string, enginePath: string, query: URLSearchParams, fence: ReadFence): Promise<void> {
+async function readFenced(engine: WikiEngine, req: IncomingMessage, res: ServerResponse, rest: string, enginePath: string, query: URLSearchParams, fence: ReadFence, log: (line: string) => void): Promise<void> {
   if (namedPage(rest, query).some(fence.named)) return send(res, 404, { error: NOT_FOUND });
-  if (rest.startsWith("api/agent/")) return answer(res, await fencedList(engine, req.method ?? "GET", engineRoute(rest), enginePath, fence.listed));
+  if (rest.startsWith("api/agent/")) {
+    return sendList(res, await fencedList({ engine: engine.url(""), method: req.method ?? "GET", route: engineRoute(rest), enginePath, hidden: fence.listedBy }, log));
+  }
   if (/^llms(?:-full)?\.txt$/.test(rest)) {
     const response = await fetch(engine.url(enginePath));
     const { lines, pages } = llmsHead(await response.text(), fence.listed);
@@ -158,39 +161,17 @@ async function readFenced(engine: WikiEngine, req: IncomingMessage, res: ServerR
  * An engine route read by a test agent (reach.ts `ownReach`): a route `FENCED_ROUTES` does not prune, or one that names a page outside its
  * reach, answers as a missing page, and an agent API answer comes back with only the rows of pages in its reach.
  */
-async function readOwn(engine: WikiEngine, req: IncomingMessage, res: ServerResponse, rest: string, enginePath: string, query: URLSearchParams, own: OwnReach): Promise<void> {
+async function readOwn(engine: WikiEngine, req: IncomingMessage, res: ServerResponse, rest: string, enginePath: string, query: URLSearchParams, own: OwnReach, log: (line: string) => void): Promise<void> {
   const route = engineRoute(rest);
   if (FENCED_ROUTES[route] !== "pruned" || namedPage(rest, query).some(path => !own.open(path))) return send(res, 404, { error: NOT_FOUND });
-  if (route.startsWith("api/agent/")) return answer(res, await fencedList(engine, req.method ?? "GET", route, enginePath, own.closed));
+  if (route.startsWith("api/agent/")) return sendList(res, await fencedList({ engine: engine.url(""), method: req.method ?? "GET", route, enginePath, hidden: own.closedBy }, log));
   await engine.proxy(req, res, enginePath);
 }
 
-/** The query parameter that cuts each list verb's rows short: the engine applies it before the fence takes rows out. */
-const ROW_CUTS: Record<string, string> = { "api/agent/search": "limit", "api/agent/find": "limit", "api/agent/recent": "limit", "api/agent/grep": "max" };
-
-/**
- * An agent API answer without the rows that name a hidden page. A list cut short by `limit` or `max` holds that many of the rows the reader
- * may see, and its `count` counts only them: the engine is asked for four times as many rows until enough are left or it has no more.
- * Until 12-03 the engine's cut came first, so a test agent's search with limit=1 answered count 0 when a page outside its reach ranked first.
- */
-async function fencedList(engine: WikiEngine, method: string, route: string, enginePath: string, hidden: Hidden): Promise<EngineAnswer> {
-  const cut = ROW_CUTS[route];
-  const url = new URL(enginePath, "http://engine");
-  const want = cut ? Number(url.searchParams.get(cut)) : NaN;
-  const capped = cut !== undefined && Number.isInteger(want) && want > 0;
-  for (let ask = want; ; ask *= 4) {
-    if (capped) url.searchParams.set(cut, String(ask));
-    const got = await engine.call(method, `${url.pathname}${url.search}`);
-    if (typeof got.body === "string") return got;
-    const body = pruned(got.body, hidden) as { results?: unknown; count?: unknown };
-    const rows = (got.body as { results?: unknown }).results;
-    const kept = body.results;
-    if (!capped || !Array.isArray(rows) || !Array.isArray(kept)) return { status: got.status, body };
-    if (kept.length < want && rows.length >= ask) continue;
-    body.results = kept.slice(0, want);
-    if (typeof body.count === "number") body.count = Math.min(kept.length, want);
-    return { status: got.status, body };
-  }
+/** A fenced list's answer as `send` writes one: its JSON, or the engine's own text when it was no JSON. */
+function sendList(res: ServerResponse, got: FencedAnswer): void {
+  res.writeHead(got.status, { "content-type": got.json ? "application/json; charset=utf-8" : "text/plain; charset=utf-8", "cache-control": "no-store" });
+  res.end(got.bytes);
 }
 
 const num = (value: unknown): number | undefined => (value === undefined || value === null || value === "" ? undefined : Number(value));

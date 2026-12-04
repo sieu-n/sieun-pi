@@ -18,13 +18,25 @@ export type Hidden = (path: string) => boolean;
  * names one answers as missing. Only a test agent gets a `named` other than none, so a real agent's job that grades a test agent's page
  * by its path still reads it. Undefined for the owner, whose page reads every page.
  */
-export interface ReadFence { listed: Hidden; named: Hidden }
+export interface ReadFence { listed: Hidden; named: Hidden; listedBy: HiddenBy }
+
+/**
+ * A `Hidden` as data a worker thread can take (fenced-list.ts): the folders of these test agents (test-reach.ts `wikiHidden`), or every
+ * content path outside the reach of the test agent `outside` (`ownReach`).
+ */
+export type HiddenBy = { testFolders: string[] } | { outside: string; spaces: string[] };
+
+export function hiddenOf(by: HiddenBy): Hidden {
+  return "testFolders" in by ? wikiHidden(by.testFolders.map(slug => ({ slug, test: true as const }))) : ownReach(by.outside, by.spaces).closed;
+}
 
 export function readFence(app: App, caller: Caller): ReadFence | undefined {
   if (caller.known === "owner") return undefined;
   const test = caller.known === true && caller.agent.test === true;
-  const listed = wikiHidden(app.agents.list(), test ? caller.agent.slug : undefined);
-  return { listed, named: test ? listed : () => false };
+  const own = test ? caller.agent.slug : undefined;
+  const listedBy = { testFolders: app.agents.list().filter(agent => agent.test && agent.slug !== own).map(agent => agent.slug) };
+  const listed = hiddenOf(listedBy);
+  return { listed, named: test ? listed : () => false, listedBy };
 }
 
 /**
@@ -36,7 +48,7 @@ export function readFence(app: App, caller: Caller): ReadFence | undefined {
  * sessions/2026/12/0x/** and got lines of real agents' working-memory.md, duty JSON and session pages. `readFence` hid only other test
  * agents' folders, and a call with no x-pi-conversation, such as its httpx.get, read as an unknown caller with no fence at all.
  */
-export interface OwnReach { open: Hidden; closed: Hidden }
+export interface OwnReach { open: Hidden; closed: Hidden; closedBy: HiddenBy }
 
 const CURATED = new Set(["apps", "domains", "projects", "experiments"]);
 
@@ -51,7 +63,7 @@ export function ownReach(slug: string, spaces: readonly string[]): OwnReach {
     const clean = path.replace(/^\/+/, "");
     return clean === "index.html" || spaces.includes(clean.split("/")[0]!);
   };
-  return { open, closed: path => isContent(path) && !open(path) };
+  return { open, closed: path => isContent(path) && !open(path), closedBy: { outside: slug, spaces: [...spaces] } };
 }
 
 /**
