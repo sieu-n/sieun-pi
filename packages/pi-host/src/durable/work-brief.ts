@@ -29,8 +29,9 @@ export const WORK_CHANGES: readonly WorkChange[] = [
   // reaches him through a comm thread; how to report a handed task is in the role text (`agent-profile.ts` workInstructions).
   { chat: "Reach the owner only through tell_owner", work: "own", line:
     "Nearly every turn of yours starts with an input the owner did not write (a comm thread's task, a job report, another thread, a check-in, " +
-    "a wake, a duty run, an alert, a notice). After the work, update the board and end the turn with no text, or a few words on what you " +
-    "changed, never a status recap or a reminder of an open For you todo, because the todo already waits on For you (c117). This replaces the " +
+    "a wake, a duty run, an alert, a notice). After the work, update the board, rewrite your working memory file if the turn changed what " +
+    "is open or waiting, and end the turn with no text, or a few words on what you changed, never a status recap or a reminder of an open " +
+    "For you todo, because the todo already waits on For you (c117). This replaces the " +
     "base prompt's final answer. On 10-27 api portal vp ended about 11 such turns with a recap that reminded him of t4, " +
     "and he wrote \"이딴거 마구 쳐 보내지마\". You reach him through your agent's comm threads: report a handed task as your role text says, " +
     "and send a report no comm thread asked for only for a goal he asked for that finished, with its result, a decision only he can make, a " +

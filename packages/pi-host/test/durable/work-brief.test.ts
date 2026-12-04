@@ -130,7 +130,7 @@ test("the work brief names no tool or reply a work thread lacks, and keeps the l
   const text = WORK_BRIEF.join("\n");
   assert.doesNotMatch(text, /tell_owner|This session is a chat|first reply|the fold he opens|reply_to/);
   // What reaches the owner from a work thread, and when a report goes to a comm thread (c117).
-  assert.match(text, /After the work, update the board and end the turn with no text, or a few words on what you changed, never a status recap or a reminder of an open For you todo, because the todo already waits on For you \(c117\)\./);
+  assert.match(text, /After the work, update the board, rewrite your working memory file if the turn changed what is open or waiting, and end the turn with no text, or a few words on what you changed, never a status recap or a reminder of an open For you todo, because the todo already waits on For you \(c117\)\./);
   // Prime's progress paragraph is cut out of a work root's base prompt (prime-prompt.ts `baseCuts`); its final-answer line stays.
   assert.match(text, /This replaces the base prompt's final answer\./);
   assert.doesNotMatch(text, /progress updates/);
