@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Context, Sample } from "../otlp.ts";
-import { accountSamples, catchUpUsage, hourSamples, queueSamples, read, readPool, usageLog, usageSamples, type PoolPart } from "../readers/pool.ts";
+import { accountSamples, addWaitLine, catchUpUsage, hourSamples, queueSamples, read, readPool, usageLog, usageSamples, waitSamples, type PoolPart } from "../readers/pool.ts";
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "pool");
 const snapshot = JSON.parse(readFileSync(join(FIXTURES, "snapshot.json"), "utf8"));
@@ -126,6 +126,37 @@ test("lines appended after the first scan count as recent for 30 min, and a cut 
   assert.equal(usageValue(samples, "harness.pool.usage_reads_recent", "refresh"), 1);
 });
 
+/** A `parked` line as pi-pool's vending.py writes it, with epoch seconds. */
+const parkedLine = (tree: string, at: number, since: number, slotAt: number, provider = "anthropic") =>
+  JSON.stringify({ ts: "2026-12-04T15:00:00", event: "parked", provider, session: tree, at, account: "one@example.com", slot_at: slotAt, since, priority: "low" });
+const WAIT_NAMES = ["harness.pool.trees_waiting", "harness.pool.wait_oldest", "harness.pool.trees_waiting_hour"];
+const PROVIDER_NAMES = ["anthropic", "openai-codex"];
+
+test("the wait reading sends each of its series for every provider, at 0 when no tree waits", () => {
+  const samples = waitSamples(usageLog(), NOW);
+  for (const provider of PROVIDER_NAMES) for (const name of WAIT_NAMES) assert.equal(value(samples, name, { provider }), 0, `${name} for ${provider}`);
+  assert.equal(samples.length, PROVIDER_NAMES.length * WAIT_NAMES.length);
+});
+
+test("a parked tree waits until its unparked line, and drops out 15 min after its slot with no new ask", () => {
+  const log = usageLog();
+  const now = NOW / 1000;
+  addWaitLine(log, parkedLine("pi-durable:a", now - 30, now - 2 * 3600, now + 60));
+  addWaitLine(log, parkedLine("pi-durable:b", now - 10, now - 600, now - 10));
+  addWaitLine(log, parkedLine("01a-prime", now - 1000, now - 1000, now - 901));
+  addWaitLine(log, parkedLine("pi-durable:c", now - 20, now - 50, now + 30, "openai-codex"));
+  let samples = waitSamples(log, NOW);
+  assert.equal(value(samples, "harness.pool.trees_waiting", { provider: "anthropic" }), 2);
+  assert.equal(value(samples, "harness.pool.wait_oldest", { provider: "anthropic" }), 2 * 3600);
+  assert.equal(value(samples, "harness.pool.trees_waiting_hour", { provider: "anthropic" }), 1);
+  assert.equal(value(samples, "harness.pool.trees_waiting", { provider: "openai-codex" }), 1);
+  addWaitLine(log, JSON.stringify({ ts: "x", event: "unparked", provider: "anthropic", session: "pi-durable:a", at: now - 5, account: "one@example.com" }));
+  samples = waitSamples(log, NOW);
+  assert.equal(value(samples, "harness.pool.trees_waiting", { provider: "anthropic" }), 1);
+  assert.equal(value(samples, "harness.pool.wait_oldest", { provider: "anthropic" }), 600);
+  assert.equal(value(samples, "harness.pool.trees_waiting_hour", { provider: "anthropic" }), 0);
+});
+
 test("a log that shrank is read again from the start", async () => {
   const dir = mkdtempSync(join(tmpdir(), "pool-"));
   const path = join(dir, "pi-pool.log");
@@ -185,7 +216,7 @@ test("read runs the installed CLI once with no session, and adds the hour from p
     { ts, event: "turn_admitted", kind: "slot", waited_s: 10 }, { ts, event: "turn_admitted", kind: "slot", waited_s: 30 },
     { ts, event: "turn_admitted", kind: "owner", waited_s: 0 }, { ts, event: "turn_released" }, { ts, event: "turn_released" },
     { ts, event: "usage_refresh", providers: ["anthropic"], accounts: 3, failed: ["two@example.com (team)"], errors: {} },
-  ].map(line => JSON.stringify(line)).join("\n") + "\n");
+  ].map(line => JSON.stringify(line)).join("\n") + "\n" + parkedLine("pi-durable:t", Date.now() / 1000 - 30, Date.now() / 1000 - 4000, Date.now() / 1000 + 60) + "\n");
   const argv = join(dir, "argv.log");
   const saved = { dir: process.env.PI_POOL_DIR, bin: process.env.PI_POOL_BIN, log: process.env.PI_POOL_ARGV_LOG,
     session: process.env.PRIME_AGENT_INTERNAL_DAEMON_WORKER_ACTIVE_SESSION_ID };
@@ -202,6 +233,9 @@ test("read runs the installed CLI once with no session, and adds the hour from p
     assert.equal(value(samples, "harness.pool.next_request_account", { account: "one@example.com", provider: "anthropic" }), 1);
     assert.equal(value(samples, "harness.pool.usage_read_failed", { run: "refresh" }), 1);
     assert.equal(value(samples, "harness.pool.usage_refresh_failed_account", { account: "two@example.com (team)" }), 1);
+    assert.equal(value(samples, "harness.pool.trees_waiting", { provider: "anthropic" }), 1);
+    assert.equal(value(samples, "harness.pool.trees_waiting_hour", { provider: "anthropic" }), 1);
+    for (const provider of PROVIDER_NAMES) for (const name of WAIT_NAMES) assert.notEqual(value(samples, name, { provider }), undefined, `${name} for ${provider}`);
     assert.equal(samples.some(s => s.name === "harness.pool.service_up"), false);
   } finally {
     for (const [key, name] of [["dir", "PI_POOL_DIR"], ["bin", "PI_POOL_BIN"], ["log", "PI_POOL_ARGV_LOG"], ["session", "PRIME_AGENT_INTERNAL_DAEMON_WORKER_ACTIVE_SESSION_ID"]] as const) {

@@ -271,12 +271,55 @@ export function hourSamples(hours: TurnHour[]): Sample[] {
  * and on us-metal02 it mixes UTC and KST, so the 30 min window counts lines by when this reader first saw them, never by `ts`.
  */
 export interface UsageRead { accounts: number; failed: string[] }
+/** A tree pi-pool holds waiting for an account, from its last `parked` line (vending.py set_wait): epoch seconds of the wait's start, of that line and of its slot. */
+export interface PoolWait { provider: string; since: number; asked: number; slotAt: number }
 export interface UsageLog { offset: number; rest: string; decoder: StringDecoder; refresh: UsageRead | null; sample: UsageRead | null;
   /** Samples and refreshes this reader saw appended, with the epoch ms it saw them; the first scan of the file adds none. */
-  seen: { at: number; kind: "refresh" | "sample"; read: UsageRead }[] }
+  seen: { at: number; kind: "refresh" | "sample"; read: UsageRead }[];
+  /** The trees whose last `parked` line has no `unparked` after it, by tree key. */
+  waits: Map<string, PoolWait> }
 const RECENT_MS = 30 * 60_000;
+/** pi-pool's sched.WAIT_STALE_SEC: a wait whose slot passed this long ago with no new ask is stale, and the pool drops its account. */
+const WAIT_STALE_S = 900;
+const WAIT_HOUR_S = 3600;
 
-export const usageLog = (): UsageLog => ({ offset: 0, rest: "", decoder: new StringDecoder("utf8"), refresh: null, sample: null, seen: [] });
+export const usageLog = (): UsageLog => ({ offset: 0, rest: "", decoder: new StringDecoder("utf8"), refresh: null, sample: null, seen: [], waits: new Map() });
+
+/**
+ * One `parked` or `unparked` line. pi-pool writes `parked` each time a waiting tree asks again (every 30 s for a pi-durable tree, at its slot for a
+ * Prime session) and `unparked` when the tree gets its account. Their `at`, `since` and `slot_at` are epoch seconds, so the mixed zones of `ts` do not matter.
+ */
+export function addWaitLine(log: UsageLog, line: string): void {
+  if (!line.includes('parked"')) return;
+  let row: unknown;
+  try { row = JSON.parse(line); } catch { return; }
+  if (!isRecord(row) || (row.event !== "parked" && row.event !== "unparked") || typeof row.session !== "string" || typeof row.provider !== "string"
+    || typeof row.at !== "number") return;
+  if (row.event === "unparked") { log.waits.delete(row.session); return; }
+  const since = typeof row.since === "number" ? row.since : row.at;
+  log.waits.set(row.session, { provider: row.provider, since, asked: row.at, slotAt: typeof row.slot_at === "number" ? row.slot_at : row.at });
+}
+
+/**
+ * The trees waiting for an account now, per provider, the longest wait and the trees waiting over an hour; both providers always go out, at 0 when none
+ * waits. A tree counts while its slot or its last ask is under WAIT_STALE_S old, the rule pi-pool's own book uses, so a tree that stopped asking drops out.
+ */
+export function waitSamples(log: UsageLog, now: number): Sample[] {
+  const seconds = now / 1000;
+  for (const [tree, wait] of log.waits) if (seconds - Math.max(wait.asked, wait.slotAt) > WAIT_STALE_S) log.waits.delete(tree);
+  return PROVIDERS.flatMap((provider): Sample[] => {
+    const ages = [...log.waits.values()].filter(wait => wait.provider === provider).map(wait => Math.max(0, seconds - wait.since));
+    const labels = { provider };
+    return [
+      { name: "harness.pool.trees_waiting", kind: "gauge", help: "Thread trees pi-pool holds waiting for an account now: a parked line in pi-pool.log with no unparked after it, asked again or due within 15 min.",
+        value: ages.length, labels },
+      { name: "harness.pool.wait_oldest", kind: "gauge", unit: "s", help: "How long the tree waiting longest for an account has waited, from the start of its wait.",
+        value: Math.max(0, ...ages), labels },
+      { name: "harness.pool.trees_waiting_hour", kind: "gauge", help: "Thread trees that have waited over an hour for an account.",
+        value: ages.filter(age => age > WAIT_HOUR_S).length, labels },
+    ];
+  });
+}
 
 export function addUsageLine(log: UsageLog, line: string, seenAt: number | null): void {
   const kind = line.includes('"usage_refresh"') ? "refresh" : line.includes('"usage_sample"') ? "sample" : null;
@@ -304,7 +347,10 @@ export async function catchUpUsage(log: UsageLog, path: string, now: number): Pr
         log.offset += bytesRead;
         const lines = (log.rest + log.decoder.write(chunk.subarray(0, bytesRead))).split("\n");
         log.rest = lines.pop() ?? "";
-        for (const line of lines) addUsageLine(log, line, first ? null : now);
+        for (const line of lines) {
+          addUsageLine(log, line, first ? null : now);
+          addWaitLine(log, line);
+        }
       }
     } finally { await file.close(); }
   }
@@ -353,7 +399,7 @@ export async function read(ctx: Context): Promise<Sample[]> {
     remoteUrl ? tcpUp(remoteUrl.hostname, Number(remoteUrl.port || (remoteUrl.protocol === "https:" ? 443 : 80))) : null,
     remote === null ? catchUpUsage(log, join(dir, "pi-pool.log"), ctx.now).then(() => true, () => false) : false,
   ]);
-  const out: Sample[] = [...hourSamples(hours), ...usageRead ? usageSamples(log) : []];
+  const out: Sample[] = [...hourSamples(hours), ...usageRead ? [...usageSamples(log), ...waitSamples(log, ctx.now)] : []];
   const up = (service: string, value: number) => out.push({ name: "harness.pool.service_up", kind: "gauge", help: "1 when the pool's resident service answers: hookd on hook.sock, serve on its port, or the remote pool this box uses.",
     value, labels: { service } });
   if (serveUp !== null) up("serve", serveUp);
