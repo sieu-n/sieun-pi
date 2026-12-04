@@ -6,7 +6,7 @@
  * Each run draws one agent per thread kind (`KINDS`: a room's comm thread, a DM's comm thread, the work thread, a job of the work thread
  * and a duty or check-in job) from the live agents GET /api/agents lists, with a seeded random source. An agent picked within `AGAIN_MS` waits
  * its turn; when too few others are left the run takes the one picked longest ago and counts it in `repeats`. An agent with no thread of
- * the kind on this box hands the kind to the next agent, and `skipped` says so.
+ * the kind on this box, or whose newest input of the kind is older than `IDLE_MS`, hands the kind to the next agent, and `skipped` says so.
  *
  * A capture is the first model request after the thread's newest input (`newestRequest`). `rebuild` reads the entries of that request's
  * context from the thread file, opened read-only, and runs them through the code of the pi-host release this box runs
@@ -52,6 +52,18 @@ export const KIND_WORDS: Record<Kind, string> = { "room-comm": "room comm thread
  * agent is picked twice within 7 days"). With 18 agents and 5 picks a run, a daily run has none left on its 4th day and takes repeats.
  */
 export const AGAIN_MS = 7 * 24 * 3600_000;
+
+/**
+ * A thread whose newest answered input is older than this hands its kind to the next agent: its stored request shows the layout of
+ * that day, and its next request gets the layout pi-host builds now. On 12-04 the d10 read took VP of GTM's DM comm thread, idle since
+ * 11-26, and read a 46,737-token part (chat brief, delegation and MCP sections, 26 skills) that no comm thread gets since 11-30
+ * (~/work/d10-261204/dm-comm-vp-of-gtm.md, finding 2). Then 2 of the 15 DM comm threads had their newest input over 7 days ago.
+ */
+export const IDLE_MS = 7 * 24 * 3600_000;
+
+/** Why a newest request made at `at` is too old to read, or undefined when it is recent enough. */
+export const idleMiss = (kind: Kind, at: number, now: number): string | undefined =>
+  now - at > IDLE_MS ? `its ${KIND_WORDS[kind]} got no input in ${Math.floor(IDLE_MS / 86_400_000)} days, so its next request has a newer layout than a capture would show` : undefined;
 
 export interface AgentRow { id: string; slug: string; name: string; host?: string; workThread?: string; comm?: Record<string, string>; archived?: boolean; test?: boolean }
 /** An agent as GET /api/agents answers it: its work thread as `thread` and one `comm` item per room. */
@@ -513,13 +525,16 @@ async function dutyJobs(server: string, agent: AgentRow): Promise<string[]> {
   return [...new Set(runs.map(run => run.job!.id))];
 }
 
-/** The agent's newest request of the kind on this box, or why it has none. */
+/** The agent's newest request of the kind on this box, or why it has none or why it is too old to read (`idleMiss`). */
 async function find(server: string, agent: AgentRow, kind: Kind): Promise<{ thread: string; ref: RequestRef } | { miss: string }> {
   const rooms = (prefix: string): string[] => Object.entries(agent.comm ?? {}).filter(([room]) => room.startsWith(prefix)).map(([, thread]) => thread);
   const threads = kind === "room-comm" ? rooms("ch_") : kind === "dm-comm" ? rooms("dm_") : kind === "duty-job" ? await dutyJobs(server, agent) : agent.workThread ? [agent.workThread] : [];
   if (!threads.length) return { miss: `it has no ${KIND_WORDS[kind]}` };
   if (!threads.some(thread => existsSync(threadFile(thread)))) return { miss: `its ${KIND_WORDS[kind]} has no thread file on this box${agent.host ? ` (the agent runs on ${agent.host})` : ""}` };
-  return newestOf(threads, kind === "job" ? "children" : "root", kind === "duty-job") ?? { miss: `its ${KIND_WORDS[kind]} holds no request that answers an input` };
+  const got = newestOf(threads, kind === "job" ? "children" : "root", kind === "duty-job");
+  if (!got) return { miss: `its ${KIND_WORDS[kind]} holds no request that answers an input` };
+  const idle = idleMiss(kind, got.ref.at, Date.now());
+  return idle ? { miss: idle } : got;
 }
 
 type Message = { role: string; content?: unknown; timestamp?: number; sections?: Record<string, string | null> };

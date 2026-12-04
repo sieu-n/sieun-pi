@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
-  AGAIN_MS, FACTORS, KINDS, agentOrder, agentRow, imageSize, imageTokens, lights, newestRequest, nextState, sample, seeded, split, userText, withoutHistory,
+  AGAIN_MS, FACTORS, IDLE_MS, KINDS, agentOrder, idleMiss, agentRow, imageSize, imageTokens, lights, newestRequest, nextState, sample, seeded, split, userText, withoutHistory,
   type AgentRow, type Body, type Kind, type State, type Tokens, type Try, type Usage,
 } from "../../scripts/duties/prompt-sample.ts";
 import { parseLights } from "../../web/src/lib/api/shared/duty.ts";
@@ -81,6 +81,15 @@ test("an agent with no thread of the kind here hands the kind to the next agent,
   assert.deepEqual(nobody.failed.map(fail => fail.kind).sort(), [...KINDS].sort());
   assert.match(nobody.failed.find(fail => fail.kind === "work")!.error, /^no agent has a work thread with a request on this box$/);
   assert.equal(nobody.skipped.length, 5);
+});
+
+test("a thread whose newest input is over 7 days old is too old to read, so its kind goes to the next agent", () => {
+  // 12-04: VP of GTM's DM comm thread got its newest input 8.0 days before the d10 run and showed a layout comm threads lost on 11-30.
+  assert.equal(IDLE_MS, 7 * DAY);
+  assert.equal(idleMiss("dm-comm", NOW - 6.9 * DAY, NOW), undefined);
+  assert.equal(idleMiss("dm-comm", NOW - IDLE_MS, NOW), undefined);
+  assert.equal(idleMiss("dm-comm", NOW - 8 * DAY, NOW), "its DM comm thread got no input in 7 days, so its next request has a newer layout than a capture would show");
+  assert.match(idleMiss("duty-job", NOW - 12.8 * DAY, NOW)!, /^its duty job got no input in 7 days/);
 });
 
 const USAGE: Usage = { input: 4, output: 60, cacheRead: 900, cacheWrite: 96 };
