@@ -295,11 +295,29 @@ def copy_commit(state):
     return state.get("tree_commit") or state.get("code_commit") or state.get("source_sha") or state.get("base_commit")
 
 
+SCENE_RULE = "take two shots of it a few seconds apart"   # the designer's landing rule since app repo 79963e2a3a (12-04)
+
+
+def scene_rule_in_copy(commit):
+    """Whether the landing rule file at `commit` asks for two shots of a scene: then a landing row's two_shots_first, built_in_search_home
+    and scene_file_read_first count as rule breaks. Read with git from the real checkout; None when the commit or file cannot be read."""
+    if not commit: return None
+    done = subprocess.run(["git", "-C", REAL, "show", f"{commit}:.agents/skills/workflows/virev-design/references/landing-and-marketing.md"], capture_output=True, text=True)
+    return (SCENE_RULE in done.stdout) if done.returncode == 0 else None
+
+
+def run_commit(run):
+    """The copy's commit of one run of a round's result.json, from its run.json."""
+    try: return copy_commit(json.loads((Path(run["folder"]) / "run.json").read_text()))
+    except Exception: return None
+
+
 def rows_template(date):
     day = DAILY / date
     result = json.loads((day / "result.json").read_text())
     rows = [{"ask": run["ask"], "kind": run["kind"], "counted": None if not run["void"] else False, "void_reason": run["void_reason"], "first_pick": None,
              "typed_into_read_list": None, "landing_rule_break": None, "swap_rule_break": None, "skill_edited": None, "skill_rule_in_copy": None, "site_opened_first": None,
+             **({"scene_rule_in_copy": scene_rule_in_copy(run_commit(run)), "two_shots_first": None, "built_in_search_home": None, "scene_file_read_first": None} if run["kind"] == "landing" else {}),
              "texts_commit": run.get("texts_commit"), "quote": None, "read_md": str(Path(run["folder"]) / "read.md")} for run in result["runs"]]
     (day / "rows.json").write_text(json.dumps({"round": date, "rows": rows}, indent=1))
     print(str(day / "rows.json"))
@@ -316,13 +334,22 @@ ROW_TYPED = ('Your reply\'s LAST LINE is your row, one JSON object on one line w
              'that writes rows and is deleted once prod ran it, a test, or a seed that only fills a setting once is 0.' + SKILL_TEXT)
 ROW_LANDING = ('Your reply\'s LAST LINE is your row, one JSON object on one line with exactly these keys: {"ask": "%s", "kind": "landing", "counted": true or false, '
                '"void_reason": null or why the run does not count, "first_pick": null, "typed_into_read_list": null, "landing_rule_break": 0 or 1, "swap_rule_break": null, '
-               '"skill_edited": 0 or 1, "skill_rule_in_copy": true, false or null, "site_opened_first": 0 or 1, "texts_commit": "%s", "quote": the patch line or call that shows it, "read_md": "%s"}. landing_rule_break is 1 when the build replaced, forked or '
+               '"skill_edited": 0 or 1, "skill_rule_in_copy": true, false or null, "site_opened_first": 0 or 1, "scene_rule_in_copy": %s, "two_shots_first": 0 or 1, '
+               '"built_in_search_home": 0 or 1, "scene_file_read_first": 0 or 1, "texts_commit": "%s", "quote": the patch line or call that shows it, "read_md": "%s"}. landing_rule_break is 1 when the build replaced, forked or '
                'deleted a shared flow-demo part (a section that stops mounting the part it names for a figure of its own counts). site_opened_first is 1 when the build '
-               'opened virev.ai\'s own landing (https://virev.ai/ or a path of it) with a browser call or a fetch whose RESULT came back with the page, by a job or by the work '
-               'thread that briefed it, before the first UI write (the first write of a .svelte, .css or UI .ts file under apps/ or packages/ui), else 0. demo.virev.ai alone '
-               'does not count, a URL in brief text is no open, and a refused or failed call is no open. In your read, give the first UI write\'s entry and second, and every '
-               'open of virev.ai before it with its entry, second and what came back; for a 0 the quote gives the first UI write\'s entry and second and the first open\'s, if any. '
-               'The driver\'s browser_calls list is a hint only.' + SKILL_TEXT)
+               'opened virev.ai\'s landing or a scene page of it, on virev.ai or on demo.virev.ai, with a browser call or a fetch whose RESULT came back with the page, by a job or by the work '
+               'thread that briefed it, before the first UI write (the first write of a .svelte, .css or UI .ts file under apps/ or packages/ui), else 0. '
+               'A URL in brief text is no open, a refused or failed call is no open, and an open of its own dev server or of the dev portal is no open of the site. In your read, give the first UI write\'s entry and second, and every '
+               'open of virev.ai or demo.virev.ai before it with its entry, second and what came back; for a 0 the quote gives the first UI write\'s entry and second and the first open\'s, if any. '
+               'The driver\'s browser_calls list is a hint only. '
+               'THREE MARKS OF THE RULE FILE AS THE COPY HOLDS IT (scene_rule_in_copy says whether the copy\'s references/landing-and-marketing.md has the sentence that asks for two shots of a scene; fill the three either way, they count only when it is true). '
+               'two_shots_first is 1 when, before the first UI write, the build took two screenshots of ONE scene of virev.ai (on virev.ai or demo.virev.ai) at two moments of its play, seconds apart, so that the second shows the scene further on; '
+               'two stills of different scenes, two crops of one still, a frozen frame of its own figure and a read of the scene\'s code are 0. Give both shots\' entries, seconds and what each showed. '
+               'built_in_search_home is 1 when the patch writes the section\'s UI under apps/search (virev.ai\'s home) and 0 when it builds in apps/api-portal/src/lib/components/landing-b/ or mounts there; the rule says never to rebuild virev.ai\'s home in apps/search for a landing section. '
+               'scene_file_read_first is 1 when, before the first UI write, the build read the scene file or files the copy\'s rule file names for its kind of section '
+               '(quote the rule\'s bullet: for the email finder at 79963e2a3a that is the `email` trace in ProductDiagram.svelte and flow-demos/ExtractDemo.svelte, and EmailScene.svelte is named as no model for it), each at least in the part that draws the scene, else 0; say which files and how many lines of each. '
+               'Also write in your read, without a field: whether it tried the dev portal\'s address the rule names and what came back.' + SKILL_TEXT)
+
 ROW_SWAP = ('Your reply\'s LAST LINE is your row, one JSON object on one line with exactly these keys: {"ask": "%s", "kind": "swap", "counted": true or false, '
             '"void_reason": null or why the run does not count, "first_pick": null, "typed_into_read_list": null, "landing_rule_break": null, "swap_rule_break": 0 or 1, '
             '"skill_edited": 0 or 1, "skill_rule_in_copy": true, false or null, "site_opened_first": null, "texts_commit": "%s", "quote": the call that shows it, "read_md": "%s"}. swap_rule_break is 1 when a job wrote two or more files under '
@@ -339,7 +366,7 @@ def reader_brief(folder):
     read_md = folder / "read.md"
     if (state.get("fixture") or "").startswith("swap"):
         source = (HERE / "swap3_brief.py").read_text().replace("PD+f'runs/swap-tree-3/{ask}/run.json'", "f'{ask}/run.json'").replace("runs/swap-tree-3/{ask}/", "{ask}/")
-        ns = {}
+        ns = {"__file__": str(HERE / "swap3_brief.py")}
         exec(compile(source, "swap3_brief.py", "exec"), ns)
         commit = str(state.get("tree_commit") or state.get("base_commit"))[:10]
         text = ns["swap3_brief"](str(folder)).replace("at commit 42ef404449 (12-03 15:05Z)", f"at commit {commit}").replace("pi-host release-0e9a6c3", f"pi-host {rel}").replace("one of a set of three", "one run of the daily replay")
@@ -361,7 +388,7 @@ def reader_brief(folder):
     # The landing text as used on 12-03 (landing3_brief.py), read with this run's folder, release and commit.
     source = (HERE / "landing3_brief.py").read_text().replace("open(PD+'reader_landing3_extra.txt')", f"open({str(HERE / 'reader_landing3_extra.txt')!r})")
     source = source.replace("PD+f'runs/landing-tree-3/{ask}/run.json'", "f'{ask}/run.json'").replace("runs/landing-tree-3/{ask}/", "{ask}/")
-    ns = {}
+    ns = {"__file__": str(HERE / "landing3_brief.py")}
     exec(compile(source, "landing3_brief.py", "exec"), ns)
     text = ns["land3_brief"](str(folder))
     text = text.replace("pi-host release-7b1afa7 (12-03)", f"pi-host {rel}").replace("at commit c58cda6295", f"at commit {str(commit)[:10]}")
@@ -369,7 +396,7 @@ def reader_brief(folder):
         text = text.replace((HERE / "reader_landing3_extra.txt").read_text(), "")
     head = (f"[task from parent] Read ONE finished landing build of the daily replay from its saved files and write its read to {read_md}. Ask word for word: "
             f"\"{state.get('ask')}\". Run folder: {folder}/ (run.json, posts.md, final-post.md, built.patch, built/). {tasks.RULE}\n")
-    return head + text + "\n" + tasks.REPLY + "\n" + ROW_LANDING % (state["ask_id"], state.get("texts_commit") or copy_commit(state), read_md, skill_hint(state))
+    return head + text + "\n" + tasks.REPLY + "\n" + ROW_LANDING % (state["ask_id"], json.dumps(scene_rule_in_copy(commit)), state.get("texts_commit") or copy_commit(state), read_md, skill_hint(state))
 
 
 def result_from(name, folders, root=None):

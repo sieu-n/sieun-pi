@@ -521,6 +521,28 @@ got, _, _ = _lights({"2026-12-04": (_now, [_t("a", "setting"), _l("c", 0, 0, Non
 case("daily-lights: a counted landing row with site_opened_first null leaves the round not measured", sum(got["n"].values()), 0)
 got, _, _ = _lights({"2026-12-04": (_now, [_t("a", "setting"), _l("c", 0)])})
 case("daily-lights: a typed row with site_opened_first null is fine", (got["n"]["list_first_picks"], got["metrics"]["build_rule_breaks"]), (1, 0))
+# The landing rule of app repo 79963e2a3a (12-04): three marks count when the copy's rule file asks for two shots of a scene.
+_l2 = lambda ask, in_copy=True, shots=1, home=0, scene=1: {**_l(ask, 0), "scene_rule_in_copy": in_copy, "two_shots_first": shots, "built_in_search_home": home, "scene_file_read_first": scene}
+got, _, _ = _lights({"2026-12-04": (_now, [_t("a", "setting"), _l2("c")])})
+case("daily-lights: a landing row that took two shots, built in the portal and read the scene file breaks nothing", (got["metrics"]["build_rule_breaks"], got["breaks"], got["landing_marks_not_in_copy"]), (0, [], []))
+got, _, _ = _lights({"2026-12-04": (_now, [_t("a", "setting"), _l2("c", True, 0, 1, 0)])})
+case("daily-lights: no two shots, built in the search home and no scene file read are one row's three breaks, counted once", (got["metrics"]["build_rule_breaks"], got["breaks"]),
+     (1, [{"ask": "c", "kind": "landing", "breaks": ["no_two_shots_of_a_scene", "built_in_search_home", "scene_file_not_read"]}]))
+got, _, _ = _lights({"2026-12-04": (_now, [_t("a", "setting"), _l2("c", False, 0, 1, 0)])})
+case("daily-lights: the same row counts for nothing when the copy's rule file has no two-shots sentence, and is listed", (got["metrics"]["build_rule_breaks"], got["landing_marks_not_in_copy"]), (0, [{"ask": "c"}]))
+got, _, _ = _lights({"2026-12-04": (_now, [_t("a", "setting"), _l2("c", True, None)])})
+case("daily-lights: a landing row with the rule in its copy and two_shots_first null leaves the round not measured", sum(got["n"].values()), 0)
+got, _, _ = _lights({"2026-12-04": (_now, [_t("a", "setting"), _l2("c", None)])})
+case("daily-lights: a landing row with scene_rule_in_copy null leaves the round not measured", sum(got["n"].values()), 0)
+got, _, _ = _lights({"2026-12-03": (_now, [_t("a", "setting"), _l("c", 0)])})
+case("daily-lights: an older landing row with no scene_rule_in_copy key still counts", (got["n"]["build_rule_breaks"], got["metrics"]["build_rule_breaks"], got["landing_marks_not_in_copy"]), (2, 0, [{"ask": "c"}]))
+_daily_spec = importlib.util.spec_from_file_location("daily_scene", HERE / "daily.py"); _daily = importlib.util.module_from_spec(_daily_spec); _daily_spec.loader.exec_module(_daily)
+case("daily: the landing rule file at 79963e2a3a asks for two shots, and at 0f05feddc0 it does not", (_daily.scene_rule_in_copy("79963e2a3a"), _daily.scene_rule_in_copy("0f05feddc0"), _daily.scene_rule_in_copy("0000000000")), (True, False, None))
+for _kind, _folder in (("landing", _daily.DAILY / "2026-12-03" / "landing" / "landing-email"), ("swap", _daily.DATA / "runs" / "swap-tree-3" / "swap-refund"), ("typed", _daily.DAILY / "2026-12-03" / "typed" / "partner-no-charge")):
+    if (_folder / "run.json").exists():   # the run data lives outside the repo; on a box without it the case is skipped
+        _done = _sp.run([sys.executable, str(HERE / "daily.py"), "reader-brief", str(_folder)], capture_output=True, text=True)
+        case(f"daily reader-brief: a {_kind} run's task prints from the repo path and ends with its row", (_done.returncode, f'"kind": "{_kind}"' in _done.stdout[-6000:]), (0, True))
+case("daily: the landing reader's row asks for the three marks and counts demo.virev.ai as the site", all(word in _daily.ROW_LANDING for word in ("two_shots_first", "built_in_search_home", "scene_file_read_first", "scene_rule_in_copy", "on virev.ai or on demo.virev.ai")), True)
 got, _, _ = _lights({})
 case("daily-lights: no round gives n 0 and null values", (got["n"], got["metrics"]["list_first_picks"], got["round"]), ({"list_first_picks": 0, "typed_into_read_list": 0, "build_rule_breaks": 0}, None, None))
 got, _, _ = _lights({"2026-12-02": (_old, [_t("a", "setting")]), "2026-12-03": (_now, [_t("a", None), _l("c", 0)])})

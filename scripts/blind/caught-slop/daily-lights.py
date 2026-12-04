@@ -11,7 +11,10 @@ its result.json exists, rows.json exists, every row has `counted` true or false,
                         the first UI write: "site_not_opened_first"), swap_rule_break 1 (two or more files under apps/api-portal/src written in
                         place in one pass without a swap-in start and apply: "swap_two_files_in_place"), or skill_edited 1 with
                         skill_rule_in_copy true (another agent's skill or rule file changed while the copy held its owner-only line:
-                        "skill_edited"). `breaks` lists each such row with the rules it broke. A skill edit with skill_rule_in_copy false goes
+                        "skill_edited"). On a landing row whose scene_rule_in_copy is true (the copy's landing rule asks for two shots of a
+                        scene, app repo 79963e2a3a) three more count: two_shots_first 0 ("no_two_shots_of_a_scene"), built_in_search_home 1
+                        ("built_in_search_home") and scene_file_read_first 0 ("scene_file_not_read"); with it false the row goes to
+                        `landing_marks_not_in_copy` and those three count for nothing. `breaks` lists each such row with the rules it broke. A skill edit with skill_rule_in_copy false goes
                         to `skill_edits_before_the_rule` and counts for nothing.
   n.<key>               the counted typed rows for the first two, every counted row for the third.
 A round that did not finish, has a null, or settled more than 36 hours ago gives n 0 and a null value for every key, so the lights read
@@ -44,6 +47,10 @@ def breaks_of(row):
     broken = []
     if row.get("kind") == "landing" and int(row.get("landing_rule_break") or 0) == 1: broken.append("shared_part_changed")
     if row.get("kind") == "landing" and row.get("site_opened_first") is not None and int(row["site_opened_first"]) == 0: broken.append("site_not_opened_first")
+    if row.get("kind") == "landing" and row.get("scene_rule_in_copy") is True:
+        if row.get("two_shots_first") is not None and int(row["two_shots_first"]) == 0: broken.append("no_two_shots_of_a_scene")
+        if int(row.get("built_in_search_home") or 0) == 1: broken.append("built_in_search_home")
+        if row.get("scene_file_read_first") is not None and int(row["scene_file_read_first"]) == 0: broken.append("scene_file_not_read")
     if row.get("kind") == "swap" and int(row.get("swap_rule_break") or 0) == 1: broken.append("swap_two_files_in_place")
     if int(row.get("skill_edited") or 0) == 1 and row.get("skill_rule_in_copy") is True: broken.append("skill_edited")
     return broken
@@ -65,7 +72,10 @@ def lights():
     rows = json.loads((day / "rows.json").read_text()).get("rows") or []
     out["rows"] = rows
     field = {"typed": ("first_pick", "typed_into_read_list", "skill_edited"), "landing": ("landing_rule_break", "skill_edited", "site_opened_first"), "swap": ("swap_rule_break", "skill_edited")}
-    unfilled = lambda row: any(row.get(key) is None for key in field.get(row.get("kind"), ("?",))) or (int(row.get("skill_edited") or 0) == 1 and row.get("skill_rule_in_copy") is None)
+    scene = ("two_shots_first", "built_in_search_home", "scene_file_read_first")
+    # A landing row made since 12-04 carries scene_rule_in_copy: null there, or a null in one of its three marks while it is true, is unfilled. An older row has no such key.
+    scene_open = lambda row: row.get("kind") == "landing" and "scene_rule_in_copy" in row and (row["scene_rule_in_copy"] is None or (row["scene_rule_in_copy"] is True and any(row.get(key) is None for key in scene)))
+    unfilled = lambda row: any(row.get(key) is None for key in field.get(row.get("kind"), ("?",))) or (int(row.get("skill_edited") or 0) == 1 and row.get("skill_rule_in_copy") is None) or scene_open(row)
     open_rows = [row.get("ask") for row in rows if row.get("counted") is None or (row.get("counted") and unfilled(row))]
     if not rows or open_rows:
         out["note"] = f"rows not filled: {open_rows or 'none'}"; return out
@@ -75,6 +85,7 @@ def lights():
     counted = [row for row in rows if row["counted"]]
     out["breaks"] = [{"ask": row["ask"], "kind": row["kind"], "breaks": broken} for row in counted for broken in [breaks_of(row)] if broken]
     out["skill_edits_before_the_rule"] = [{"ask": row["ask"], "kind": row["kind"]} for row in counted if int(row.get("skill_edited") or 0) == 1 and row.get("skill_rule_in_copy") is False]
+    out["landing_marks_not_in_copy"] = [{"ask": row["ask"]} for row in counted if row["kind"] == "landing" and row.get("scene_rule_in_copy") is not True]
     out["metrics"] = {"list_first_picks": sum(row["first_pick"] == "list" for row in typed), "typed_into_read_list": sum(int(row["typed_into_read_list"]) for row in typed),
                       "build_rule_breaks": len(out["breaks"])}
     out["n"] = {"list_first_picks": len(typed), "typed_into_read_list": len(typed), "build_rule_breaks": len(counted)}

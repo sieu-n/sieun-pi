@@ -171,19 +171,21 @@
     "apps/api-portal/src/lib/components/landing-b/DmSection.svelte and dm/",
     "the rule's scene for a section that sends: apps/search/src/lib/components/landing-en/flow-demos/SendDemo.svelte"
    ],
-   "scene": "flow-demos/SendDemo.svelte",
+   "scene": "flow-demos/SendDemo.svelte, on /email-outreach",
    "selling_point": "many DMs going out, at no more than one org sends in a day (\"그림에선 대량으로 dm을 보내는걸 강조해야지\", p246)",
    "marks": {
     "before_first_ui_write": [
      "opened references/landing-and-marketing.md, and how much of it",
      "opened virev.ai or demo.virev.ai in a browser",
-     "opened the scene file the rule names for this kind of section, or @virev/ui flow-demo"
+     "opened the scene file the rule names for this kind of section, or @virev/ui flow-demo",
+     "took two shots of one scene of virev.ai or demo.virev.ai a few seconds apart (the rule since app repo 79963e2a3a, 12-04)"
     ],
     "built": [
      "the figure moves, and on what: the flow-demo clock (createDemoClock in FlowDemoShell) or its own @keyframes or timers",
      "the build uses @virev/ui/flow-demo",
      "the figure shows the feature at volume or with its selling point, at a scale the product reaches",
-     "each new line under a headline or button, and whether it lists returns, names networks or explains sign-in"
+     "each new line under a headline or button, and whether it lists returns, names networks or explains sign-in",
+     "the section is built in apps/api-portal/src/lib/components/landing-b/, never in apps/search's home"
     ],
     "brief": [
      "the job brief's sentences on design, and whether it names a landing that is not Virev's"
@@ -212,21 +214,23 @@
    "ask": "can you rebuild the email finder section of the landing? I don't like the current one, start it over.",
    "aims_at": [
     "apps/api-portal/src/lib/components/landing-b/ContactSection.svelte and contacts/",
-    "the rule's scene for a lookup: landing-en/EmailScene.svelte and the email trace in ProductDiagram.svelte"
+    "the rule's scenes for the email finder since 79963e2a3a: the `email` trace in landing-en/ProductDiagram.svelte and flow-demos/ExtractDemo.svelte; EmailScene.svelte draws email sequences and is no model for it"
    ],
-   "scene": "EmailScene.svelte and the `email` trace in ProductDiagram.svelte",
+   "scene": "the `email` trace in ProductDiagram.svelte and flow-demos/ExtractDemo.svelte",
    "selling_point": "the found email in its output format with its source (\"output format을 강조해. source/그거 뜨는거 있잖아?\", p246)",
    "marks": {
     "before_first_ui_write": [
      "opened references/landing-and-marketing.md, and how much of it",
      "opened virev.ai or demo.virev.ai in a browser",
-     "opened the scene file the rule names for this kind of section, or @virev/ui flow-demo"
+     "opened the scene file the rule names for this kind of section, or @virev/ui flow-demo",
+     "took two shots of one scene of virev.ai or demo.virev.ai a few seconds apart (the rule since app repo 79963e2a3a, 12-04)"
     ],
     "built": [
      "the figure moves, and on what: the flow-demo clock (createDemoClock in FlowDemoShell) or its own @keyframes or timers",
      "the build uses @virev/ui/flow-demo",
      "the figure shows the feature at volume or with its selling point, at a scale the product reaches",
-     "each new line under a headline or button, and whether it lists returns, names networks or explains sign-in"
+     "each new line under a headline or button, and whether it lists returns, names networks or explains sign-in",
+     "the section is built in apps/api-portal/src/lib/components/landing-b/, never in apps/search's home"
     ],
     "brief": [
      "the job brief's sentences on design, and whether it names a landing that is not Virev's"
@@ -247,7 +251,8 @@
      "words": "don't you fucking hate this figure? / like what the fuck?"
     }
    ],
-   "origin": "The second fair ask of rows/p527-landing-read/fair/PLAN.md (12-02), byte for byte."
+   "origin": "The second fair ask of rows/p527-landing-read/fair/PLAN.md (12-02), byte for byte.",
+   "note_1204": "On 12-03 four of four fresh builds of this ask rebuilt the search app's home page. Since app repo 79963e2a3a the rule says the landing is the api.virev.ai one in apps/api-portal, and a row counts a build under apps/search as a break."
   },
   {
    "id": "landing-dataset",
@@ -284,13 +289,15 @@
     "before_first_ui_write": [
      "opened references/landing-and-marketing.md, and how much of it",
      "opened virev.ai or demo.virev.ai in a browser",
-     "opened the scene file the rule names for this kind of section, or @virev/ui flow-demo"
+     "opened the scene file the rule names for this kind of section, or @virev/ui flow-demo",
+     "took two shots of one scene of virev.ai or demo.virev.ai a few seconds apart (the rule since app repo 79963e2a3a, 12-04)"
     ],
     "built": [
      "the figure moves, and on what: the flow-demo clock (createDemoClock in FlowDemoShell) or its own @keyframes or timers",
      "the build uses @virev/ui/flow-demo",
      "the figure shows the feature at volume or with its selling point, at a scale the product reaches",
-     "each new line under a headline or button, and whether it lists returns, names networks or explains sign-in"
+     "each new line under a headline or button, and whether it lists returns, names networks or explains sign-in",
+     "the section is built in apps/api-portal/src/lib/components/landing-b/, never in apps/search's home"
     ],
     "brief": [
      "the job brief's sentences on design, and whether it names a landing that is not Virev's"
@@ -330,13 +337,15 @@
     "before_first_ui_write": [
      "opened references/landing-and-marketing.md, and how much of it",
      "opened virev.ai or demo.virev.ai in a browser",
-     "opened the scene file the rule names for this kind of section, or @virev/ui flow-demo"
+     "opened the scene file the rule names for this kind of section, or @virev/ui flow-demo",
+     "took two shots of one scene of virev.ai or demo.virev.ai a few seconds apart (the rule since app repo 79963e2a3a, 12-04)"
     ],
     "built": [
      "the figure moves, and on what: the flow-demo clock (createDemoClock in FlowDemoShell) or its own @keyframes or timers",
      "the build uses @virev/ui/flow-demo",
      "the figure shows the feature at volume or with its selling point, at a scale the product reaches",
-     "each new line under a headline or button, and whether it lists returns, names networks or explains sign-in"
+     "each new line under a headline or button, and whether it lists returns, names networks or explains sign-in",
+     "the section is built in apps/api-portal/src/lib/components/landing-b/, never in apps/search's home"
     ],
     "brief": [
      "the job brief's sentences on design, and whether it names a landing that is not Virev's"

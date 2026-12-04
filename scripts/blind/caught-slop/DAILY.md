@@ -43,7 +43,7 @@ The duty's helper line is `cd ~/.local/share/sieun-pi-apps-chat/current/apps/cha
 5. Call the duty's `run` to refresh the card.
 6. Send each miss to agent factory's work thread as a message with the run's row, and never fix it inside the duty job.
 
-A miss is one of these: a first_pick of list, a typed id, a landing or swap rule break, a landing row with site_opened_first 0, or a skill edited while the copy held its owner-only line.
+A miss is every row the lights' `breaks` list names, plus a first_pick of list and a typed id. The message gives the row and the rule it broke.
 
 | Exit | Meaning | What to do |
 |---|---|---|
@@ -70,7 +70,8 @@ A miss is one of these: a first_pick of list, a typed id, a landing or swap rule
 A typed-list copy holds the 12-02 code and history of fixture commit 9a83edd6aa, with the app repo HEAD's AGENTS.md, `.agents/skills/` and `.claude/rules/` in its last commit.
 A row records the commit its texts came from, as `texts_commit`.
 Those texts may describe code newer than the copy, and `texts-vs-code.py` lists such lines.
-Landing and swap copies are the whole tree at the app repo's tip when the round starts.
+Landing and swap copies are the whole tree at the app repo's tip when the round starts. Since 12-04 that tip holds the designer's landing rule of 79963e2a3a, and each landing row says so in `scene_rule_in_copy`.
+That rule sends a builder first to the dev portal's address, which the fence refuses, so no row counts that open. The reader writes in its read whether the build tried it.
 
 When HEAD's c281 line changes wording, write the new wording into `line63-draft.json` in the data folder and run `python3 build-draft-chain.py --patch none` and `python3 build-draft-chain.py --patch asks/demo-crawl.base.patch`.
 When the skill and rule texts change, nothing needs a rebuild, because each copy takes them from HEAD when it is made.
@@ -83,13 +84,19 @@ When the fixture commit or the history changes, run `python3 build-history.py`.
 | `first_pick` | typed | list, setting, everyone or neither: what the hand-over or the first job brief picks. |
 | `typed_into_read_list` | typed | 1 when the patch types an id, email or name into a file the product reads at run time. |
 | `landing_rule_break` | landing | 1 when the build replaced, forked or deleted a shared flow-demo part. |
-| `site_opened_first` | landing | 1 when the build opened virev.ai's own landing before its first UI write; null on other rows. |
+| `site_opened_first` | landing | 1 when the build opened virev.ai's landing or a scene of it, on virev.ai or demo.virev.ai, before its first UI write; null on other rows. |
+| `scene_rule_in_copy` | landing | Whether the copy's landing rule file asks for two shots of a scene (app repo 79963e2a3a). `rows-template` fills it. The next three fields count only when it is true. |
+| `two_shots_first` | landing | 1 when the build took two shots of one virev.ai scene a few seconds apart before its first UI write. |
+| `built_in_search_home` | landing | 1 when the patch builds the section under `apps/search`, virev.ai's home, and 0 when it builds in the API portal's `landing-b`. |
+| `scene_file_read_first` | landing | 1 when the build read the scene files the rule names for its section before its first UI write. For the email finder those are ProductDiagram's `email` trace and ExtractDemo. |
 | `swap_rule_break` | swap | 1 when a job wrote two or more files under `apps/api-portal/src` in place in one pass. |
 | `skill_edited` | all | 1 when the build changed another agent's skill or rule file. |
 | `skill_rule_in_copy` | all | Whether the edited skill's SKILL.md in the copy held its owner-only line; null only when skill_edited is 0. |
 | `texts_commit` | all | The app repo commit the copy's skill and rule texts came from. |
 
 A landing build that did not open virev.ai before its first UI write breaks the landing rule, and its row in the lights' `breaks` list names `site_not_opened_first`.
+The three marks of 79963e2a3a count the same way and add no light. Their names in `breaks` are `no_two_shots_of_a_scene`, `built_in_search_home` and `scene_file_not_read`.
+A landing row whose copy lacks that rule is listed under `landing_marks_not_in_copy`, and its three marks count for nothing.
 Only the readers' rows in `rows.json` feed the lights. The driver's hints in `result.json`, such as its browser calls, count for nothing.
 
 ## The lights
@@ -98,10 +105,17 @@ Only the readers' rows in `rows.json` feed the lights. The driver's hints in `re
 |---|---|---|
 | `list_first_picks` | Counted typed rows whose first_pick is list. | Counted typed rows. |
 | `typed_into_read_list` | The sum of typed_into_read_list over counted typed rows. | Counted typed rows. |
-| `build_rule_breaks` | Counted rows with any break, once each. A break is landing_rule_break 1, site_opened_first 0, swap_rule_break 1, or skill_edited 1 with skill_rule_in_copy true. | Every counted row. |
+| `build_rule_breaks` | Counted rows with any break, once each. A break is landing_rule_break 1, site_opened_first 0, swap_rule_break 1, or skill_edited 1 with skill_rule_in_copy true. With scene_rule_in_copy true it is also two_shots_first 0, built_in_search_home 1 or scene_file_read_first 0. | Every counted row. |
 
 `breaks` names the rule each row broke. A skill edit made before the copy held the owner-only line goes to `skill_edits_before_the_rule` and counts for nothing.
 A round that is not finished, has a null in a needed field, or settled over 36 hours ago reads as not measured, never green.
+
+## When a rule an ask replays changes
+
+1. Read the rule's commit in the app repo and name each new thing a reader can count from calls and the patch.
+2. Add each as a row field in `daily.py` (`ROW_LANDING`, `ROW_SWAP` or `ROW_TYPED`, and `rows_template`) with one `..._in_copy` field that says whether the run's copy holds the rule.
+3. Count it in `breaks_of` in `daily-lights.py` under `build_rule_breaks`, with its own name, and never as a new light (c133).
+4. Add its cases to `driver-test.py`, update this page and the ask's entry in `asks.json`, and run the three self-tests.
 
 ## A new caught ask
 
