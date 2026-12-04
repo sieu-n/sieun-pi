@@ -55,6 +55,9 @@ const DUTY_FILE = join(dirname(fileURLToPath(import.meta.url)), "engage-reads.du
  *   run until it moves on: on 10-19 the metric read 100% while 32 open walks sat on cursor_provenance_missing. The run detail
  *   deep_walks_open_stuck counts them. An open walk that errored and started inside one cadence is retrying, so it is left out, and the
  *   deep_walks flag shows those as their own count with their codes. NOT_PAGINATION below names the codes left out of the stops.
+ * - graph_heavy_ig_deaths is run detail with a handOff flag, as paced_busy_hour_share is (c75): the owner, 12-05 on the followers and following
+ *   suspensions, "we should test for this, and monitor/daily check for these" and "don't introduce a new system" (#1128-api-portal-v2-dev p388,
+ *   p390). graphDeathSplit() below has its numbers.
  * - canary_ig_deaths_1h, canary_accounts_short, staging_tagged_overdue_24h, deep_walks_open_stuck, paced_busy_hour_share, paced_accts_200plus, paced_serveable_hours, best_proven_rate, prod_proven_rate, prod_accounts_on_hand and source_errors are run detail:
  *   report() writes them to the output, the server does not judge them, and the canary_short, staging_stall and busy_hour_share flags carry them to the fix jobs.
  * - main() also sends prod_accounts_on_hand, prod_proven_rate, prod_capacity_pages_day and the headline's target to prod otel (capacityGauges), and the Grafana
@@ -139,7 +142,7 @@ export const CODE_CAUSES: Readonly<Record<string, Cause>> = {
   relogin_account_not_found: "instagram", relogin_challenge: "instagram", relogin_disabled: "instagram", relogin_gone: "instagram", relogin_suspended: "instagram",
   relogin_bad_password: "bad_password", relogin_two_factor: "ours",
 };
-export type Source = "grafana auth" | "prod read log" | "prod supply holds" | "staging read log" | "staging watch health" | "staging config" | "prod accounts" | "prod config" | "prod healthy gauge" | "prod lapsed bindings" | "prod death gauge" | "prod deep walks" | "prod stuck accounts";
+export type Source = "grafana auth" | "prod read log" | "prod graph reads" | "prod supply holds" | "staging read log" | "staging watch health" | "staging config" | "prod accounts" | "prod config" | "prod healthy gauge" | "prod lapsed bindings" | "prod death gauge" | "prod deep walks" | "prod stuck accounts";
 /**
  * How long an account may sit frozen for a shared exit, on 302s, or parked with a dead jar before it counts as stuck. The launch VP's number
  * (10-18): the accounts job wakes every 2 h, and jar account 16 sat active on 302s for 24 h (55 of 55 reads, 10-14 13:16Z to 10-15 12:00Z).
@@ -153,7 +156,7 @@ export const STUCK_302S = 3;
  */
 export const FEEDS: Readonly<Record<Source, readonly string[]>> = {
   "grafana auth": ["prod_capacity_pages_day", "fleet_ig_killed_pct", "canary_ig_deaths_1h", "paced_busy_hour_share"],
-  "prod read log": ["prod_capacity_pages_day", "paced_busy_hour_share"], "prod supply holds": ["prod_capacity_pages_day", "paced_busy_hour_share"], "prod healthy gauge": ["prod_capacity_pages_day"], "prod lapsed bindings": ["prod_capacity_pages_day"],
+  "prod read log": ["prod_capacity_pages_day", "paced_busy_hour_share"], "prod graph reads": [], "prod supply holds": ["prod_capacity_pages_day", "paced_busy_hour_share"], "prod healthy gauge": ["prod_capacity_pages_day"], "prod lapsed bindings": ["prod_capacity_pages_day"],
   "prod accounts": ["prod_capacity_pages_day", "fleet_ig_killed_pct", "canary_ig_deaths_1h"],
   "prod config": ["prod_capacity_pages_day", "fleet_ig_killed_pct", "canary_ig_deaths_1h"],
   "prod death gauge": ["fleet_ig_killed_pct", "canary_ig_deaths_1h"],
@@ -198,6 +201,7 @@ export interface EngageData {
   now: number;
   days?: DayPages[]; hours?: AccountHour[]; heldHours?: Set<string>; stagingLastReadAt?: number | null; stagingOverdue?: StagingOverdue; stagingPauses?: StagingPause[]; accounts?: Account[]; deaths?: Death[]; config?: Record<string, string>; rosterChanges?: RosterChange[];
   healthy?: number; lapsed?: Lapsed; deepWalks?: DeepWalks; stuck?: StuckAccount[]; paced?: Paced;
+  graphDays?: GraphDay[];
   /** crawler_v3_engage_deaths_24h by cause. */
   deathGauge?: Record<string, number>;
   errors: { source: Source; message: string }[];
@@ -507,6 +511,56 @@ export function canaryOversizeFlag(roster: ReadonlySet<number>, days: readonly D
     + `fleet_ig_killed_pct leaves out ${inCanary.length - allowed} accounts that belong to the fleet. Fix the roster keeper (canary_roster.py) or engage.canary_roster_pct's default; a hand write of engage.canary_accounts is d3 fault F15.`).slice(0, 600) };
 }
 
+/** One prod account's sends on one full UTC day (GRAPH_DAYS_SQL): `graph` are its followers and following reads with an HTTP answer. */
+export interface GraphDay { day: string; accountId: number; graph: number }
+/**
+ * The followers and following reads a day at which an account counts as graph heavy: one past GRAPH_PAGES_PER_WINDOW (19 in any 24 h,
+ * apps/crawler-v3/src/platforms/instagram/engage/tuning.py). EVIDENCE.md L27 there backs it: on prod from 10-26 13:00Z to 10-27 13:00Z, 12 of the
+ * 29 accounts that sent 20 or more such pages went account_suspended, and 0 of the 136 that sent fewer.
+ * measured: prod 11-04 to 12-03, 0 of 1,067 account-days sent 20 or more (the most was 15), and Instagram killed 73 accounts on days they sent fewer.
+ */
+export const GRAPH_HEAVY_PAGES = 20;
+/** The full UTC days graphDeathSplit() sums for the run's 30-day line. */
+export const GRAPH_SPLIT_DAYS = 30;
+/** Account-days and the Instagram kills on them, at GRAPH_HEAVY_PAGES or more followers and following reads (`heavy`) and under it (`light`). */
+export interface GraphSplit { heavy: { days: number; died: number }; light: { days: number; died: number } }
+/**
+ * The account-days of `rows` on the days `onDay` keeps, split at GRAPH_HEAVY_PAGES, with the accounts Instagram killed (causeOf) on that UTC day.
+ * A death on a day the account sent nothing is in neither side.
+ */
+export function graphDeathSplit(rows: readonly GraphDay[], deaths: readonly Death[], onDay: (day: string) => boolean): GraphSplit {
+  const dayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+  const killed = new Set(deaths.filter(death => causeOf(death) === "instagram").map(death => `${dayOf(death.at)} ${death.accountId}`));
+  const split: GraphSplit = { heavy: { days: 0, died: 0 }, light: { days: 0, died: 0 } };
+  for (const row of rows) {
+    if (!onDay(row.day)) continue;
+    const side = row.graph >= GRAPH_HEAVY_PAGES ? split.heavy : split.light;
+    side.days += 1;
+    if (killed.has(`${row.day} ${row.accountId}`)) side.died += 1;
+  }
+  return split;
+}
+
+/**
+ * The graph_deaths line for the last full UTC day before `now` and the GRAPH_SPLIT_DAYS before it, and graph_heavy_ig_deaths, the accounts
+ * Instagram killed that day after 20 or more followers and following reads. Above 0 the line is a handOff named graph_heavy_deaths, because
+ * the crawler should never let an account read that many.
+ */
+export function graphDeathsFlag(rows: readonly GraphDay[], deaths: readonly Death[], now: number): { value: number; flag: FlaggedSlice } {
+  const today = Date.parse(`${new Date(now).toISOString().slice(0, 10)}T00:00:00Z`);
+  const day = new Date(today - DAY).toISOString().slice(0, 10);
+  const first = new Date(today - GRAPH_SPLIT_DAYS * DAY).toISOString().slice(0, 10);
+  const last = graphDeathSplit(rows, deaths, row => row === day);
+  const month = graphDeathSplit(rows, deaths, row => row >= first && row <= day);
+  const value = last.heavy.died;
+  const excerpt = `graph_heavy_ig_deaths ${value} on ${day} UTC (target 0): Instagram killed ${last.heavy.died} of the ${last.heavy.days} prod accounts that sent `
+    + `${GRAPH_HEAVY_PAGES} or more followers or following pages that day, and ${last.light.died} of the ${last.light.days} that sent fewer. `
+    + `From ${first} to ${day}: ${month.heavy.died} of ${fmt(month.heavy.days)} account-days at ${GRAPH_HEAVY_PAGES} or more, ${month.light.died} of ${fmt(month.light.days)} under it. `
+    + (value ? "The crawler holds an account to GRAPH_PAGES_PER_WINDOW 19 such pages in any 24 h (engage/tuning.py), so find the read path that went past it and fix it. Put a d1/graph_heavy_ig_deaths fix step under p1 with a live job, as for a missed metric."
+      : "The crawler holds an account to GRAPH_PAGES_PER_WINDOW 19 such pages in any 24 h (engage/tuning.py, EVIDENCE.md L27).");
+  return { value, flag: { at: now, kind: value ? "graph_heavy_deaths" : "graph_deaths", ...value ? { handOff: true as const, sig: day } : {}, excerpt: excerpt.slice(0, 900) } };
+}
+
 /** The precheck output from measured data. */
 export function report(data: EngageData, dutyMetrics: readonly DutyMetric[]): PrecheckOutput {
   const { now } = data;
@@ -610,6 +664,11 @@ export function report(data: EngageData, dutyMetrics: readonly DutyMetric[]): Pr
       + kinds.map(kind => `${words[kind]}: ${data.stuck!.filter(account => account.kind === kind).map(account => `${account.accountId} since ${utc(account.since)}`).join(", ")}, fixed in ${fixes[kind]}`).join("; ")
       + ". Ship the fix in that code path; a hand thaw or activation is a hand fix d3 counts (F5).").slice(0, 900) });
   }
+  if (data.graphDays && data.deaths) {
+    const graph = graphDeathsFlag(data.graphDays, data.deaths, now);
+    metrics.graph_heavy_ig_deaths = graph.value;
+    flagged.push(graph.flag);
+  }
   if (data.paced) {
     metrics.paced_accts_200plus = data.paced.accounts;
     metrics.paced_serveable_hours = data.paced.hours;
@@ -633,6 +692,13 @@ const DEAD_SQL = `('${DEAD.join("', '")}')`;
 export const DAYS_SQL = `select to_char(l.at at time zone 'UTC', 'YYYY-MM-DD') as day, l.account_id, sum(l.pages) as pages
 from ig_engage_read_log l join ig_engage_accounts a on a.id = l.account_id
 where a.world = 'prod' and l.at < date_trunc('day', now() at time zone 'UTC') at time zone 'UTC' group by 1, 2 having sum(l.pages) > 0`;
+/** GraphDay rows over the GRAPH_SPLIT_DAYS full UTC days before today, for every prod account that sent a read. */
+export const GRAPH_DAYS_SQL = `select to_char(l.at at time zone 'UTC', 'YYYY-MM-DD') as day, l.account_id,
+  count(*) filter (where l.route in ('following', 'followers') and l.http_status is not null) as graph
+from ig_engage_read_log l join ig_engage_accounts a on a.id = l.account_id
+where a.world = 'prod' and l.dispatched is distinct from false
+  and l.at >= (date_trunc('day', now() at time zone 'UTC') - interval '${GRAPH_SPLIT_DAYS} days') at time zone 'UTC'
+  and l.at < date_trunc('day', now() at time zone 'UTC') at time zone 'UTC' group by 1, 2`;
 /** HOURS_SQL's rows per account and UTC hour over the PROOF_DAYS full UTC days before today, the newest window servedDays() reads; pacedOf() scores its last day. */
 export const HOURS_SQL = `select to_char(l.at at time zone 'UTC', 'YYYY-MM-DD') as day, extract(hour from l.at at time zone 'UTC')::int as hour, l.account_id,
   sum(l.pages) as pages, count(*) filter (where l.reason = 'account_busy') as busy, count(*) filter (where l.reason = 'transport') as transport,
@@ -838,6 +904,11 @@ export function busyHourFlag(paced: Paced, at: number): FlaggedSlice | null {
 
 export const daysOf = (rows: Record<string, unknown>[]): DayPages[] => rows.map(row => ({ day: String(row.day), accountId: Number(row.account_id), pages: Number(row.pages) }));
 export const hoursOf = (rows: Record<string, unknown>[]): AccountHour[] => rows.map(row => ({ day: String(row.day), hour: Number(row.hour), accountId: Number(row.account_id), pages: Number(row.pages), busy: Number(row.busy), transport: Number(row.transport ?? 0), sends: Number(row.sends) }));
+export const graphDaysOf = (rows: Record<string, unknown>[]): GraphDay[] => rows.map(row => {
+  const graph = Number(row.graph ?? NaN), accountId = Number(row.account_id ?? NaN);
+  if (!Number.isInteger(graph) || !Number.isInteger(accountId)) throw new Error(`graph reads: unexpected row ${JSON.stringify(row).slice(0, 80)}`);
+  return { day: String(row.day), accountId, graph };
+});
 export const accountsOf = (rows: Record<string, unknown>[]): Account[] => rows.map(row => ({ id: Number(row.id), status: String(row.status), ...(row.reason ? { reason: String(row.reason) } : {}) }));
 export const stagingPausesOf = (rows: Record<string, unknown>[]): StagingPause[] => rows.map(row => ({
   key: String(row.key), auditId: num(row.id), at: num(row.at), actor: row.actor == null ? null : String(row.actor), reason: row.reason == null ? null : String(row.reason),
@@ -889,7 +960,7 @@ export async function measure(query: DsQuery | null, authError: string | null, n
   });
   if (!query) {
     data.errors.push({ source: "grafana auth", message: authError ?? "no Grafana login" });
-    for (const source of ["prod read log", "prod supply holds", "staging read log", "staging config", "prod accounts", "prod config", "prod healthy gauge"] as const) data.errors.push({ source, message: "not read: no Grafana login" });
+    for (const source of ["prod read log", "prod graph reads", "prod supply holds", "staging read log", "staging config", "prod accounts", "prod config", "prod healthy gauge"] as const) data.errors.push({ source, message: "not read: no Grafana login" });
     const [walks, lapsed, stuck, due] = await Promise.all([deepWalks, lapsedBindings, stuckAccounts, stagingOverdue]);
     if (walks) data.deepWalks = walks;
     if (due) data.stagingOverdue = due;
@@ -901,9 +972,10 @@ export async function measure(query: DsQuery | null, authError: string | null, n
   const daysRead = step("prod read log", async () => daysOf(await sqlRows(query, PG.prod, DAYS_SQL)));
   // The holds cover every day provenRates() may prove on, from the read log's first day.
   const firstDay = daysRead.then(rows => rows?.map(row => row.day).sort()[0]);
-  const [days, hours, heldHours, staging, stagingPauses, accounts, deaths, config, rosterChanges, healthy, gauge, walks, due, lapsed, stuck] = await Promise.all([
+  const [days, hours, graphDays, heldHours, staging, stagingPauses, accounts, deaths, config, rosterChanges, healthy, gauge, walks, due, lapsed, stuck] = await Promise.all([
     daysRead,
     step("prod read log", async () => hoursOf(await sqlRows(query, PG.prod, HOURS_SQL))),
+    step("prod graph reads", async () => graphDaysOf(await sqlRows(query, PG.prod, GRAPH_DAYS_SQL))),
     step("prod supply holds", async () => {
       const first = await firstDay;
       const from = first ? Date.parse(`${first}T00:00:00Z`) : today - PROOF_DAYS * DAY;
@@ -926,7 +998,7 @@ export async function measure(query: DsQuery | null, authError: string | null, n
     lapsedBindings,
     stuckAccounts,
   ]);
-  Object.assign(data, days && { days }, hours && { hours }, heldHours && { heldHours }, staging !== undefined && { stagingLastReadAt: staging }, stagingPauses && { stagingPauses }, accounts && { accounts }, deaths && { deaths }, config && { config }, rosterChanges && { rosterChanges },
+  Object.assign(data, days && { days }, hours && { hours }, graphDays && { graphDays }, heldHours && { heldHours }, staging !== undefined && { stagingLastReadAt: staging }, stagingPauses && { stagingPauses }, accounts && { accounts }, deaths && { deaths }, config && { config }, rosterChanges && { rosterChanges },
     healthy !== undefined && { healthy }, lapsed && { lapsed }, gauge && { deathGauge: gauge }, walks && { deepWalks: walks }, due && { stagingOverdue: due }, stuck && { stuck },
     hours && heldHours && { paced: pacedOf(hours, new Date(today - DAY).toISOString().slice(0, 10), heldHours) });
   return data;
