@@ -7,6 +7,7 @@
 // It runs only when the pushed commits change a file of that program, a TypeScript file they delete, or the tsconfig.
 // When they change a file of the program or a module of scripts/, such as release-apps-chat.mjs, it also refuses a tip whose program holds a repo file that the
 // commit's own archivePaths leaves out of the release copy (release-archive.mjs), as 8dd388bc4 did with unit-bind.ts on 12-04.
+// When they change a file the http1 fetch entries check reads, it runs that check on the tip too (http1-entries.mjs), as 899792eb0 failed it on 12-04.
 // Each run stores every path the compiler asked about and the result, keyed by a hash of those paths at the commit. A push whose
 // commit hashes the same reuses the result in seconds: on 12-03 four pushes of one job lost the race to main while the check ran,
 // and the job then pushed with --no-verify.
@@ -18,6 +19,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pushedCommits } from "./mass-delete.mjs";
+import { entriesCheck } from "./http1-entries.mjs";
 import { gapRefusal, RELEASE_SCRIPT, releaseGaps } from "./release-archive.mjs";
 
 export const TSCONFIG = "apps/chat/server/tsconfig.json";
@@ -288,7 +290,7 @@ function typeCheckTip(cwd, tip, changed) {
 
 /**
  * The verdict for one pushed tip: the type check's, then, when the push changes a file of the program or a module of scripts/, whether the
- * chat app release copies every repo file of the program (release-archive.mjs). Each refusal is its own entry.
+ * chat app release copies every repo file of the program (release-archive.mjs), then the http1 fetch entries check. Each refusal is its own entry.
  */
 export async function checkTip(cwd, tip, changed) {
   const typed = typeCheckTip(cwd, tip, changed);
@@ -304,6 +306,9 @@ export async function checkTip(cwd, tip, changed) {
       else notes.push(`pre-push: the chat app release copies all ${compiles(typed.files.length)}`);
     }
   }
+  const entries = await entriesCheck(cwd, tip, changed);
+  if (entries.refusal) refusals.push(entries.refusal);
+  if (entries.note) notes.push(entries.note);
   return { refusals, notes };
 }
 

@@ -340,3 +340,74 @@ test("pre-push refuses a tip whose server program imports a file its own release
     }
   });
 });
+
+// On 12-04 899792eb0 added apps/chat/scripts/duties/no-maker-spend.ts, whose fetch passes a signal and a body with no http1-fetch import
+// first, and every release failed its http1 fetch entries check until 9c8dfe718. The hook now runs that check on each pushed tip.
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const hasCommit = (sha) => spawnSync("git", ["cat-file", "-e", `${sha}^{commit}`], { cwd: root, env: cleanEnv }).status === 0;
+
+test("pre-push runs the http1 fetch entries check on the real trees of 899792eb0 and 9c8dfe718", { skip: !hasCommit("899792eb0") && "this clone lacks 899792eb0" }, async () => {
+  const { entriesCheck } = await import(pathToFileURL(path.join(hooks, "http1-entries.mjs")).href);
+  const { rangePaths } = await import(pathToFileURL(path.join(hooks, "server-typecheck.mjs")).href);
+  const bad = await entriesCheck(root, "899792eb0", rangePaths(root, ["899792eb0"]));
+  assert.match(bad.refusal, /pre-push: refused 899792eb0, because the http1 fetch entries check/);
+  assert.match(bad.refusal, /\n  apps\/chat\/scripts\/duties\/no-maker-spend\.ts:76 aborts a fetch with a body, and no service imports it; import "\.\.\/\.\.\/\.\.\/\.\.\/utils\/http1-fetch\/http1-fetch\.mjs" first in it\n/);
+  const fixed = await entriesCheck(root, "9c8dfe718", rangePaths(root, ["9c8dfe718"]));
+  assert.equal(fixed.refusal, null);
+  assert.match(fixed.note, /pre-push: http1 fetch entries check passed on \d+ files in [\d.]+ s/);
+});
+
+/** The fixture's check module: the real one with no services, because the fixture repo holds none of them. */
+const fixtureCheck = () => [
+  `import { entryProblems as withServices, filesAt, reads } from ${JSON.stringify(pathToFileURL(path.join(root, "utils/http1-fetch/entries.mjs")).href)};`,
+  "export { filesAt, reads };",
+  "export const entryProblems = (files) => withServices(files, []);",
+  "",
+].join("\n");
+const UPLOAD = 'export const send = (body, signal) => fetch("http://127.0.0.1:1/", { method: "POST", body, signal });\n';
+const IMPORT = 'import "../../utils/http1-fetch/http1-fetch.mjs";\n';
+
+function entriesRepo(t) {
+  const r = repo(t);
+  const sha = r.privateCommit({
+    "utils/http1-fetch/entries.mjs": fixtureCheck(),
+    "utils/http1-fetch/entries.test.mjs": "// the release runs entryProblems from ./entries.mjs\n",
+    "utils/http1-fetch/http1-fetch.mjs": "export {};\n",
+  }, "feat(utils): http1 fetch entries check");
+  const result = r.push(sha);
+  assert.equal(result.status, 0, result.stderr);
+  r.git(["fetch", "-q", "origin"]);
+  return r;
+}
+
+test("pre-push refuses a tip with a fetch that passes a signal and a body and no http1-fetch import first", async (t) => {
+  await t.test("the file and line are named, with the import to add, and main stays where it was", (t) => {
+    const r = entriesRepo(t);
+    const before = r.remoteHead();
+    const sha = r.privateCommit({ "scripts/duties/send.mjs": UPLOAD }, "feat(duties): send");
+    const result = r.push(sha);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, new RegExp(`pre-push: refused ${sha.slice(0, 9)}, because the http1 fetch entries check`));
+    assert.match(result.stderr, /\n  scripts\/duties\/send\.mjs:1 aborts a fetch with a body, and no service imports it; import "\.\.\/\.\.\/utils\/http1-fetch\/http1-fetch\.mjs" first in it\n/);
+    assert.equal(r.remoteHead(), before);
+  });
+  await t.test("the same file passes with the import first, while the working tree holds the file without it", (t) => {
+    const r = entriesRepo(t);
+    r.write("scripts/duties/send.mjs", UPLOAD);
+    const sha = r.privateCommit({ "scripts/duties/send.mjs": IMPORT + UPLOAD }, "feat(duties): send over HTTP/1.1");
+    const result = r.push(sha);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /pre-push: http1 fetch entries check passed on 5 files/);
+    assert.equal(r.remoteHead(), sha);
+  });
+  await t.test("a docs-only push runs no entries check, even on a main that already fails it", (t) => {
+    const r = entriesRepo(t);
+    const bad = r.privateCommit({ "scripts/duties/send.mjs": UPLOAD }, "feat(duties): send");
+    assert.equal(r.push(bad, ["--no-verify"]).status, 0);
+    r.git(["fetch", "-q", "origin"]);
+    const docs = r.privateCommit({ "README.md": "# fixture\n\nMore words.\n" }, "docs: more words");
+    const result = r.push(docs);
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stderr, /http1 fetch entries/);
+  });
+});
