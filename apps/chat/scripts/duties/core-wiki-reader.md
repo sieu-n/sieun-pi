@@ -41,7 +41,7 @@ A page is a leftover when it is one of these.
 - A dated snapshot: numbers or state of one day that nobody updates.
 - A proposal that was built (the current reference now covers it) or dropped.
 - A duplicate of another page that says the same thing.
-- Raw data: a probe dump, transcript or measurement file in apps/ or domains/ that no current page needs.
+- Raw data: a probe dump, transcript or measurement file that no current page cites. A data file a current page cites, such as an experiment's own run data, stays beside that page in any folder.
 
 Judge a page by the folder's purpose. Under apps/ and domains/, only how-it-works-now pages, live decisions, runbooks and indexes stay. Under experiments/, an experiment's record and its evidence stay, and a per-run job log, a scratch dump or a duplicate is a leftover. Under projects/, a project's plan, status and decisions stay, and a job report or a one-question answer is a leftover. A moved page's redirect stub never reaches you, because `plan` leaves stubs out. A page can mix: when most of it is current reference and one section is a dated job report, call it current and say in `why` which section should go.
 
