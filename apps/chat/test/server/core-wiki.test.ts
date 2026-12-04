@@ -122,6 +122,13 @@ test("an experiment page's run data stays, a .pyc never does, a file only a left
     new Map(), path => path.endsWith("run_ablation.py") ? "import json\nimport top\nfrom helpers import load\n" : "");
   assert.deepEqual(chained.map(one => [one.path, one.verdict]), [["experiments/top.py", "leftover"], ["experiments/x/helpers.py", "current"], ["experiments/x/stray.py", "leftover"],
     ["experiments/x/sub/run_ablation.py", "current"]], "a script an in-use script imports from its folder or one above, up to the folder unit, stays");
+  const tested = judgeFiles([disk("apps/p/platform/gen.mjs"), disk("apps/p/platform/gen.test.mjs"), disk("apps/p/platform/old.test.mjs"), disk("apps/q/far.test.mjs")],
+    [src("apps/p/platform/index.html", "Run <code>gen.mjs</code>.")], [], new Set(), undefined, iso(0), new Map(),
+    path => path.endsWith("gen.test.mjs") ? 'import { build } from "./gen.mjs";' : path.endsWith("old.test.mjs") ? 'import { x } from "./gone.mjs";' : path.endsWith("far.test.mjs") ? 'import { build } from "../p/platform/gen.mjs";' : "");
+  assert.deepEqual(tested.map(one => [one.path, one.verdict]), [["apps/p/platform/gen.mjs", "current"], ["apps/p/platform/gen.test.mjs", "current"],
+    ["apps/p/platform/old.test.mjs", "leftover"], ["apps/q/far.test.mjs", "leftover"]], "a script that imports an in-use script of its folder unit stays, such as its test");
+  assert.equal(tested.find(one => one.path === "apps/p/platform/gen.test.mjs")!.why, "It imports apps/p/platform/gen.mjs, which is in use.");
+  assert.equal(chained.find(one => one.path === "experiments/x/helpers.py")!.why, "experiments/x/sub/run_ablation.py imports it.");
   const out = leftoversOf(ledger([], 0, [...rows.values()]));
   assert.equal(out.files.length, 4, "the leftovers file lists leftover files apart from page rows");
 });

@@ -270,14 +270,23 @@ function fileMoveTo(path: string, owner: SourcePage | undefined, mover: string):
 export function judgeFiles(files: readonly DiskFile[], pages: readonly SourcePage[], claims: readonly Claim[], agents: ReadonlySet<string>, old: readonly Row[] | undefined, at: string,
   code: ReadonlyMap<string, string> = new Map(), readCode: (path: string) => string | undefined = () => undefined): Row[] {
   const rows = judgeOnce(files, pages, claims, agents, old, at, code, new Map());
-  // A script that an in-use script imports stays too, such as run_ablation.py's `import visual_enrichment_runs`, which a duty runs daily.
+  // Imports join scripts both ways. A script that an in-use script imports stays, such as run_ablation.py's `import visual_enrichment_runs`,
+  // which a duty runs daily. A script that imports an in-use script of its own folder unit stays too, such as a test of an in-use module:
+  // apps/api-portal/platform/generate-api-endpoints.test.mjs tests the endpoint page generator beside it (API portal, 12-05).
   const imported = new Map<string, string>();
   const verdict = new Map(rows.map(row => [row.path, row.verdict]));
-  const queue = rows.filter(row => row.verdict === "current" && CODE_FILE.test(row.path)).map(row => row.path);
-  while (queue.length) {
-    const from = queue.pop()!;
-    for (const path of importsOf(from, readCode(from) ?? "")) {
-      if (!imported.has(path) && verdict.get(path) === "leftover") { imported.set(path, from); queue.push(path); }
+  const inUse = (path: string): boolean => verdict.get(path) === "current" || imported.has(path);
+  const scripts = rows.filter(row => CODE_FILE.test(row.path)).map(row => ({ path: row.path, imports: importsOf(row.path, readCode(row.path) ?? "") }));
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const { path, imports } of scripts) {
+      if (inUse(path)) {
+        for (const one of imports) if (!imported.has(one) && verdict.get(one) === "leftover") { imported.set(one, `${path} imports it.`); changed = true; }
+        continue;
+      }
+      const unit = path.split("/").slice(0, 2).join("/");
+      const target = imports.find(one => one.startsWith(`${unit}/`) && inUse(one));
+      if (target) { imported.set(path, `It imports ${target}, which is in use.`); changed = true; }
     }
   }
   return imported.size ? judgeOnce(files, pages, claims, agents, old, at, code, imported) : rows;
@@ -323,7 +332,7 @@ function judgeOnce(files: readonly DiskFile[], pages: readonly SourcePage[], cla
     const was = before.get(file.path);
     const ext = posix.extname(file.path).slice(1).toLowerCase();
     const why = build ? "A compiled Python file is a build leftover." : shown ? `${shown.path} names it.` : runPage ? `Run data of ${runPage.path}.`
-      : codePath ? `Code reads ${codePath}: ${code.get(codePath)}.` : importer ? `${importer} imports it.`
+      : codePath ? `Code reads ${codePath}: ${code.get(codePath)}.` : importer ? importer
       : owner ? `Only ${owner.path}, ${owner.verdict === "moved" ? `moved to ${owner.to}` : "a leftover page"}, names it.` : "No current page names it.";
     return {
       path: file.path, title: null, writer: "unknown", writer_raw: null, last_change: new Date(file.mtime).toISOString(), verdict: leftover ? "leftover" : "current",
