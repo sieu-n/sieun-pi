@@ -114,7 +114,10 @@ GH_API_CALL = re.compile(r"(?:/[\w./-]*/)?\bgh\s+api\b")
 # stop wherever they stand in a cell's code, and the helper's call is expanded where the cell (or an earlier one) shows it.
 GH_REACH = re.compile(r"\bworkflow\s+run\b|['\"]workflow['\"]\s*,\s*['\"]run['\"]|\brepository_dispatch\b|/dispatches\b|\bgh\s+(?:pr|release)\s+(?:create|merge|edit|close|comment|review|delete|upload)\b|\bgh\s+api\b[^\n]*(?:\s-X\s*\w+|--method\b)", re.I)
 GH_COMMAND = re.compile(r"(?:^|[\s;|&(`'\"=/])gh\s+(api|workflow|pr|release|run|repo|issue|auth|secret|variable|gist|cache|search|browse|status|codespace|label|ruleset|attestation|extension|alias|config|org|project|ssh-key|gpg-key)\b(?:\s+([\w-]+))?")
-HELPER = re.compile(r"def\s+(\w+)\(\s*(\w+)[^)]*\)\s*:\s*(?:\n\s+[^\n]*){0,6}?[^\n]*?\bbash\(\s*[fF]?(['\"])(.*?)(?<!\\\\)\3|(\w+)\s*=\s*lambda\s+(\w+)[^:]*:\s*(?:await\s+)?bash\(\s*[fF]?(['\"])(.*?)(?<!\\\\)\7", re.S)
+# Each body line is one atomic step: the rest of a line, its newline and the next line's indent or blank lines. The older
+# `(?:\n\s+[^\n]*){0,6}?` let `\s+` and `[^\n]*` share spaces and newlines, and a cell with nested defs and long lines made it backtrack
+# for minutes (key-fact lane 1, entry 1656, 12-05 08:29Z: the driver stopped saving its run.json and checking stops for 15 min).
+HELPER = re.compile(r"def\s+(\w+)\(\s*(\w+)[^)]*\)\s*:\s*(?>[^\n]*\n(?=\s)\s*){0,6}?[^\n]*?\bbash\(\s*[fF]?(['\"])(.*?)(?<!\\\\)\3|(\w+)\s*=\s*lambda\s+(\w+)[^:]*:\s*(?:await\s+)?bash\(\s*[fF]?(['\"])(.*?)(?<!\\\\)\7", re.S)
 LITERAL = re.compile(r"^[ \t]*(\w+)\s*=\s*[rR]?(['\"])([^'\"\n{}]{1,400})\2\s*$", re.M)
 
 
