@@ -542,14 +542,10 @@ describe("sequence (d) on the fixture", () => {
   test("an agent's echo of a mention names no one, and a mentioned outsider hears the thread it is in until the hop cap", async () => {
     const room: Room = (await s.send("POST", "/api/rooms", { kind: "channel", name: "echo-loop", members: [agents.vent, agents.frontend] })).body;
     await s.send("POST", `/api/c/${room.id}/send`, { text: "@Crawler VP is the relay fine?", mentions: [agents.crawler], requestId: "echo-loop-1" });
-    // The room is done once no delivery is still sending and no post came in for 1.5 s.
-    for (let calm = 0, last = -1, end = Date.now() + 30_000; calm < 3 && Date.now() < end;) {
-      await new Promise(resolve => setTimeout(resolve, 500));
-      const list = stored(s, room.id);
-      calm = list.length === last && list.every(p => (p.deliveries ?? []).every(d => d.state !== "sending")) ? calm + 1 : 0;
-      last = list.length;
-    }
-    const all = stored(s, room.id);
+    // The room is done once a reply at the hop cap is stopped and no delivery still sends. Until 12-05 it was done after 1.5 s with no new
+    // post, which a stall at box load 656 met before the replies reached the cap.
+    const capped = (list: ReturnType<typeof stored>) => list.some(p => p.hops === MAX_HOPS && p.deliveries?.every(d => d.state === "stopped"));
+    const all = await until(async () => stored(s, room.id), list => capped(list) && list.every(p => (p.deliveries ?? []).every(d => d.state !== "sending")), 60_000);
     const agentPosts = all.filter(p => p.author !== "owner");
     assert.deepEqual(agentPosts.flatMap(p => p.mentions ?? []), [], "no agent post mentions anyone");
     // The root named Crawler VP, so it is involved in the root's thread and hears its replies, as Slack notifies a mentioned person.
