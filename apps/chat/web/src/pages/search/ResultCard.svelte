@@ -143,8 +143,10 @@
         <HitMeta {hit} showThread={false} />
         <time class="stamp" datetime={new Date(hit.at).toISOString()}>{longStamp(hit.at, now)}</time>
       </div>
-      <!-- The link covers the card, so a click anywhere opens the conversation at the message, and it opens in a new tab too. -->
-      <a class="open" {href} onfocus={onfocus} onclick={onfocus} data-result-open>
+      <!-- The link covers the card, so a click anywhere opens the conversation at the message, and it opens in a new tab too. A press
+           focuses the link before the click lands, so only a keyboard focus moves the current card there: moving it on the press hid the
+           old card's context, the cards below jumped, and the release fell on another card, which opened nothing. -->
+      <a class="open" {href} onfocus={(e) => e.currentTarget.matches(":focus-visible") && onfocus()} onclick={onfocus} data-result-open>
         <p class="snippet" class:clamped={!expanded} class:tool={hit.role === "tool"} data-result-snippet><Highlight {pieces} /></p>
       </a>
       <div class="actions">
