@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
+import { fakeLive } from "../fake-live.ts";
 import { openAgents } from "./helpers.ts";
 
 // Chrome drops in-flight dev-server loads with ERR_NETWORK_CHANGED when the box's interfaces change, so one rerun covers that.
 test.describe.configure({ retries: 1 });
 
-// The page lists agents from the live socket, and over HTTP from GET /api/agents?archived=1 until the socket connects.
+// The page lists agents from the live socket, and over HTTP from GET /api/agents?archived=1 until the socket connects, so the socket stays shut.
 test.beforeEach(async ({ page }) => {
-  await page.routeWebSocket(/\/api\/live/, () => {});
+  await fakeLive(page, { shut: true });
 });
 
 test("loading shows card skeletons until the list lands", async ({ page }) => {
