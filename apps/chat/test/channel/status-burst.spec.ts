@@ -1,7 +1,7 @@
 import { expect, test, type Page, type APIRequestContext } from "@playwright/test";
 import { bucketOf } from "../../web/src/lib/api/shared/hello-buckets.ts";
 import { tag } from "./helpers.ts";
-import { wholeHello } from "./whole-hello.ts";
+import { fakeLive, type Change, type Live } from "../fake-live.ts";
 
 /**
  * A `status` event that moves a job or conversation row goes onto the lists at their next build, with the rows the events around it
@@ -35,39 +35,46 @@ const conversation = (n: number, agent: Agent): Row => ({
   id: id(n), kind: "job", name: `status job ${n}`, status: "idle", archived: false, lastActivityAt: 1_795_000_000_000 + n, preview: "", unread: 0, hasNew: false, working: [], agent: agent.id,
 });
 
-/** A page on `hash` whose hello carries `ROWS` more jobs and conversations of one agent, with the socket's addresses as the page asked them. */
-async function open(page: Page, request: APIRequestContext, hash: (room: string) => string): Promise<{ room: string; agent: Agent; urls: string[] }> {
+/**
+ * The page's change to what the server sends, run in the page (test/fake-live.ts), so it repeats `job` and `conversation` above. The card's
+ * total is the agent's own `jobCount` (server/threads.ts `withJobCount`), which counts the server's jobs, so the padded agent's carries the
+ * padded rows too, in the hello and in each `agent` event, as a live agent's does. The padded agent is kept in `socket.vars.agent`.
+ */
+const pad: Change<{ rows: number; buckets: number[] }> = (text, socket, { rows, buckets }) => {
+  const vars = socket.vars as { agent?: Agent };
+  const counted = (agent: Agent): Agent => (agent.id === vars.agent?.id && agent.jobCount !== undefined ? { ...agent, jobCount: agent.jobCount + rows } : agent);
+  const event = JSON.parse(text) as Json;
+  if (event.type === "agent") return JSON.stringify({ ...event, agent: counted(event.agent as Agent) });
+  if (event.type !== "hello") return text;
+  const hello = event as Hello;
+  vars.agent ??= hello.agents.find((agent) => !agent.archived);
+  const agent = vars.agent;
+  if (!agent) return text;
+  const id = (n: number) => `0f1e9997-0000-4000-8000-${String(n).padStart(12, "0")}:2`;
+  const job = (n: number): Row => ({
+    id: id(n), kind: "job", name: `status job ${n}`, avatar: agent.avatar, model: null, thinkingLevel: null, status: "idle", parent: { id: agent.id, name: agent.name },
+    thread: id(n).split(":")[0], conversation: 2, archived: false, createdAt: 1_795_000_000_000 + n, updatedAt: 1_795_000_000_000 + n, preview: "", rooms: [], host: agent.host,
+    agent: { id: agent.id, name: agent.name },
+  });
+  const conversation = (n: number): Row => ({
+    id: id(n), kind: "job", name: `status job ${n}`, status: "idle", archived: false, lastActivityAt: 1_795_000_000_000 + n, preview: "", unread: 0, hasNew: false, working: [], agent: agent.id,
+  });
+  const padded = (list: Row[], sent: number[] | undefined, row: (n: number) => Row): Row[] => {
+    const out = [...list];
+    for (let n = 0; n < rows; n++) if (!sent || sent.includes(buckets[n]!)) out.push(row(n));
+    return out;
+  };
+  return JSON.stringify({
+    ...hello, ...(Array.isArray(hello.agents) ? { agents: hello.agents.map(counted) } : {}),
+    jobs: padded(hello.jobs, hello.partial?.jobs, job), conversations: padded(hello.conversations, hello.partial?.conversations, conversation),
+  });
+};
+
+/** A page on `hash` whose hello carries `ROWS` more jobs and conversations of one agent, and the page's live sockets. */
+async function open(page: Page, request: APIRequestContext, hash: (room: string) => string): Promise<{ room: string; agent: Agent; live: Live }> {
   const room = ((await (await request.post("/api/rooms", { data: { name: `status-burst-${tag()}`, kind: "channel", test: true } })).json()) as { id: string }).id;
   await request.post(`/api/c/${room}/send`, { data: { text: "a post", requestId: crypto.randomUUID() } });
-  const state: { agent?: Agent } = {};
-  const urls: string[] = [];
-  const rows = Array.from({ length: ROWS }, (_, n) => n);
-  const padded = (list: Row[], sent: number[] | undefined, row: (n: number) => Row): Row[] => [...list, ...rows.filter((n) => !sent || sent.includes(bucketOf(id(n)))).map(row)];
-  // The card's total is the agent's own `jobCount` (server/threads.ts `withJobCount`), which counts the server's jobs, so the padded agent's
-  // carries the padded rows too, in the hello and in each `agent` event, as a live agent's does.
-  const counted = (agent: Agent): Agent => (agent.id === state.agent?.id && agent.jobCount !== undefined ? { ...agent, jobCount: agent.jobCount + ROWS } : agent);
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    urls.push(ws.url());
-    const server = ws.connectToServer();
-    // The route answers the page's pings itself. The page drops a socket that answers no ping within 1.5 s (live.svelte.ts `tick`), and a
-    // test server at box load 400 to 560 took over 3.5 s to send a fresh page its hello, so on 12-05 each try was dropped before its hello.
-    ws.onMessage((message) => {
-      if (message === '{"type":"ping"}') ws.send('{"type":"pong"}');
-      server.send(message);
-    });
-    server.onMessage(wholeHello(server, (text) => {
-      const event = JSON.parse(text) as Json;
-      if (event.type === "agent") return ws.send(JSON.stringify({ ...event, agent: counted(event.agent as Agent) }));
-      if (event.type !== "hello") return ws.send(text);
-      const hello = event as Hello;
-      state.agent ??= hello.agents.find((agent) => !agent.archived);
-      if (!state.agent) return ws.send(text);
-      ws.send(JSON.stringify({
-        ...hello, ...(Array.isArray(hello.agents) ? { agents: hello.agents.map(counted) } : {}),
-        jobs: padded(hello.jobs, hello.partial?.jobs, (n) => job(n, state.agent!)), conversations: padded(hello.conversations, hello.partial?.conversations, (n) => conversation(n, state.agent!)),
-      }));
-    }));
-  });
+  const live = await fakeLive(page, { whole: true, fromServer: pad, arg: { rows: ROWS, buckets: Array.from({ length: ROWS }, (_, n) => bucketOf(id(n))) } });
   await page.addInitScript(() => {
     const feed: Feed = { lists: 0, working: new Set(), via: "other", frame: 0, send: () => {} };
     feed.send = (data) => {
@@ -123,7 +130,7 @@ async function open(page: Page, request: APIRequestContext, hash: (room: string)
         return Reflect.apply(target, self, args) as unknown;
       },
     });
-    // A socket the page opens again gets the route's hello, whose padded rows are idle, so the rows a status set working stay working in it.
+    // A socket the page opens again gets a padded hello, whose padded rows are idle, so the rows a status set working stay working in it.
     const keepWorking = (data: string): string => {
       const hello = JSON.parse(data) as { jobs?: { id: string; status: string }[]; conversations?: { id: string; status: string }[] };
       for (const list of [hello.jobs ?? [], hello.conversations ?? []]) for (let n = 0; n < list.length; n++) if (feed.working.has(list[n]!.id)) list[n] = { ...list[n]!, status: "working" };
@@ -153,11 +160,18 @@ async function open(page: Page, request: APIRequestContext, hash: (room: string)
     (window as unknown as { WebSocket: unknown }).WebSocket = Live;
   });
   await page.goto(hash(room));
-  // A loaded box takes over 5 s to send and route the whole hello: at load 280 to 340 on 12-05 two of three runs waited longer.
-  await expect.poll(() => state.agent, { message: "the hello lists an agent", timeout: 30_000 }).toBeTruthy();
+  // A loaded box takes over 5 s to send the whole hello: at load 280 to 340 on 12-05 two of three runs waited longer.
+  const padded = async () => {
+    try {
+      return await live.run((socket) => (socket.vars.agent as Agent | undefined) ?? null, null);
+    } catch {
+      return null;
+    }
+  };
+  await expect.poll(padded, { message: "the hello lists an agent", timeout: 30_000 }).toBeTruthy();
   // No view says the padded lists landed, so the hello's own tasks get this long.
   await page.waitForTimeout(1500);
-  return { room, agent: state.agent!, urls };
+  return { room, agent: (await padded())!, live };
 }
 
 test("100 status events, each between a conversation and a times event of its row, build each list once a round", async ({ page, request }) => {
@@ -291,7 +305,7 @@ test("a job's status is on its agent's card at the next frame: alone, with its r
 
 test("a watched room shows its status in the event's own task, and the lists a socket try names carry it", async ({ page, request }) => {
   test.setTimeout(180_000);
-  const { room, urls } = await open(page, request, (room) => `/#/c/${room}`);
+  const { room, live } = await open(page, request, (room) => `/#/c/${room}`);
   await expect(page.locator("section.conversation [data-message-id]").first()).toBeVisible();
 
   // The room's own view takes the status from the event (stores.svelte.ts `Timeline`), so its Stop button is there before any frame.
@@ -306,15 +320,15 @@ test("a watched room shows its status in the event's own task, and the lists a s
   // The digests a socket try names are of the lists with the status in them: the row's bucket differs from the try before it, in both lists.
   const digestsOf = (url: string, list: "jobs" | "conversations", bucket: number) => new URL(url).searchParams.get(list)?.slice(bucket * 8, bucket * 8 + 8);
   const reopen = async (frame?: string) => {
-    const tries = urls.length;
+    const tries = live.sockets.length;
     await page.evaluate((data) => {
       const feed = (window as unknown as { statusBurst: Feed }).statusBurst;
       if (data) feed.socket!.dispatchEvent(new MessageEvent("message", { data }));
       feed.socket!.close();
     }, frame);
-    await expect.poll(() => urls.length, { message: "the page opens a socket again", timeout: 30_000 }).toBeGreaterThan(tries);
+    await expect.poll(() => live.sockets.length, { message: "the page opens a socket again", timeout: 30_000 }).toBeGreaterThan(tries);
     await page.waitForTimeout(1500);
-    return urls.at(-1)!;
+    return live.sockets.at(-1)!.url;
   };
   const moved = id(4321);
   // A page names its lists by digests once it holds the whole hello's lists (stores.svelte.ts `open`), which a loaded box may not by the first try.
