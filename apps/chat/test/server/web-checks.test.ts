@@ -300,6 +300,23 @@ test("pi-host's test-reds.json reads through the same reader into its own light 
   assert.equal(review.flagged[3]!.excerpt, `${DIGEST} flaked in 1 of the last 2 pi-host releases: it failed alone once and passed its second alone run.`);
 });
 
+const PY_BASH = "packages/pi-rlm/python/test/test_bash.py";
+const PY_REPL = "packages/pi-rlm/python/test/test_repl.py";
+
+test("a pi-rlm Python test file reads like a node file: its repo path is the item, a later release that ran it clears it, and a flake counts", () => {
+  const sigkill = { file: PY_BASH, test: "test_construction_cleanup_uses_windows_signal_without_sigkill", commit: "464774e", subject: "fix(pi-rlm): bash cleanup", since: "range", load: [12] };
+  const earlier = piHostReds([{ file: PY_REPL, test: "test_sigint_interrupts_a_cell", commit: null, subject: null, since: "before" }], { sha: "aaaaaaa", files: [PY_REPL] });
+  const history = parseFlakeHistory([earlier, piHostReds([], { sha: "bbbbbbb", files: [PY_REPL], flaked: [{ file: PY_REPL, test: "test_sigint_interrupts_a_cell", load: [300, 20] }] })].join("\n"), "/w/last.jsonl");
+  const review = testRedsReview("ag_agent-factory", PI_HOST, parseTestReds(piHostReds([sigkill], { files: [PY_BASH] }), "/p/test-reds.json"), history);
+  assert.deepEqual(review.lights, [{ label: PI_HOST_LABEL, value: 1, target: "at most 0", color: "red" }]);
+  assert.deepEqual(review.flagged.map(flag => [flag.kind, flag.sig]), [
+    ["test_file_red", `ag_agent-factory:pi_host_test_file_red:e6e30a5:${PY_BASH}`],
+    ["test_file_flaky", `ag_agent-factory:pi_host_test_file_flaky:${PY_REPL}`],
+  ]);
+  assert.equal(review.flagged[0]!.excerpt, `${PY_BASH} fails when it runs alone on the live pi-host release e6e30a5, and it passes on 41ce503, the release before. ` +
+    'Its failing test: "test_construction_cleanup_uses_windows_signal_without_sigkill". The last commit of 41ce503..e6e30a5 that changed the test file is 464774e "fix(pi-rlm): bash cleanup".');
+});
+
 /** A home folder with a live release of `release` that holds `testReds`, and its journal with the lines `journal`; each part is left out when undefined. */
 function liveUnder(home: string, release: TestedRelease, testReds: string | undefined, journal?: string): void {
   const folder = join(home, release.current, "..", "release-abc1234");
