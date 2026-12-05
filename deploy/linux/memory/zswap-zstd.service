@@ -1,5 +1,5 @@
 [Unit]
-Description=zswap with zstd in front of swap (memory layer 2 of https://cho.sh/ko/1983DC, owner ask 2026-10-19)
+Description=zswap with zstd in front of swap, and no shrinker writeback to disk (memory layer 2 of https://cho.sh/ko/1983DC, owner ask 2026-10-19)
 DefaultDependencies=no
 After=local-fs.target
 Before=swap.target
@@ -7,7 +7,11 @@ Before=swap.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'echo zstd > /sys/module/zswap/parameters/compressor && echo Y > /sys/module/zswap/parameters/enabled'
+# Ubuntu builds with CONFIG_ZSWAP_SHRINKER_DEFAULT_ON=y, and the shrinker wrote every page that reached the disk swap: on 12-05 zswap had
+# written back 162,429,863 pages, /proc/vmstat pswpout read the same 162,548,388, and pool_limit_hit read 0 with the pool at 3.2 GB of its
+# 49 GB. A fault on a written-back page waits for a disk read behind CI's I/O. With the shrinker off a cold page stays compressed in RAM, where
+# a fault costs CPU microseconds, and zswap writes to disk only once the pool reaches its 20% limit.
+ExecStart=/bin/sh -c 'echo zstd > /sys/module/zswap/parameters/compressor && echo Y > /sys/module/zswap/parameters/enabled && echo N > /sys/module/zswap/parameters/shrinker_enabled'
 
 [Install]
 WantedBy=sysinit.target

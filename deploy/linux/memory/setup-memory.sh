@@ -73,4 +73,4 @@ install -d -m 755 -o "$DEV_USER" -g "$DEV_USER" "$home/.local/bin"
 install -m 755 -o "$DEV_USER" -g "$DEV_USER" "$here/heavy" "$home/.local/bin/heavy"
 
 swapon --show
-echo "zswap $(cat /sys/module/zswap/parameters/enabled) $(cat /sys/module/zswap/parameters/compressor); thp defrag $(cat /sys/kernel/mm/transparent_hugepage/defrag); earlyoom $(systemctl is-active earlyoom); oom-protect $(systemctl is-active oom-protect)"
+echo "zswap $(cat /sys/module/zswap/parameters/enabled) $(cat /sys/module/zswap/parameters/compressor) shrinker $(cat /sys/module/zswap/parameters/shrinker_enabled); thp defrag $(cat /sys/kernel/mm/transparent_hugepage/defrag); earlyoom $(systemctl is-active earlyoom); oom-protect $(systemctl is-active oom-protect)"

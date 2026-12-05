@@ -173,6 +173,19 @@ class Heavy(unittest.TestCase):
         self.assertEqual(workers("50%", "x"), "unset")
 
 
+class Zswap(unittest.TestCase):
+    def test_zstd_on_and_shrinker_off_at_boot_and_from_setup(self):
+        unit = (MEM / "zswap-zstd.service").read_text()
+        for write in ("echo zstd > /sys/module/zswap/parameters/compressor", "echo Y > /sys/module/zswap/parameters/enabled",
+                      "echo N > /sys/module/zswap/parameters/shrinker_enabled"):
+            self.assertIn(write, unit)
+        self.assertIn("WantedBy=sysinit.target", unit)
+        setup = (MEM / "setup-memory.sh").read_text()
+        for line in ('install -m 644 "$here/zswap-zstd.service" /etc/systemd/system/zswap-zstd.service',
+                     "systemctl enable zswap-zstd.service", "systemctl restart zswap-zstd.service"):
+            self.assertIn(line, setup)
+
+
 class ThpDefrag(unittest.TestCase):
     def test_never_at_boot_and_from_setup(self):
         unit = (MEM / "thp-defrag.service").read_text()
