@@ -68,6 +68,12 @@ export interface SpecRun { release: string; at: string; ms: number; specs: Measu
 export const SPEC_RUN = { unit: "apps-chat-spec-run", file: "work/apps-chat-spec-run/last.json" } as const;
 /** A result older than this reads not measured: the review runs once a day, so its run is one day old, and two days means a run was missed. */
 const SPEC_RUN_STALE_MS = 2 * 24 * 3_600_000;
+/**
+ * The median box load over which a spec run says nothing of the files: twice the box's 80 cores, so each runnable thread gets under half a
+ * core. The daily runs of 12-02 and 12-03 ran at load 10 to 60 and had 7 and 10 files fail only in the folder run; the run of 12-04 ran
+ * at 200 to 777 and had 110 (sar, p595).
+ */
+const UNREADABLE_LOAD = 160;
 /** `count` and `of` are on a `test_file_flaky` item: the releases the file flaked in, of the releases read. */
 interface Flag { kind: string; sig: string; excerpt: string; count?: number; of?: number }
 
@@ -203,19 +209,22 @@ export type SpecRunState = "running" | "started" | { notRead: string };
  * The light "spec files red alone in the daily spec run", with its numbers and items, from the last ended run and the unit's state. While
  * the unit still runs, the light is amber "not measured" and says since when, so a run that never ends never reads green. A missing,
  * unreadable or failed run, and a run older than two days, are amber too. Otherwise the light counts the files red alone, and one item
- * names each with its failed tests and the run's release. A second light counts the files that failed in the folder run and passed alone
- * (`flaked`), with one item that names each with its first error and the box's load over the run (p595, 12-05: 110 such files on 12-04).
+ * names each with its failed tests and the run's release. The files that failed in the folder run and passed alone (`flaked`) get one item
+ * of their own kind, which names each with its first error and the box's load over the run, and no light of their own: the card shows a
+ * headline and 3 lights (c133). A run at a median box load over `UNREADABLE_LOAD` reads amber, "not measured at load N", red or green on
+ * no file (p595, 12-05: 110 such files on 12-04 at load 200 to 777, against 7 and 10 at load 10 to 60 on the two runs before).
  */
 export function specRunReview(agentId: string, run: Measured<SpecRun>, state: SpecRunState, now = Date.now()): { metrics: Record<string, number>; flagged: Flag[]; lights: Light[] } {
   const label = "spec files red alone in the daily spec run";
-  const flakedLabel = "spec files that fail only in the full daily spec run";
-  const amber = (reason: string) => ({ metrics: {}, lights: [light(label, undefined, "<=", 0), light(flakedLabel, undefined, "<=", 0)], flagged: [{ kind: "source_error", sig: `${agentId}:spec_files_red:not_measured`, excerpt: cut(`spec_files_red was not measured: ${reason}`, 600) }] });
+  const amber = (reason: string) => ({ metrics: {}, lights: [light(label, undefined, "<=", 0)], flagged: [{ kind: "source_error", sig: `${agentId}:spec_files_red:not_measured`, excerpt: cut(`spec_files_red was not measured: ${reason}`, 600) }] });
   if (state === "running") return amber(`the unit ${SPEC_RUN.unit} still runs the specs the last review started, and its result reads at the next review`);
   if ("notMeasured" in run) return amber(run.notMeasured);
   const { specs, release, at, ms } = run;
   if ("notMeasured" in specs) return amber(`the run of ${at} on release ${release}: ${specs.notMeasured}`);
   const age = now - Date.parse(at);
   if (!(age <= SPEC_RUN_STALE_MS)) return amber(`the last run, on release ${release}, started ${at}, more than two days ago`);
+  const load = run.load?.length ? [...run.load].sort((a, b) => a - b)[Math.floor(run.load.length / 2)]! : undefined;
+  if (load !== undefined && load > UNREADABLE_LOAD) return amber(`not measured at load ${load}: the run of ${at} on release ${release} ran at a median box load of ${load}, over ${UNREADABLE_LOAD}, where every page step slows and its failures say nothing of the files`);
   const flagged: Flag[] = [];
   if (specs.failed.length) {
     const names = specs.failed.slice(0, QUOTED).map(({ file, tests }) => `${file} (${cut(tests.join(", "), 200)})`).join("; ");
@@ -232,17 +241,17 @@ export function specRunReview(agentId: string, run: Measured<SpecRun>, state: Sp
       const error = firstError(file);
       return error ? `${file} (${cut(error.test, 120)}: ${cut(error.error, 160)}${error.where ? ` at ${error.where}` : ""})` : file;
     }).join("; ");
-    const load = run.load?.length ? ` The box's 1-minute load during the run went from ${Math.min(...run.load)} to ${Math.max(...run.load)}.` : "";
+    const range = run.load?.length ? ` The box's 1-minute load during the run went from ${Math.min(...run.load)} to ${Math.max(...run.load)}.` : "";
     flagged.push({
       kind: "spec_files_flaked", sig: `${agentId}:spec_files_flaked:${release}`,
-      excerpt: `${some(flaked.length, "spec file")} under apps/chat/test failed in the daily spec run of ${at} on release ${release} and passed when ${flaked.length === 1 ? "it" : "each"} ran alone: ${names}.${load} ` +
+      excerpt: `${some(flaked.length, "spec file")} under apps/chat/test failed in the daily spec run of ${at} on release ${release} and passed when ${flaked.length === 1 ? "it" : "each"} ran alone: ${names}.${range} ` +
         `Fix each at its cause, such as state another spec file shares or a wait on wall time, and never with a longer limit. ${SPEC_RUN.file} under the home folder holds every failed test's first error.`,
     });
   }
   if (typeof state === "object") flagged.push({ kind: "source_error", sig: `${agentId}:spec_run:not_started`, excerpt: cut(`the next daily spec run did not start: ${state.notRead}`, 600) });
   return {
     metrics: { spec_files_red: specs.failed.length, spec_files_flaked: flaked.length, spec_run_s: Math.round(ms / 1000) },
-    lights: [light(label, specs.failed.length, "<=", 0), light(flakedLabel, flaked.length, "<=", 0)],
+    lights: [light(label, specs.failed.length, "<=", 0)],
     flagged,
   };
 }
