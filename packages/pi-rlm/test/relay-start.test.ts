@@ -9,7 +9,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { before, test } from "node:test";
-import { Kernel } from "../src/core/kernel.ts";
+import { Kernel, newestDescendant, procWhere } from "../src/core/kernel.ts";
 import { RUNTIME_SRC } from "../src/core/python.ts";
 import { testPython } from "./helpers.ts";
 
@@ -61,7 +61,7 @@ test("a relay start slower than its target says what it waits on and still gives
     assert.equal((await kernel.execute("6 * 7")).result, "42");
     assert.ok(lines.length >= 2, `a line at each target passed: ${JSON.stringify(lines)}`);
     // At a busy moment the first line can still find systemd-run waiting for the scope.
-    assert.match(lines[0]!, /^1 s without the kernel relay's socket .*k\.sock, past the 1 s target: (the relay process \(pid \d+\) has not opened it; see .*relay\.log|systemd-run \(pid \d+\) waits for the systemd user manager to start .*)$/);
+    assert.match(lines[0]!, /^1 s without the kernel relay's socket .*k\.sock, past the 1 s target: (the relay process \(pid \d+\) has not opened it(, and .*)?; see .*relay\.log|systemd-run \(pid \d+\) waits for the systemd user manager to start .*)$/);
     await kernel.shutdown();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -99,5 +99,38 @@ test("a start whose systemd-run still waits for its scope names systemd-run and 
     assert.equal(alive(pid), false, "the starter is gone, so no relay comes up later on this socket");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A /proc of `pids`, each with its stat line, wchan and children, for `procWhere` and `newestDescendant`. */
+function fakeProc(pids: Record<number, { comm: string; state: string; wchan: string; children?: number[] }>): string {
+  const root = mkdtempSync(join(tmpdir(), "pi-rlm-proc-"));
+  for (const [pid, p] of Object.entries(pids)) {
+    mkdirSync(join(root, pid, "task", pid), { recursive: true });
+    writeFileSync(join(root, pid, "comm"), `${p.comm}\n`);
+    writeFileSync(join(root, pid, "stat"), `${pid} (${p.comm} x) ${p.state} 1 ${pid} ${pid} 0 -1\n`);
+    writeFileSync(join(root, pid, "wchan"), p.wchan);
+    writeFileSync(join(root, pid, "task", pid, "children"), (p.children ?? []).join(" ") + (p.children?.length ? " " : ""));
+  }
+  return root;
+}
+
+test("a slow start names where the user manager and the far end of a relay's chain sleep", () => {
+  const root = fakeProc({
+    8987: { comm: "systemd", state: "D", wchan: "cgroup_kn_lock_live" },
+    100: { comm: "run", state: "S", wchan: "do_wait", children: [101] },
+    101: { comm: "init", state: "S", wchan: "do_wait", children: [102, 105] },
+    102: { comm: "python3", state: "S", wchan: "do_wait" },
+    105: { comm: "bwrap", state: "D", wchan: "rwsem_down_write_slowpath" },
+    200: { comm: "python3", state: "R", wchan: "0" },
+  });
+  try {
+    assert.equal(procWhere(8987, root), "D in cgroup_kn_lock_live");
+    assert.equal(procWhere(200, root), "R on a CPU");
+    assert.equal(procWhere(999, root), undefined);
+    assert.deepEqual(newestDescendant(100, root), { pid: 105, comm: "bwrap" });
+    assert.equal(newestDescendant(200, root), undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

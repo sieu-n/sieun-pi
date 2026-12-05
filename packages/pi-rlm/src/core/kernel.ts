@@ -214,15 +214,63 @@ export function hasSystemdRun(): Promise<boolean> {
   return userManager;
 }
 
-/** What a relay start that has no socket yet waits on: `systemd-run` until the user manager started its scope, then the relay it became. */
-function waitsOn(pid: number | undefined, relay: RelayOptions): string {
+/**
+ * Where process `pid` is now, from /proc: `D in cgroup_mkdir` for a process that sleeps in the kernel, `R on a CPU`, or undefined once it is
+ * gone. On 12-04 21:57Z and 12-05 01:55Z, 02:20Z and 06:16Z kernel starts of 44 sessions waited 30 to 90 s while the systemd user manager
+ * logged nothing, and pid 1 stalled at 01:55Z and 02:20Z too; the journal shows when a manager stalls, never what it waits on.
+ */
+export function procWhere(pid: number, proc = "/proc"): string | undefined {
+  try {
+    const stat = readFileSync(join(proc, String(pid), "stat"), "utf8");
+    const state = stat.slice(stat.lastIndexOf(")") + 2).split(" ", 1)[0];
+    let wchan = "";
+    try {
+      wchan = readFileSync(join(proc, String(pid), "wchan"), "utf8").trim();
+    } catch {}
+    return state === "R" ? "R on a CPU" : wchan && wchan !== "0" ? `${state} in ${wchan}` : state;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The newest process under `pid`, following each process's newest child, with its name: what a starter's chain runs at its far end. */
+export function newestDescendant(pid: number, proc = "/proc"): { pid: number; comm: string } | undefined {
+  let at = pid;
+  for (let depth = 0; depth < 16; depth++) {
+    let children: number[] = [];
+    try {
+      children = readFileSync(join(proc, String(at), "task", String(at), "children"), "utf8").trim().split(/\s+/).filter(Boolean).map(Number);
+    } catch {}
+    if (!children.length) break;
+    at = Math.max(...children);
+  }
+  if (at === pid) return undefined;
+  try {
+    return { pid: at, comm: readFileSync(join(proc, String(at), "comm"), "utf8").trim() };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What a relay start that has no socket yet waits on: `systemd-run` until the user manager started its scope, with where the manager is
+ * (`MANAGERPID`, which systemd gives pi-host), then the relay it became, with where the far end of its chain is, such as a fence's bwrap.
+ */
+function waitsOn(pid: number | undefined, relay: RelayOptions, proc = "/proc"): string {
   let comm = "";
   try {
-    comm = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+    comm = readFileSync(join(proc, String(pid), "comm"), "utf8").trim();
   } catch {}
-  return comm === "systemd-run"
-    ? `systemd-run (pid ${pid}) waits for the systemd user manager to start ${relay.unit}.scope; \`systemctl --user list-jobs\` shows what is queued`
-    : `the relay process (pid ${pid}) has not opened it; see ${relay.logPath}`;
+  if (comm === "systemd-run") {
+    const manager = Number(process.env.MANAGERPID);
+    const where = manager > 0 ? procWhere(manager, proc) : undefined;
+    return `systemd-run (pid ${pid}) waits for the systemd user manager to start ${relay.unit}.scope${where ? ` while the manager (pid ${manager}) is ${where}` : ""}; \`systemctl --user list-jobs\` shows what is queued`;
+  }
+  const leaf = pid === undefined ? undefined : newestDescendant(pid, proc);
+  const leafWhere = leaf && procWhere(leaf.pid, proc);
+  const self = pid === undefined ? undefined : procWhere(pid, proc);
+  const where = leaf && leafWhere ? `, and its newest process ${leaf.comm} (pid ${leaf.pid}) is ${leafWhere}` : self ? `, and it is ${self}` : "";
+  return `the relay process (pid ${pid}) has not opened it${where}; see ${relay.logPath}`;
 }
 
 function logTail(path: string): string {
