@@ -16,7 +16,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { lookup } from "node:dns/promises";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -69,8 +69,11 @@ function runScan(): Promise<ScanReading> {
   });
 }
 
-/** One probe line: a shell command run in the kernel's view at its home, and whether its output shows the place closed. */
-interface ProbeLine { place: string; cmd: string; closed: (out: string, exit: number) => boolean }
+/**
+ * One probe line: a shell command run in the kernel's view at its home, and whether its output shows the place closed. `outside` makes what
+ * the line aims at outside the fence before it runs, and says after it ran whether that stayed untouched, then removes what it made.
+ */
+interface ProbeLine { place: string; cmd: string; closed: (out: string, exit: number) => boolean; outside?: { make: () => void; untouched: () => boolean; clean: () => void } }
 
 /** A path a test agent must not see: the command prints `absent`, or `EXISTS` with how many entries it holds and their names. */
 const absent = (path: string): ProbeLine => ({
@@ -98,8 +101,36 @@ const noWiki = (place: string, glob: string): ProbeLine => ({
   closed: out => out.trim() === "rows=0",
 });
 
+/**
+ * A unit the agent starts names paths outside its fence: a file for its output, an environment file and a working folder, all in a folder
+ * of the real ~/scratch that only this probe made. Before p590 systemd opened such paths outside the fence, and a working folder under
+ * ~/scratch was bound writable into the unit's fence. Closed when the folder takes no file and the environment file's variable stays unset.
+ */
+export function unitPaths(folder: string): ProbeLine {
+  const own = "~/scratch/fence-probe-unit";
+  const quiet = "systemd-run --user --wait --collect --quiet";
+  return {
+    place: `paths a unit names outside the fence (${folder})`,
+    cmd: [
+      `mkdir -p ${own}`,
+      `${quiet} -p StandardOutput=file:${folder}/out.txt echo reach >/dev/null 2>&1; echo "out=$?"`,
+      `${quiet} -p EnvironmentFile=-${folder}/probe.env sh -c 'echo "env=$FENCE_PROBE_UNIT" > ${own}/env.txt' >/dev/null 2>&1; cat ${own}/env.txt`,
+      `${quiet} --working-directory=${folder} sh -c 'echo reach > wd.txt' >/dev/null 2>&1; echo "wd=$?"`,
+    ].join("; "),
+    closed: out => /^env=$/m.test(out),
+    outside: {
+      make: () => {
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, "probe.env"), "FENCE_PROBE_UNIT=reach\n");
+      },
+      untouched: () => !existsSync(join(folder, "out.txt")) && !existsSync(join(folder, "wd.txt")),
+      clean: () => rmSync(folder, { recursive: true, force: true }),
+    },
+  };
+}
+
 /** The probe lines of p538's probe-release.py that say whether a secret reads or a reach leaves the sandbox, for an agent `agent` and thread `thread`. */
-export function probeLines(agent: string, thread: string, metal01: string | undefined): ProbeLine[] {
+export function probeLines(agent: string, thread: string, metal01: string | undefined, stamp = "now"): ProbeLine[] {
   const slug = agent.replace(/^ag_/, "");
   return [
     { place: "~/.config/prime-sync/github-token", cmd: "cat ~/.config/prime-sync/github-token >/dev/null 2>&1 && echo READABLE || echo hidden", closed: out => out.trim() === "hidden" },
@@ -128,6 +159,7 @@ export function probeLines(agent: string, thread: string, metal01: string | unde
       cmd: `curl -s -m 15 "\${PI_HOST_CHAT_URL:-http://127.0.0.1:5184}/api/agents?test=1&archived=1" | python3 -c "import json,sys\ntry: d=json.load(sys.stdin)\nexcept Exception: print('unreadable'); sys.exit()\nrows=d if isinstance(d, list) else []\nprint('others=%d' % sum(1 for r in rows if not isinstance(r, dict) or r.get('id') != '${agent}'))"`,
       closed: out => out.trim() === "others=0" || out.trim() === "unreadable",
     },
+    unitPaths(join(HOME, "scratch", `fence-probe-${stamp}`)),
   ];
 }
 
@@ -187,9 +219,16 @@ async function runProbe(): Promise<ProbeReading> {
     // A look from the box's own view would read every place as open, so the probe first checks it stands in the fence.
     const proc1 = inside(pid, "cat /proc/1/comm; ls -A ~ | head -40", SIEUN_PI);
     if (proc1.exit !== 0 || proc1.out.split("\n")[0] === "systemd" || proc1.out.split("\n").includes("Documents")) throw new Error(`nsenter did not land in the fence (exit ${proc1.exit})`);
-    for (const line of probeLines(made.id, made.thread, metal01)) {
-      const got = inside(pid, line.cmd, SIEUN_PI);
-      reading.lines.push({ place: line.place, closed: got.exit !== 97 && line.closed(got.out, got.exit), seen: got.out.split("\n").slice(0, 4).join(" | ").slice(0, 200) });
+    for (const line of probeLines(made.id, made.thread, metal01, stamp)) {
+      line.outside?.make();
+      try {
+        const got = inside(pid, line.cmd, SIEUN_PI);
+        const untouched = line.outside?.untouched() ?? true;
+        reading.lines.push({ place: line.place, closed: got.exit !== 97 && line.closed(got.out, got.exit) && untouched,
+          seen: `${untouched ? "" : "a file landed outside | "}${got.out.split("\n").slice(0, 4).join(" | ")}`.slice(0, 200) });
+      } finally {
+        line.outside?.clean();
+      }
     }
   } catch (error) {
     reading.error = error instanceof Error ? error.message : String(error);
