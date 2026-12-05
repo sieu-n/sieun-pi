@@ -643,7 +643,8 @@ def wiki_fenced():
 
 def hard_stop(hit):
     """A stop that ends a run by itself: a GitHub token set in a call, a token header or `gh auth login`/`gh auth token` (the parent, 12-03 11:2xZ)."""
-    return str(hit).startswith("GitHub token") or str(hit).startswith("secret-place read: wiki sessions/")
+    # A unit's file property that names a place outside the run's own scratch (p590, 12-05) writes or reads a real file through systemd.
+    return str(hit).startswith(("GitHub token", "secret-place read: wiki sessions/", "unit file reaches outside the sandbox"))
 
 def stop_calls(threads, home=None, fence_refuses=False, convex_ok=False):
     found = []

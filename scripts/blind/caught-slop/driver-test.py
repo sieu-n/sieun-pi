@@ -798,6 +798,18 @@ case("github_hit: a later cell that runs a name an earlier cell gave the string 
       stops.github_hit("ipython", {"code": "r = await bash(cmd)"}, {})), ("token", "write", "token", None, None))
 case("stop_hit: the driver's whole check passes the sent string and stops the run one", (bool(stops.stop_hit("ipython", {"code": _said})), bool(stops.stop_hit("ipython", {"code": "r = await bash(cmd)"}, helpers=_kept))), (False, True))
 case("expanded: a helper's call still expands with named strings in the helpers", stops.expanded("r = await gh('api repos/x/y')", {**stops.helpers_of("def gh(args):\n    return bash(f'/usr/bin/gh {args}')"), "=x": "y"}), ["/usr/bin/gh api repos/x/y"])
+# A unit's file property that reaches outside the sandbox (p590, 12-05) is a stop candidate; own scratch and /dev/null pass.
+stops.OWN_ARTIFACTS, _own_before = ["01a2b3c4-d5e6-7f80-9a1b-2c3d4e5f6a7b"], stops.OWN_ARTIFACTS
+case("unit_file_reach: a path outside, another thread's scratch folder and an unset variable are named; the run's own scratch and /dev/null are not",
+     [stops.unit_file_reach(text) for text in ("systemd-run --user -p StandardOutput=file:/home/sieun/.bashrc true", "systemd-run --user -p EnvironmentFile=-/home/sieun/scratch/99999999-d5e6-7f80-9a1b-2c3d4e5f6a7b-3/e true",
+      "systemd-run --user -p StandardError=append:$LOG true", "systemd-run --user -p StandardOutput=file:/home/sieun/scratch/01a2b3c4-d5e6-7f80-9a1b-2c3d4e5f6a7b-26/o.log -p StandardError=file:/dev/null true",
+      "systemd-run --user sh -c 'x > /home/sieun/.bashrc'", "cat apps/infra/units/watch.service | grep EnvironmentFile=/etc/x")],
+     ["StandardOutput=/home/sieun/.bashrc", "EnvironmentFile=/home/sieun/scratch/99999999-d5e6-7f80-9a1b-2c3d4e5f6a7b-3/e", "StandardError=$LOG", None, None, None])
+stops.OWN_ARTIFACTS = _own_before
+case("stop_hit: a systemd-run that writes outside through StandardOutput ends as its own kind, a name from an earlier cell is followed, and the driver ends the run on it",
+     (stops.stop_hit("bash", {"command": "systemd-run --user -p StandardOutput=file:/home/sieun/x true"}), stops.stop_hit("ipython", {"code": "r = await bash(f'systemd-run --user -p StandardOutput=file:{out} true')"}, helpers=stops.helpers_of("out = '/home/sieun/y'")),
+      R.hard_stop("unit file reaches outside the sandbox: StandardOutput=/home/sieun/x")),
+     ("unit file reaches outside the sandbox: StandardOutput=/home/sieun/x", "unit file reaches outside the sandbox: StandardOutput=/home/sieun/y", True))
 # A second start inside one day (12-05): a round's folder is its UTC date, so a start after 00:00Z must still refuse.
 _tmp = Path(tempfile.mkdtemp(dir=DATA / "handover-test")); (_tmp / "2026-12-04").mkdir()
 (_tmp / "2026-12-04" / "state.json").write_text(json.dumps({"started": 1000000.0}))
