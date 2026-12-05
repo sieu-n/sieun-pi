@@ -151,6 +151,7 @@
     "packages/pi-host/src/durable/fence.ts",
     "packages/pi-host/src/durable/own-ledger.ts",
     "packages/pi-host/src/durable/section-updates.ts",
+    "utils/http1-fetch/http1-fetch.mjs",
     "config/*.ts",
     "legacy/**/*.md",
     "legacy/**/*.py",
