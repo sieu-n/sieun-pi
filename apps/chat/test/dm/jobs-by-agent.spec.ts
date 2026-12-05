@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { bucketOf } from "../../web/src/lib/api/shared/hello-buckets.ts";
 import { archiveAgent } from "../agents/helpers.ts";
 import { tag } from "../channel/helpers.ts";
-import { wholeHello } from "../channel/whole-hello.ts";
+import { fakeLive } from "../fake-live.ts";
 
 /**
  * A `job`, `times` or `status` event makes no pass over the whole jobs list to group the jobs by agent. Under a shot of his Mac's memory
@@ -19,13 +19,14 @@ import { wholeHello } from "../channel/whole-hello.ts";
 type Json = Record<string, unknown> & { type: string };
 type Row = Record<string, unknown> & { id: string };
 type Hello = Json & { jobs: Row[]; partial?: { jobs?: number[] } };
-type Feed = { socket?: WebSocket; passes: number };
+type Feed = { passes: number };
+type Agent = { id: string; name: string; room: string; avatar: unknown; host: string };
 
 const JOBS = 5000;
 
 test("100 job, times and status events into 5,000 jobs of a DM's agent make no pass over the jobs list for its groups", async ({ page, request }) => {
   test.setTimeout(150_000);
-  const agent = (await (await request.post("/api/agents", { data: { kind: "chat", name: `jobs by agent ${tag()}`, test: true } })).json()) as { id: string; name: string; room: string; avatar: unknown; host: string };
+  const agent = (await (await request.post("/api/agents", { data: { kind: "chat", name: `jobs by agent ${tag()}`, test: true } })).json()) as Agent;
   try {
     await request.post(`/api/c/${agent.room}/send`, { data: { text: "this post names `grouped job new` and `grouped job 7`", requestId: crypto.randomUUID() } });
     // The fixture agent answers the post, and the answer's own events would land among the measured ones.
@@ -36,25 +37,29 @@ test("100 job, times and status events into 5,000 jobs of a DM's agent make no p
       return seen.still;
     }, { message: "the agent answered the post", timeout: 60_000, intervals: [1000] }).toBeGreaterThanOrEqual(3);
 
+    // The rows are built in the page, where fakeLive's `fromServer` runs, so `id` and `job` there repeat these two.
     const id = (n: number) => `0f1e9996-0000-4000-8000-${String(n).padStart(12, "0")}:2`;
-    const held = { hello: false };
     const job = (n: number, name = `grouped job ${n}`): Row => ({
       id: id(n), kind: "job", name, avatar: agent.avatar, model: null, thinkingLevel: null, status: "idle", parent: { id: agent.id, name: agent.name },
       thread: id(n).split(":")[0], conversation: 2, archived: false, createdAt: 1_795_000_000_000 + n, updatedAt: 1_795_000_000_000 + JOBS - n, preview: "", rooms: [],
       host: agent.host, agent: { id: agent.id, name: agent.name },
     });
-    await page.routeWebSocket(/\/api\/live/, (ws) => {
-      const server = ws.connectToServer();
-      ws.onMessage((message) => server.send(message));
-      server.onMessage(wholeHello(server, (text) => {
-        const event = JSON.parse(text) as Json;
-        if (event.type !== "hello") return ws.send(text);
-        const hello = event as Hello;
-        held.hello = true;
+    const live = await fakeLive(page, {
+      whole: true,
+      arg: { agent, count: JOBS, buckets: Array.from({ length: JOBS }, (_, n) => bucketOf(id(n))) },
+      fromServer: (text, _socket, { agent, count, buckets }) => {
+        if (!text.startsWith('{"type":"hello"')) return text;
+        const id = (n: number) => `0f1e9996-0000-4000-8000-${String(n).padStart(12, "0")}:2`;
+        const job = (n: number) => ({
+          id: id(n), kind: "job", name: `grouped job ${n}`, avatar: agent.avatar, model: null, thinkingLevel: null, status: "idle", parent: { id: agent.id, name: agent.name },
+          thread: id(n).split(":")[0], conversation: 2, archived: false, createdAt: 1_795_000_000_000 + n, updatedAt: 1_795_000_000_000 + count - n, preview: "", rooms: [],
+          host: agent.host, agent: { id: agent.id, name: agent.name },
+        });
+        const hello = JSON.parse(text) as Hello;
         const sent = hello.partial?.jobs;
-        const jobs = [...hello.jobs, ...Array.from({ length: JOBS }, (_, n) => n).filter((n) => !sent || sent.includes(bucketOf(id(n)))).map((n) => job(n))];
-        ws.send(JSON.stringify({ ...hello, jobs }));
-      }));
+        const jobs = [...hello.jobs, ...Array.from({ length: count }, (_, n) => n).filter((n) => !sent || sent.includes(buckets[n]!)).map(job)];
+        return JSON.stringify({ ...hello, jobs });
+      },
     });
     await page.addInitScript(() => {
       const feed: Feed = { passes: 0 };
@@ -72,19 +77,12 @@ test("100 job, times and status events into 5,000 jobs of a DM's agent make no p
         if (out.length >= 1000) feed.passes++;
         return out;
       };
-      const Real = WebSocket;
-      (window as unknown as { WebSocket: unknown }).WebSocket = class extends Real {
-        constructor(url: string | URL) {
-          super(url);
-          if (new URL(url, location.href).pathname === "/api/live") feed.socket = this;
-        }
-      };
     });
 
     await page.goto(`/#/c/${agent.room}`);
     const post = page.locator("section.conversation [data-message-id] .msg-text").filter({ hasText: "this post names" }).first();
     await expect(post).toBeVisible({ timeout: 15_000 });
-    await expect.poll(() => held.hello, "the hello came").toBe(true);
+    await expect.poll(() => live.hellos().length, "the hello came").toBeGreaterThan(0);
     // The DM reads its agent's jobs: the post links a name only the hello's 5,000 jobs hold.
     await expect(post.locator('[data-target="job:grouped job 7"]')).toBeVisible();
     await page.waitForTimeout(1500);
@@ -95,11 +93,11 @@ test("100 job, times and status events into 5,000 jobs of a DM's agent make no p
       else if (n % 3 === 1) frames.push({ type: "times", at: 1_796_000_000_000 + n, ids: [id(n * 40)] });
       else frames.push({ type: "status", conversation: id(n * 40), status: "working" });
     }
-    const passes = await page.evaluate(async (list) => {
+    const passes = await live.run(async (socket, list) => {
       const feed = (window as unknown as { jobsByAgent: Feed }).jobsByAgent;
       const before = feed.passes;
       for (const frame of list) {
-        feed.socket!.dispatchEvent(new MessageEvent("message", { data: frame }));
+        socket.toPage(frame);
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -110,7 +108,7 @@ test("100 job, times and status events into 5,000 jobs of a DM's agent make no p
 
     // The groups take a new job: the post links its name once it comes.
     await expect(post.locator('[data-target="job:grouped job new"]')).toHaveCount(0);
-    await page.evaluate((frame) => (window as unknown as { jobsByAgent: Feed }).jobsByAgent.socket!.dispatchEvent(new MessageEvent("message", { data: frame })), JSON.stringify({ type: "job", job: job(JOBS, "grouped job new") }));
+    await live.send(JSON.stringify({ type: "job", job: job(JOBS, "grouped job new") }));
     await expect(post.locator('[data-target="job:grouped job new"]')).toBeVisible();
   } finally {
     await archiveAgent(request, agent.id);
