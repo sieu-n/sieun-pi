@@ -210,6 +210,8 @@ export class Threads {
    * 25 to 40 s (`--trace-gc`, ~/work/p583-gc).
    */
   private readonly former = new Map<string, AgentSummary[]>();
+  /** Each job summary by the tree node it was built from, which a build of the same node takes again (`buildAgentsOf`). */
+  private readonly builtFrom = new WeakMap<TreeNode, AgentSummary>();
   /**
    * The threads whose summaries read each fact outside their own row and tree, so a change of one fact drops those alone: by `rows`
    * another thread's row (an agent's summary carries its job and comm threads' rows), by `names` another thread's name (a job names its
@@ -286,6 +288,12 @@ export class Threads {
   pendingWakes: () => readonly string[] = () => [];
   /** The conversations with a pending board.wake as of the last thread list read; a job of one that is idle reads sleeping (`jobStatus`). */
   private waking: ReadonlySet<string> = new Set();
+  /** The threads of `waking`, so a job of any other thread reads its status with no session id built (`waitsOnWake`). */
+  private wakingThreads: ReadonlySet<string> = new Set();
+  private takeWaking(waking: ReadonlySet<string>): void {
+    this.waking = waking;
+    this.wakingThreads = new Set([...waking].map(w => wakeTarget(w).thread));
+  }
   /** A work thread's inputs that were a job's test send (rooms.ts `testSendsOf`), set once the app has made the rooms. */
   testSendsOf: (thread: string) => ReadonlyMap<number, { by: string; reason: string }> = () => new Map();
 
@@ -324,7 +332,7 @@ export class Threads {
     this.hostLinks = this.hostStates();
     // The pending board.wakes, which make an idle job sleeping (`jobStatus`), before the cached list's summaries are built: read at the first
     // list read only, the first hellos of each hand-over sent those jobs idle to pages that held them sleeping (test/server/handover-hello.test.ts).
-    this.waking = new Set(this.pendingWakes());
+    this.takeWaking(new Set(this.pendingWakes()));
     if (this.list.size) this.sentAsListed();
     const first = this.poll();
     if (!this.list.size) await first;
@@ -498,7 +506,7 @@ export class Threads {
     // A job whose board.wake went out or came reads another status (`jobStatus`).
     const waking = new Set(this.pendingWakes());
     const changed = new Set([...waking].filter(w => !this.waking.has(w)).concat([...this.waking].filter(w => !waking.has(w))).map(w => wakeTarget(w).thread));
-    this.waking = waking;
+    this.takeWaking(waking);
     const known = new Set(this.list.keys());
     const reading = ++this.listReadsBegun;
     // A row with the same fields as the listed one is that object from here on, so the read's copy dies young: the read is held across
@@ -638,11 +646,12 @@ export class Threads {
   }
 
   /** Whether the owner archived a job inside `thread`, or a job it runs under, so archiving a job takes the jobs it started with it. */
-  jobArchived(thread: string, conversation: number): boolean {
+  jobArchived(thread: string, conversation: number, parents?: ReadonlyMap<number, number | null>): boolean {
     const archived = this.store.state.archivedJobs;
     if (!archived) return false;
     const nodes = this.tree(thread);
-    for (let at: number | null | undefined = conversation; at && at !== 1; at = nodes.find(n => n.id === at)?.parent) {
+    const parentOf = (id: number) => (parents ? parents.get(id) : nodes.find(n => n.id === id)?.parent);
+    for (let at: number | null | undefined = conversation; at && at !== 1; at = parentOf(at)) {
       if (archived[conversationIdOf(thread, at)] !== undefined) return true;
     }
     return false;
@@ -914,7 +923,8 @@ export class Threads {
     this.building = row.id;
     let out: AgentSummary[];
     try {
-      out = keepSame(this.former.get(row.id), this.buildAgentsOf(row));
+      const former = this.former.get(row.id);
+      out = keepSame(former, this.buildAgentsOf(row, former));
     } finally {
       this.building = undefined;
       this.former.delete(row.id);
@@ -1117,7 +1127,7 @@ export class Threads {
     return row.updatedAt;
   }
 
-  private buildAgentsOf(row: DurableThread): AgentSummary[] {
+  private buildAgentsOf(row: DurableThread, former?: readonly AgentSummary[]): AgentSummary[] {
     const meta = this.meta(row.id);
     const rootModel = modelRef(`${row.provider}/${row.modelId}`);
     const record = this.agentRecords?.ofWorkThread(row.id);
@@ -1148,18 +1158,40 @@ export class Threads {
     const out = [root];
     const nodes = this.tree(row.id);
     const names = new Map<number, string>();
-    for (const node of nodes) if (!names.has(node.id)) names.set(node.id, node.name);
+    const parents = new Map<number, number | null>();
+    for (const node of nodes) {
+      if (!names.has(node.id)) names.set(node.id, node.name);
+      if (!parents.has(node.id)) parents.set(node.id, node.parent);
+    }
     for (const node of nodes) {
       if (node.parent === null) continue;
+      // A job whose tree node is the object its last summary was built from reads the same unless one of the facts it takes from outside
+      // the node moved: that summary stays, and nothing is built. With 2,003 jobs in agent factory's work thread, each change of the thread
+      // built them all, and on live :5184 on 12-05 they were 270 MB of the 453 MB that lived through a minor GC in 120 s (?promoted=120).
+      const status = this.jobStatus(row.id, node.id, nodeStatus(node));
+      const archived = row.archived || this.jobArchived(row.id, node.id, parents);
+      const updatedAt = this.jobTime(row, node);
+      const was = this.builtFrom.get(node);
+      const parentName = node.parent === 1 ? root.name : names.get(node.parent);
+      if (was && was.thread === row.id && was.updatedAt === updatedAt && was.status === status && was.archived === archived && was.thinkingLevel === root.thinkingLevel && was.host === host
+        && was.hostState === (gone as AgentSummary).hostState && was.hostSeenAt === (gone as AgentSummary).hostSeenAt && was.agent?.id === worksFor?.id
+        && was.agent?.name === worksFor?.name && (node.parent === 1 ? was.parent?.id === root.id && was.parent.name === root.name : parentName !== undefined && was.parent?.name === parentName)) {
+        out.push(was);
+        continue;
+      }
       const id = conversationIdOf(row.id, node.id);
       const parentId = node.parent === 1 ? root.id : conversationIdOf(row.id, node.parent);
-      const parentName = node.parent === 1 ? root.name : names.get(node.parent) ?? parentId;
-      out.push({
+      const built: AgentSummary = {
         id, kind: "job", name: node.name, avatar: avatarOf(node.name), model: modelRef(node.model), thinkingLevel: root.thinkingLevel,
-        status: this.jobStatus(row.id, node.id, nodeStatus(node)), parent: { id: parentId, name: parentName }, thread: row.id, conversation: node.id, archived: row.archived || this.jobArchived(row.id, node.id),
-        createdAt: node.createdAt ?? row.createdAt, updatedAt: this.jobTime(row, node), preview: "", rooms: [], host, ...gone,
+        status, parent: { id: parentId, name: parentName ?? parentId }, thread: row.id, conversation: node.id, archived,
+        createdAt: node.createdAt ?? row.createdAt, updatedAt, preview: "", rooms: [], host, ...gone,
         ...(worksFor ? { agent: worksFor } : {}), ...(node.retrying ? { retrying: node.retrying } : {}),
-      });
+      };
+      // The summary the thread held at this place, when it reads the same, so the node names the object the caches hold.
+      const held = former?.[out.length];
+      const kept = held?.id === id && sameJson(held, built) ? held : built;
+      this.builtFrom.set(node, kept);
+      out.push(kept);
     }
     return out;
   }
@@ -1244,7 +1276,7 @@ export class Threads {
    * on 9 agents in 952 s on 12-01 from 14:15Z, up to 358 s at a time (~/work/p445-agents-reds/flips/after5-wake-label.txt).
    */
   private waitsOnWake(thread: string, conversation: number): boolean {
-    if (!this.waking.has(wakeSession(thread, conversation))) return false;
+    if (!this.wakingThreads.has(thread) || !this.waking.has(wakeSession(thread, conversation))) return false;
     return conversation !== 1 || (this.meta(thread).kind === "job" && !this.agentRecords?.ofWorkThread(thread));
   }
 
@@ -1809,6 +1841,7 @@ export function keepSame(before: readonly AgentSummary[] | undefined, built: Age
   let byId: Map<string, AgentSummary> | undefined;
   for (let i = 0; i < built.length; i++) {
     const now = built[i]!;
+    if (now === before[i]) continue;
     let was = before[i];
     if (was?.id !== now.id) was = (byId ??= new Map(before.map(s => [s.id, s]))).get(now.id);
     if (was && sameJson(was, now)) built[i] = was;

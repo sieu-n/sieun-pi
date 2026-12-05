@@ -20,7 +20,7 @@ after(async () => {
   await s.close();
 });
 
-type Inside = { drop(thread: string): void; jobCache: Map<string, Map<string, string>>; trees: Map<string, { updatedAt: number; nodes: { id: number; name: string }[] }> };
+type Inside = { drop(thread: string): void; former: Map<string, unknown>; jobCache: Map<string, Map<string, string>>; trees: Map<string, { updatedAt: number; nodes: { id: number; name: string }[] }> };
 const inside = (threads: Threads): Inside => threads as unknown as Inside;
 const summariesOf = (thread: string): AgentSummary[] => s.app.threads.allSummaries({ archived: true }).filter(a => a.thread === thread);
 
@@ -69,6 +69,38 @@ test("a list read that built a thread's summaries again the same keeps the compa
   inside(s.app.threads).drop(thread);
   await s.app.threads.refresh();
   assert.equal(inside(s.app.threads).jobCache.get(thread), kept, "the same map, not a new one of the same rows");
+});
+
+test("a job summary built again from the same tree node is the same object with no list of the thread's old summaries, and takes an archive and a wake", async () => {
+  const thread = busiest();
+  const before = summariesOf(thread);
+  inside(s.app.threads).drop(thread);
+  inside(s.app.threads).former.clear();
+  const again = summariesOf(thread);
+  for (const summary of again) if (summary.conversation !== 1) assert.ok(before.includes(summary), `${summary.id} is the summary built before`);
+
+  const job = again.find(a => a.conversation !== 1 && !a.archived && a.status === "idle")!;
+  assert.ok(job, "the thread holds an idle job");
+  s.app.threads.setJobArchived(thread, job.conversation, true);
+  try {
+    assert.equal(summariesOf(thread).find(a => a.id === job.id)?.archived, true, "an archive reads at once");
+  } finally {
+    s.app.threads.setJobArchived(thread, job.conversation, false);
+  }
+  assert.equal(summariesOf(thread).find(a => a.id === job.id)?.archived, false);
+
+  const wakes = s.app.threads.pendingWakes;
+  s.app.threads.pendingWakes = () => [`${thread}--${job.conversation}`];
+  try {
+    await s.app.threads.refresh();
+    inside(s.app.threads).drop(thread);
+    assert.equal(summariesOf(thread).find(a => a.id === job.id)?.status, "sleeping", "a pending wake reads sleeping");
+  } finally {
+    s.app.threads.pendingWakes = wakes;
+    await s.app.threads.refresh();
+    inside(s.app.threads).drop(thread);
+  }
+  assert.equal(summariesOf(thread).find(a => a.id === job.id)?.status, "idle");
 });
 
 test("keepSame and sameJson compare values, not objects", () => {
