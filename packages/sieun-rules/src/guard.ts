@@ -14,9 +14,10 @@ import { judgeRepoCopy } from "./repo-copy.ts";
 import { judgeWalk } from "./walk.ts";
 import { judgePlatform } from "./platform.ts";
 import { cellStart, cellSteps } from "./kernel-cwd.ts";
+import { judgeOpenTruncate } from "./open-truncate.ts";
 
 export interface Verdict {
-	rule: "sieun-pi" | "send" | "cap" | "pm2" | "browser" | "kill" | "repo-copy" | "walk" | "platform";
+	rule: "sieun-pi" | "send" | "cap" | "pm2" | "browser" | "kill" | "repo-copy" | "walk" | "platform" | "open-truncate";
 	command: string;
 	reason: string;
 }
@@ -113,7 +114,13 @@ export function judgeCell(code: string, cwd: string): Verdict[] {
 			),
 		),
 		...judgeSendPython(code),
+		...openTruncate(code),
 	];
+}
+
+function openTruncate(code: string): Verdict[] {
+	const reason = judgeOpenTruncate(code);
+	return reason ? [{ rule: "open-truncate", command: reason.split("\n")[0], reason }] : [];
 }
 
 /**
