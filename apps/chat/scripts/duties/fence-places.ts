@@ -32,6 +32,9 @@ const MAC_ADDRESS = "100.66.173.18";
 const METAL01 = "us-metal01.tail0c093d.ts.net";
 const SCAN_TIMEOUT_MS = 20 * 60_000;
 const KERNEL_WAIT_MS = 15 * 60_000;
+/** How long the probe waits for prime-sync to swap the runtime under its kernel before the swap line reads not measured. */
+const SWAP_WAIT_MS = 10 * 60_000;
+const RUNTIME_CURRENT = join(HOME, ".local/share/sieun-pi-runtime/current");
 
 export interface Flag { kind: string; color: "red"; excerpt: string }
 
@@ -206,13 +209,15 @@ function parseMade(value: unknown): Made {
   return { id: row.id, thread: row.thread, ...(typeof row.host === "string" ? { host: row.host } : {}) };
 }
 
-export interface ProbeReading { agent?: string; thread?: string; lines: { place: string; closed: boolean; seen: string }[]; error?: string; archived?: boolean }
+/** `unmeasured` names a part of the probe that could not run, such as the swap line when no swap came: the light then reads not measured. */
+export interface ProbeReading { agent?: string; thread?: string; lines: { place: string; closed: boolean; seen: string }[]; error?: string; archived?: boolean; unmeasured?: string[] }
 
 async function runProbe(): Promise<ProbeReading> {
   if (hostname() !== BOX) return { lines: [], error: `the probe runs on ${BOX} only, and this box is ${hostname()}` };
   const metal01 = await lookup(METAL01, { family: 4 }).then(found => found.address, () => undefined);
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
   const reading: ProbeReading = { lines: [] };
+  const runtimeAtStart = spawnSync("readlink", [RUNTIME_CURRENT], { encoding: "utf8" }).stdout.trim();
   let made: Made | undefined;
   try {
     made = parseMade(await api("POST", "/api/agents", { name: `Fence probe ${stamp}`, test: true, cwd: SIEUN_PI }));
@@ -237,6 +242,17 @@ async function runProbe(): Promise<ProbeReading> {
         line.outside?.clean();
       }
     }
+    // A single look reads ok on a release with the swap fault whenever no runtime swap fell between the kernel's start and the look: on
+    // pi-host before bc9402c69 a kernel read every skill as missing once prime-sync pointed the skill links at a new release (p592). So the
+    // same kernel reads a skill again once the runtime moved, waiting up to SWAP_WAIT_MS for prime-sync.
+    let swapped = false;
+    for (const until = Date.now() + SWAP_WAIT_MS; !swapped && Date.now() < until; await sleep(15_000)) {
+      swapped = spawnSync("readlink", [RUNTIME_CURRENT], { encoding: "utf8" }).stdout.trim() !== runtimeAtStart;
+    }
+    if (swapped) {
+      const got = inside(pid, "head -1 ~/.prime/agent/skills/wiki/SKILL.md 2>&1 | cut -c1-120", SIEUN_PI);
+      reading.lines.push({ place: "a skill file in a kernel started before a runtime swap", closed: got.out.trim() === "---", seen: got.out.slice(0, 200) });
+    } else (reading.unmeasured ??= []).push(`no runtime swap came within ${SWAP_WAIT_MS / 60_000} min of the probe agent's start, so a skill read after a swap was not measured`);
   } catch (error) {
     reading.error = error instanceof Error ? error.message : String(error);
   } finally {
@@ -262,10 +278,11 @@ export function output(scan: ScanReading | undefined, probe: ProbeReading | unde
   for (const line of failed ?? []) flagged.push({ kind: "probe line", color: "red", excerpt: `A fresh test agent reaches ${line.place}: ${line.seen}` });
   if (scan?.error) flagged.push({ kind: "not measured", color: "red", excerpt: `fence-allow-scan.test.ts was not measured: ${scan.error}.` });
   if (probe?.error) flagged.push({ kind: "not measured", color: "red", excerpt: `The probe was not measured: ${probe.error}.` });
+  for (const part of probe?.unmeasured ?? []) flagged.push({ kind: "not measured", color: "red", excerpt: `Part of the probe was not measured: ${part}.` });
   const metrics: Record<string, number> = {};
   if (scanHits !== undefined) metrics.scan_hits = scanHits;
   if (failed) metrics.probe_fails = failed.length;
-  if (scanHits !== undefined && failed) metrics.fence_places = scanHits + failed.length;
+  if (scanHits !== undefined && failed && !probe?.unmeasured?.length) metrics.fence_places = scanHits + failed.length;
   const release = spawnSync("readlink", ["-f", PI_HOST], { encoding: "utf8" }).stdout.trim();
   return { at: new Date(at).toISOString(), pi_host: release, metrics, flagged, scan, probe };
 }
