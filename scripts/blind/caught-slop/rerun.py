@@ -306,11 +306,42 @@ def threads_of(state):
     state["comm"] = sorted({c["thread"] for c in agent.get("comm") or [] if c.get("thread")} | set(state.get("comm") or []))
     return [state["work"], *state["comm"]]
 
+KERNEL_HELPERS = ("/skills/aside-browser/box/", "send-check.ts --serve-socket")   # these stay for a kernel's life and are no work of the run
+KERNEL_JOB_S = 45 * 60   # a command left running counts as work for this long after the run's last new entry; then it is a server left on
+
+def kernel_jobs(threads, table=None):
+    """Live commands the fenced kernels of these threads started themselves, such as a bash() handle a session left running across
+    its turn end: {thread: [command, ...]}. On 12-05 three runs of the p585 sets ended a work thread's turn with a test command
+    still running, and the quiet rule archived them before it printed. A zombie is over and a helper is no work, so neither counts.
+    `table` is `ps -eo pid,ppid,stat,args` output, for the self-test."""
+    lines = [line.split(None, 3) for line in (table if table is not None else sh("ps -eo pid,ppid,stat,args")).split("\n")[1:]]
+    lines = [row for row in lines if len(row) == 4]
+    found = {}
+    for thread in threads:
+        relays = {row[0] for row in lines if "kernel_relay.py" in row[3] and f"/kernel-{thread}-" in row[3]}
+        repls = {row[0] for row in lines if row[1] in relays and row[3].strip().endswith("-m rlm.repl")}
+        jobs = [row[3][:200] for row in lines if row[1] in repls and not row[2].startswith("Z") and not any(helper in row[3] for helper in KERNEL_HELPERS)]
+        if jobs: found[thread] = jobs
+    return found
+
+def kernel_busy(state, threads, now=None, table=None):
+    """Whether a command a kernel of the run started still counts as work: it lives, and the run's thread files got a new entry
+    under KERNEL_JOB_S ago. The bound keeps a dev server a builder left on from holding a run open for good; a command that ends
+    wakes its session, which writes a new entry. `state` keeps the newest entries and when they last moved."""
+    now = now or time.time()
+    mark = entries_mark(threads)
+    if mark != state.get("kernel_mark"): state.update({"kernel_mark": mark, "kernel_mark_at": now})
+    jobs = kernel_jobs(threads, table)
+    state["kernel_jobs"] = {thread: commands[:3] for thread, commands in jobs.items()} or None
+    return bool(jobs) and now - state.get("kernel_mark_at", now) < KERNEL_JOB_S
+
 def busy(state, threads, wakes=True):
     """Whether anything of the run works or waits now: an open task in a thread file that is no background one (a running tool, a
     model request in flight, and a request that waits for an account, which the idle rule once read as nothing open and so cut
-    contractor-staff of arm before at 07:09Z 12-03), a thread or job the server calls working, and, with `wakes`, a pending wake."""
+    contractor-staff of arm before at 07:09Z 12-03), a command a kernel of the run still runs, a thread or job the server calls
+    working, and, with `wakes`, a pending wake."""
     if any((rows(thread, "select count(*) from tasks where status != 'terminal' and background = 0") or [[0]])[0][0] for thread in threads): return True
+    if kernel_busy(state, threads): return True
     try:
         status = ((call("GET", f"/api/c/{state['work']}") or {}).get("summary") or {}).get("status")
         if status and status not in ("idle", "done", "failed", "archived"): return True

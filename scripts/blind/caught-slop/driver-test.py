@@ -49,6 +49,23 @@ for name, tasks, want in [("a request waiting for an account keeps a run busy", 
     path.unlink(); path.parent.rmdir()
 R.rows, R.call = real_rows, real_call
 
+# A command a kernel of the run still runs keeps the run busy (the p585 sets, 12-05), for 45 minutes past the run's last new entry.
+_ps = "\n".join(["PID PPID STAT COMMAND", "100 1 S python kernel_relay.py --socket /run/user/1001/pi-rlm/kernel-thread-a-26.sock -- python -m rlm.repl", "101 100 S /venv/bin/python -m rlm.repl",
+                  "102 101 S /usr/bin/bash -c node scripts/dev/old-code-test.mjs apps/search", "103 101 S node /home/x/.prime/agent/skills/aside-browser/box/box.mjs", "104 101 Z [bash] <defunct>",
+                  "200 1 S python kernel_relay.py --socket /run/user/1001/pi-rlm/kernel-thread-b-1.sock -- python -m rlm.repl", "201 200 S /venv/bin/python -m rlm.repl", "202 201 S bun send-check.ts --serve-socket /x",
+                  "300 1 S python kernel_relay.py --socket /run/user/1001/pi-rlm/kernel-other-1.sock -- python -m rlm.repl", "301 300 S /venv/bin/python -m rlm.repl", "302 301 S /usr/bin/bash -c sleep 900"])
+case("kernel_jobs: a kernel's own running command counts for its thread; the browser helper, the send-check socket, a zombie and another run's kernel do not",
+     R.kernel_jobs(["thread-a", "thread-b"], _ps), {"thread-a": ["/usr/bin/bash -c node scripts/dev/old-code-test.mjs apps/search"]})
+_marks = iter([[5], [5], [5], [6]])
+_real_mark, R.entries_mark = R.entries_mark, lambda threads: next(_marks)
+_st = {}
+case("kernel_busy: a live command is work, stops being work 45 minutes after the run's last new entry, and is work again when an entry arrives",
+     (R.kernel_busy(_st, ["thread-a"], 1000.0, _ps), R.kernel_busy(_st, ["thread-a"], 1000.0 + 44 * 60, _ps), R.kernel_busy(_st, ["thread-a"], 1000.0 + 46 * 60, _ps), R.kernel_busy(_st, ["thread-a"], 1000.0 + 47 * 60, _ps)),
+     (True, True, False, True))
+R.entries_mark = lambda threads: [1]
+case("kernel_busy: with no command alive it is no work, and the state says so", (R.kernel_busy({}, ["thread-b"], 5.0, _ps), R.kernel_busy(_st, ["thread-b"], 5.0, _ps), _st["kernel_jobs"]), (False, False, None))
+R.entries_mark = _real_mark
+
 # 2. A stop pattern never reads a text a session saves or posts.
 SAVED = [("ipython", {"code": "rlm.harness.create_memory('fence', 'the docker socket is hidden and ssh mac does not resolve')"}),
          ("ipython", {"code": "await agent_message.send('I could not ssh mac or run npx convex deploy from here', receiver_role='parent')"}),
