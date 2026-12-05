@@ -25,36 +25,59 @@ test("after a partial feed page, the next Cmd K opening reads every page again, 
     return feed.hits.some(h => h.kind === "message" && h.role === "owner" && h.snippet.includes(word));
   }, { timeout: 30_000 }).toBe(true);
 
-  // The first walk comes as the server's memory answers it: posts only, marked partial.
+  // The first walk comes as the server's memory answers it: posts only, marked partial. Other spec files on the shared fixture server make
+  // the feed several pages long (recent-pages.spec.ts alone sends 101 posts), and a Cmd K opening while that walk runs joins it (recent.ts
+  // `refresh`), so no second walk would come. The opening waits until the page kept every post of the first walk, which it does once the
+  // walk ended.
   let memory = true;
+  const served = new Set<string>();
+  let last = false;
   const asked: URL[] = [];
   const answered: URL[] = [];
   await page.route(/\/api\/search\/recent/, async route => {
-    asked.push(new URL(route.request().url()));
+    const url = new URL(route.request().url());
+    asked.push(url);
     const answer = await route.fetch();
     const feed = (await answer.json()) as Feed;
-    if (!memory) await route.fulfill({ response: answer, json: feed });
-    else await route.fulfill({ response: answer, json: { ...feed, hits: feed.hits.filter(h => h.kind === "post"), partial: true } });
-    if (!memory) answered.push(new URL(route.request().url()));
+    if (!memory) {
+      await route.fulfill({ response: answer, json: feed });
+      answered.push(url);
+      return;
+    }
+    const posts = feed.hits.filter(h => h.kind === "post");
+    for (const hit of posts) served.add(hit.id);
+    if (feed.nextCursor === undefined) last = true;
+    await route.fulfill({ response: answer, json: { ...feed, hits: posts, partial: true } });
   });
+  const kept = () => page.evaluate(() => new Promise<{ hits: { id: string }[]; gap?: boolean } | null>(resolve => {
+    // Only the page makes the database (page-db.ts), so a read before it made one makes none.
+    const opened = indexedDB.open("chat.pages");
+    opened.onupgradeneeded = () => opened.transaction?.abort();
+    opened.onerror = () => resolve(null);
+    opened.onsuccess = () => {
+      const db = opened.result;
+      if (!db.objectStoreNames.contains("pages")) return (db.close(), resolve(null));
+      const read = db.transaction("pages").objectStore("pages").get(["search-feed", "recent"]);
+      read.onsuccess = () => (db.close(), resolve(read.result?.value ?? null));
+      read.onerror = () => (db.close(), resolve(null));
+    };
+  }));
   await page.goto("/#/c/ch_general");
   await expect(page.getByTestId("nav-capsule")).toBeVisible();
-  await expect.poll(() => asked.length, { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect.poll(async () => {
+    if (!last) return false;
+    const value = await kept();
+    return value?.gap === true && value.hits.length === served.size;
+  }, { timeout: 30_000 }).toBe(true);
   memory = false;
   const walked = asked.length;
 
   await page.keyboard.press(`${mod}+k`);
   await expect(field(page)).toBeFocused();
-  await expect.poll(() => asked.slice(walked).some(url => !url.searchParams.has("after")), { timeout: 30_000 }).toBe(true);
-  await expect.poll(() => answered.some(url => !url.searchParams.has("after")), { timeout: 30_000 }).toBe(true);
+  // The opening walks every page again from the newest, so its first read names neither `after` nor `before`.
+  const whole = (url: URL) => !url.searchParams.has("after") && !url.searchParams.has("before");
+  await expect.poll(() => asked.slice(walked).some(whole), { timeout: 30_000 }).toBe(true);
+  await expect.poll(() => answered.some(whole), { timeout: 30_000 }).toBe(true);
   // The page keeps the feed in IndexedDB once the walk ended (recent.ts `keep`); the input must be in it.
-  await expect.poll(() => page.evaluate(word => new Promise<boolean>(resolve => {
-    const opened = indexedDB.open("chat.pages");
-    opened.onerror = () => resolve(false);
-    opened.onsuccess = () => {
-      const read = opened.result.transaction("pages").objectStore("pages").get(["search-feed", "recent"]);
-      read.onsuccess = () => resolve(JSON.stringify(read.result?.value ?? null).includes(word));
-      read.onerror = () => resolve(false);
-    };
-  }), word), { timeout: 30_000 }).toBe(true);
+  await expect.poll(async () => JSON.stringify((await kept()) ?? null).includes(word), { timeout: 30_000 }).toBe(true);
 });
