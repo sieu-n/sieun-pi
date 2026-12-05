@@ -140,12 +140,13 @@ export async function fakeLive<A = undefined>(target: Page | BrowserContext, opt
       const text = socket.heard.find(one => one.startsWith('{"type":"hello"'));
       return text ? [JSON.parse(text) as Json] : [];
     }),
-    send: (text, index) => inPage(pick(index), (handle, text) => handle.toPage(text), text),
-    toServer: (text, index) => inPage(pick(index), (handle, text) => handle.toServer(text), text),
-    close: (index, code = 1000) => inPage(pick(index), (handle, code) => handle.close(code), code),
+    // Async, so a call before the socket exists rejects as a poll expects, and never throws before it returns.
+    send: async (text, index) => inPage(pick(index), (handle, text) => handle.toPage(text), text),
+    toServer: async (text, index) => inPage(pick(index), (handle, text) => handle.toServer(text), text),
+    close: async (index, code = 1000) => inPage(pick(index), (handle, code) => handle.close(code), code),
     shut: on => set("shut", on),
     set,
-    run: (fn, arg, index) => inPage(pick(index), fn, arg),
+    run: async (fn, arg, index) => inPage(pick(index), fn, arg),
   };
 }
 
