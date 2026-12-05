@@ -70,14 +70,14 @@ board.own("~/scratch/convex-scale", host="us-metal02")  # a tree this Mac sessio
 
 ## chat_board ops
 
-Ops apply in order, all or none. A malformed op, an id that is not on the board, or an op only the owner may make refuses the whole batch with the reason and the fix. Text, lists and counts have soft targets (BOARD_LIMITS), and the c32 todo checks, the c47 wait checks and the upkeep title check are flags too: the op is saved and its summary gets one more line that says what to fix, so fix it in the same turn.
+Ops apply in order, all or none. A malformed op, an unknown id or an op only the owner may make refuses the whole batch with the reason and the fix. Text, lists and counts have soft targets (BOARD_LIMITS), and the c32 todo checks, the c47 wait checks and the upkeep title check are flags too: the op is saved and its summary gets one more line that says what to fix, so fix it in the same turn.
 
 1. `plan_set {items:[{text,children?,...fields}]}` replaces the plan, where `fields` is `status?,job?,sessionId?,note?,waitUntil?,waitFor?,go?,kind?,requirements?,target?,duty?`. An item that keeps its id keeps its go, kind, requirements, target and duty when you leave them out.
-2. `plan_add {text,parent?,...fields}` adds a goal, or a step under `parent`. New work goes under the goal it belongs to.
+2. `plan_add {text,parent?,ref?,...fields}` adds a goal, or a step under `parent`, and the board picks its id. New work goes under its goal. A step under a goal added in the same call names the goal's `ref` as its `parent`.
 3. `plan_update {id,parent?,text?,...fields}` changes an item. `null` clears job, sessionId, note, waitUntil, waitFor, kind, requirements, target or duty. `parent` moves the item with its steps to the end of that item's steps, and `parent: null` moves it to the top level.
 4. `plan_remove {id}` removes an item and every step under it, done ones included.
 5. `todo_add {text,choices?,step?,links?}` asks the owner one short question in plain words. Give 2 to 4 short choices, your recommendation first. `step` is the plan step it asks about. A todo that asks him to review, look at or pick something needs `links` to each exact page, or the URL in its text, and the board flags it otherwise (c32).
-6. `todo_update {id,text?,done?,links?,choices?}` edits a todo, and its `links` replaces the list. `choices` gives an open ask tap answers in place, or `null` clears them, so a free-text review the owner has left open gets a one-tap answer without a re-post that resets its age. Only the owner answers a todo. `todo_remove {id}` removes it.
+6. `todo_update {id,text?,done?,links?,choices?}` edits a todo, and its `links` replaces the list. `choices` adds tap answers to an open ask, or `null` clears them, with no re-post that resets its age. Only the owner answers a todo. `todo_remove {id}` removes it.
 
 A link is `{label,target}`, about 5 at most per todo. The target is `job:<name>`, `thread:<session id>`, `thread:<session id>@<message timestamp ms>`, `wiki:<path under the llm-wiki content>`, `file:<absolute path>` or an http(s) URL.
 

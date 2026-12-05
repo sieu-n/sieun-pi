@@ -4,7 +4,7 @@ import { missing, readJsonFile, transactJsonFile, type JsonFile } from "./locked
 import { DutyStore } from "./chat-duty-store.ts";
 import { watchFolder } from "./dir-watch.ts";
 import { dutyKeys } from "./shared/duty-fixes.ts";
-import { applyBoardOp, emptyBoard, idsTop, linkStepSessions, nextIds, parseBoard, releaseClosedAsks, stampBoard } from "./shared/chat-board.ts";
+import { applyBoardOp, callRefs, emptyBoard, idsTop, linkStepSessions, nextIds, parseBoard, releaseClosedAsks, stampBoard } from "./shared/chat-board.ts";
 import type { BoardActor, BoardOp, ChatBoard } from "./shared/types.ts";
 
 const sessionIdPattern = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -56,9 +56,13 @@ export class BoardStore {
       const now = new Date().toISOString();
       let board = state;
       const summaries: string[] = [];
-      for (const op of typeof ops === "function" ? ops(state) : ops) {
+      // A step names its goal of the same call by the goal's ref (`callRefs`), since the board picks every id.
+      const refs = callRefs();
+      for (const named of typeof ops === "function" ? ops(state) : ops) {
+        const op = refs.op(named);
         const given = idsTop(board);
         const next = applyBoardOp(board, op, actor, now, nextIds(board), duties);
+        refs.keep(op, board, next.board);
         const top = idsTop(next.board);
         board = { ...next.board, lastIds: { p: Math.max(given.p, top.p), t: Math.max(given.t, top.t) } };
         summaries.push(next.summary);

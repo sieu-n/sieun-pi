@@ -115,7 +115,7 @@ export default function historyExtension(pi: ExtensionAPI): void {
       properties: {
         ops: {
           type: "array",
-          description: `Applied in order, all or none. Fields: id, parent, text, status (${PLAN_STATUSES.join("|")}), job, sessionId, note, waitUntil, ` +
+          description: `Applied in order, all or none. Fields: id (an item's; plan_add takes none, the board picks it), ref (a plan_add's name that later ops of this call give as parent), parent, text, status (${PLAN_STATUSES.join("|")}), job, sessionId, note, waitUntil, ` +
             `waitFor, done (a todo's true or false; a step's evidence goes in note), step, choices, items, go ("needed"), kind ("build"), requirements [{text,status (${REQUIREMENT_STATUSES.join("|")}),evidence,` +
             "note}], target {metric,target,unit,current,measuredAt,source,cadence,direction (\"up\" higher is better, \"down\" lower is better; left out, the board stores the one its numbers show)}, duty (\"<dutyId>/<key>\", the duty number a step fixes), " +
             "links [{label,target}]; null clears a field.",

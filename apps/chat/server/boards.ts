@@ -10,7 +10,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import type { AgentSummary, BoardOp, BoardRow, BoardView, BoardWrite, ChatBoard, CheckInPatch, CheckInView, DutyAction, ForYouItem, PlanItem } from "../web/src/lib/api/types.ts";
-import { applyBoardOp, BOARD_PREFIX, emptyBoard, rewordedAsks, idsTop, needsGo, nextIds, parseBoard, parseBoardOps, stepGo } from "../web/src/lib/api/shared/chat-board.ts";
+import { applyBoardOp, BOARD_PREFIX, callRefs, emptyBoard, rewordedAsks, idsTop, needsGo, nextIds, parseBoard, parseBoardOps, stepGo } from "../web/src/lib/api/shared/chat-board.ts";
 import { snoozed, waitingAsks } from "../web/src/lib/api/shared/snooze.ts";
 import { newestAskFirst } from "../web/src/lib/api/shared/board-lists.ts";
 import { boardDelta, boardKey, boardStep } from "../web/src/lib/api/shared/board-delta.ts";
@@ -414,9 +414,13 @@ export class Boards {
     const summaries: string[] = [];
     const call = { reworded: rewordedAsks(board, ops) };
     // Each write keeps the highest ids the board has given (`lastIds`), as Prime's board store does, so a removed id never goes to a new item.
-    for (const op of ops) {
+    // A step names its goal of the same call by the goal's ref (`callRefs`), since the board picks every id.
+    const refs = callRefs();
+    for (const named of ops) {
+      const op = refs.op(named);
       const given = idsTop(board);
       const result = applyBoardOp(board, op, actor, now, nextIds(board), call);
+      refs.keep(op, board, result.board);
       const top = idsTop(result.board);
       board = { ...result.board, lastIds: { p: Math.max(given.p, top.p), t: Math.max(given.t, top.t) } };
       summaries.push(result.summary);

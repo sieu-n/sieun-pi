@@ -525,7 +525,9 @@ export function parseBoardOp(value: unknown): BoardOp {
       return { op: "plan_set", items: value.items.map(planInput) };
     case "plan_add": {
       if (value.done !== undefined) invalid(PLAN_DONE_FIELD);
+      if (value.id !== undefined) invalid(PLAN_ADD_ID);
       const op: BoardOp = { op: "plan_add", text: str(value.text, "text") };
+      if (value.ref !== undefined) op.ref = ref(value.ref);
       if (value.parent !== undefined && value.parent !== null) op.parent = id(value.parent, "parent");
       const s = status(value.status); if (s) op.status = s;
       const job = optStr(value.job, "job"); if (job !== undefined) op.job = job;
@@ -579,7 +581,60 @@ export function parseBoardOp(value: unknown): BoardOp {
 
 export function parseBoardOps(value: unknown): BoardOp[] {
   if (!Array.isArray(value)) invalid("ops must be a list of board ops.");
-  return value.map(parseBoardOp);
+  return refsOnce(value.map(parseBoardOp));
+}
+
+/**
+ * The refusal of a plan_add that names its own id (p594). The board picks every id, so until 12-05 it gave such a step the next free one, and a
+ * later op of the same call that named the picked id hit an older step: at 03:44Z on 12-05 the designer's check-in job added goal "p81" and a
+ * step under "p81", the goal became p82, and the step went under the board's own p81 as p83 and reopened it.
+ */
+export const PLAN_ADD_ID = "plan_add takes no id, because the board picks it. To add a goal and its steps in one call, give the goal a ref, such as \"ref\": \"goal\", and each step \"parent\": \"goal\".";
+
+/** A plan_add's `ref`: a name the later ops of its call use for the id the board gives it (`callRefs`), never shaped like an item id. */
+function ref(value: unknown): string {
+  if (typeof value !== "string" || !/^[a-zA-Z0-9_-]{1,40}$/.test(value) || /^[pt]\d+$/.test(value)) invalid("ref must be a name such as goal or fix-1, never an item id such as p1.");
+  return value;
+}
+
+/** The refs given twice in one call: each must name one plan_add. */
+function refsOnce(ops: readonly BoardOp[]): BoardOp[] {
+  const seen = new Set<string>();
+  for (const op of ops) {
+    if (op.op !== "plan_add" || !op.ref) continue;
+    if (seen.has(op.ref)) invalid(`ref ${op.ref} names two plan_add ops of this call; give each its own ref.`);
+    seen.add(op.ref);
+  }
+  return [...ops];
+}
+
+const planIds = (items: readonly PlanItem[]): string[] => items.flatMap(item => [item.id, ...planIds(item.children)]);
+
+/**
+ * The refs of one call: `op` puts the id the board gave a plan_add with a `ref` in a later op that names that ref as its parent, step,
+ * or plan item id, and `keep` reads that id off the board the plan_add made. Each writer that applies a call's ops runs every op
+ * through both, so a goal and its steps go in one call.
+ */
+export function callRefs(): { op(op: BoardOp): BoardOp; keep(op: BoardOp, before: ChatBoard, after: ChatBoard): void } {
+  const ids = new Map<string, string>();
+  return {
+    op(op) {
+      const swap = (value: string): string => ids.get(value) ?? value;
+      switch (op.op) {
+        case "plan_add": return op.parent === undefined ? op : { ...op, parent: swap(op.parent) };
+        case "plan_update": return { ...op, id: swap(op.id), ...(typeof op.parent === "string" ? { parent: swap(op.parent) } : {}) };
+        case "plan_remove": return { ...op, id: swap(op.id) };
+        case "todo_add": return op.step === undefined ? op : { ...op, step: swap(op.step) };
+        default: return op;
+      }
+    },
+    keep(op, before, after) {
+      if (op.op !== "plan_add" || !op.ref) return;
+      const had = new Set(planIds(before.plan));
+      const added = planIds(after.plan).find(id => !had.has(id));
+      if (added) ids.set(op.ref, added);
+    },
+  };
 }
 
 const quote = (text: string) => `"${text.length > 80 ? text.slice(0, 79) + "…" : text}"`;
