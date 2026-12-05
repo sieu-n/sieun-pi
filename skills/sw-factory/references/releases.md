@@ -19,3 +19,10 @@ Left for the next daily run to watch, it stays red for another day, as first-hel
 - The fix makes the test wait for the real event it needs, such as the page's GET of the thread's items, never for a fixed time.
 - A test that times work compares CPU time from `process.cpuUsage()` against a control run in the same process, as `apps/chat/test/server/usage-restore.test.ts` and `packages/pi-host/test/durable/cache-shape.test.ts` do.
 - A longer timeout or a retry is no fix, because a load of 250 to 650 on 80 cores stretches any wall-clock bound.
+
+To reproduce such a flake, never make load with busy loops, `yes` or a stress tool, because that stalls every agent on the box.
+On 12-05 one job's 120 or so busy loops took the load as high as 781, and two Prime workers stalled for 21 s and 13.6 s.
+
+- Rerun the test many times at the box's real load, and print the load from `/proc/loadavg` beside each result.
+- Put a delay at the wait you suspect, as the first-hello.spec.ts fix did with a 2.5 s delay in the test's route handler, which failed the old spec every time.
+- Run the test's own timing under a fake clock.
