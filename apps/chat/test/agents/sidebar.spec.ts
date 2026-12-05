@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { fakeLive } from "../fake-live.ts";
 import { agentPage, agentsSidebar, grid, listAgents, listJobs, roomOf, sidebarRow, uniqueName, type Agent } from "./helpers.ts";
 
 /** The Agents root's own sidebar: All agents, then live agents grouped by state, each row opening the agent's page as the main view. */
@@ -10,30 +11,38 @@ type Json = Record<string, unknown>;
 const section = (page: Page, id: string) => agentsSidebar(page).locator(`[data-section="${id}"]`);
 
 /**
- * Proxies /api/live and gives the named agents the statuses the test needs and every other agent idle, as the server's hello, agent and
- * status events would. The fixture's agents really run (a duty check-in wakes them about 30 s after boot) and other specs make agents and
- * post to them meanwhile, so a status event for an agent's id, work thread or DM is rewritten too.
+ * Fakes /api/live in the page (test/fake-live.ts) and gives the named agents the statuses the test needs and every other agent idle, as the
+ * server's hello, agent and status events would. The fixture's agents really run (a duty check-in wakes them about 30 s after boot) and other
+ * specs make agents and post to them meanwhile, so a status event for an agent's id, work thread or DM is rewritten too.
  * An agent that is anything but working here has no working job either, as the server's own rule says (server/agents.ts `agentStatus`): the
  * page gives an agent whose own turn ended the status working while one of its jobs works (agent-status.ts), and the fixture's seed leaves one
  * agent with a running job.
+ * The status each conversation id carries is kept in the page's sessionStorage, so a reload keeps rewriting the agents its hello sends as ids.
  */
 async function withStatuses(page: Page, statuses: Record<string, Agent["status"]>): Promise<void> {
-  const statusOf = (id: unknown): Agent["status"] => statuses[id as string] ?? "idle";
-  const apply = (agent: Json): Json => ({ ...agent, status: statusOf(agent.id) });
-  /** The status each agent's conversation ids carry: the agent's id, its work thread and its DM. */
-  const byConversation = new Map<string, Agent["status"]>();
-  const remember = (agent: Json) => {
-    for (const key of [agent.id, agent.thread, agent.room]) if (typeof key === "string") byConversation.set(key, statusOf(agent.id));
-  };
-  const calm = (job: Json): Json => {
-    if (statusOf((job.agent as Json | undefined)?.id) === "working" || job.status !== "working") return job;
-    byConversation.set(job.id as string, "idle");
-    return { ...job, status: "idle" };
-  };
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    const server = ws.connectToServer();
-    server.onMessage((message) => {
-      const event = JSON.parse(String(message)) as Json;
+  await fakeLive(page, {
+    arg: statuses,
+    fromServer: (text, _socket, statuses) => {
+      if (!/^\{"type":"(hello|list_part|job|agent|status)"/.test(text)) return text;
+      const statusOf = (id: unknown): string => statuses[id as string] ?? "idle";
+      const apply = (agent: Json): Json => ({ ...agent, status: statusOf(agent.id) });
+      /** The status each agent's conversation ids carry: the agent's id, its work thread and its DM. */
+      const kept = window as unknown as { sidebarSpecStatuses?: Map<string, string> };
+      const byConversation = (kept.sidebarSpecStatuses ??= new Map(JSON.parse(sessionStorage.getItem("sidebar.spec:byConversation") ?? "[]") as [string, string][]));
+      const size = byConversation.size;
+      const keep = () => {
+        if (byConversation.size !== size) sessionStorage.setItem("sidebar.spec:byConversation", JSON.stringify([...byConversation]));
+      };
+      const remember = (agent: Json) => {
+        for (const key of [agent.id, agent.thread, agent.room]) if (typeof key === "string") byConversation.set(key, statusOf(agent.id));
+      };
+      const calm = (job: Json): Json => {
+        if (statusOf((job.agent as Json | undefined)?.id) === "working" || job.status !== "working") return job;
+        byConversation.set(job.id as string, "idle");
+        return { ...job, status: "idle" };
+      };
+      const event = JSON.parse(text) as Json;
+      let out = text;
       if (event.type === "hello") {
         // Since p558 a page that kept the agents gets none (`same`) or only those it does not hold in full (`delta.agents`, the rest as
         // ids), and keeps its own rewritten copies of the others (shared/hello-parts.ts), so only full entries are rewritten here.
@@ -42,19 +51,20 @@ async function withStatuses(page: Page, statuses: Record<string, Agent["status"]
         full.forEach(remember);
         const agents = event.agents ? { agents: (event.agents as Json[]).map(apply) } : {};
         const deltaAgents = delta?.agents ? { delta: { ...delta, agents: delta.agents.map((entry) => (typeof entry === "string" ? entry : apply(entry))) } } : {};
-        ws.send(JSON.stringify({ ...event, ...agents, ...deltaAgents, jobs: (event.jobs as Json[]).map(calm) }));
+        out = JSON.stringify({ ...event, ...agents, ...deltaAgents, jobs: (event.jobs as Json[]).map(calm) });
       } else if (event.type === "list_part") {
-        ws.send(JSON.stringify({ ...event, jobs: (event.jobs as Json[]).map(calm) }));
+        out = JSON.stringify({ ...event, jobs: (event.jobs as Json[]).map(calm) });
       } else if (event.type === "job") {
-        ws.send(JSON.stringify({ ...event, job: calm(event.job as Json) }));
+        out = JSON.stringify({ ...event, job: calm(event.job as Json) });
       } else if (event.type === "agent") {
         remember(event.agent as Json);
-        ws.send(JSON.stringify({ ...event, agent: apply(event.agent as Json) }));
+        out = JSON.stringify({ ...event, agent: apply(event.agent as Json) });
       } else if (event.type === "status" && byConversation.has(event.conversation as string)) {
-        ws.send(JSON.stringify({ ...event, status: byConversation.get(event.conversation as string) }));
-      } else ws.send(String(message));
-    });
-    ws.onMessage((message) => server.send(message));
+        out = JSON.stringify({ ...event, status: byConversation.get(event.conversation as string) });
+      }
+      keep();
+      return out;
+    },
   });
 }
 
