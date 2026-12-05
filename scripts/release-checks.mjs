@@ -35,6 +35,12 @@ export const parsers = {
   },
   /** utils/http1-fetch/entries.test.mjs names each wrong file on its own line: `  apps/x.mjs:12 aborts a fetch ...` or `  apps/main.ts (name) imports ...`. */
   http1Fetch: output => [...output.matchAll(/^ {2}([\w@.-][\w@./-]*\.[cm]?[jt]s)(?::(\d+))? (.+)$/gm)].map(([, file, line, what]) => ({ file, line: line && Number(line), what })),
+  /**
+   * unittest's report under -v: `FAIL: test_name (test_bash.Class.test_name)`, `ERROR: setUpClass (test_bash.Class)`, and
+   * `ERROR: test_bash (unittest.loader._FailedTest.test_bash)` for a test module that did not import.
+   */
+  unittest: output => [...output.matchAll(/^(?:FAIL|ERROR): (\S+) \(([\w.]+)\)/gm)].map(([, name, id]) => id.startsWith("unittest.")
+    ? { file: `${name}.py`, what: `${name} did not import` } : { file: `${id.split(".")[0]}.py`, what: `${id.split(".")[1]}.${name}` }),
 };
 
 /** The box's 1-minute load, the first field of /proc/loadavg, rounded; null where /proc is absent. */
@@ -131,9 +137,18 @@ export function check({ name, command, args, cwd, env, parse, tree, repo, range,
 }
 
 /**
- * Runs the test files `tests` (paths relative to `cwd`) with the node test runner and returns its reds; it rejects only when a run could
- * not start. One file runs with --test-isolation=none, because under --test-force-exit the default isolation drops trailing cases
- * (nodejs/node#64857). 16 files run at once: at the runner's default of one per core, 79 on us-metal02, pi-host's suite passed 8 GiB in
+ * How `testReds` runs node test files: all in one node test runner process. A runner is { test, each, command, parse, imports }: `test`
+ * matches the files it runs, and a runner with none runs the files no other runner's `test` matches. `each` runs one process per file,
+ * all at once, `command(files, { cwd, tree })` is the argv, `parse` reads the failing tests from the output, and `imports(tree, file)`
+ * names the repo paths whose commits likely broke a file.
+ */
+export const NODE_TESTS = { parse: parsers.nodeTest,
+  command: files => ["node", "--import", "tsx", "--test", "--test-force-exit", "--test-concurrency=16", ...(files.length === 1 ? ["--test-isolation=none"] : []), ...files] };
+
+/**
+ * Runs the test files `tests` (paths relative to `cwd`) with the runner of `runners` that matches each, all runners at once, and returns
+ * their reds; it rejects only when a run could not start. With NODE_TESTS, one file runs with --test-isolation=none, because under
+ * --test-force-exit the default isolation drops trailing cases (nodejs/node#64857). 16 files run at once: at the runner's default of one per core, 79 on us-metal02, pi-host's suite passed 8 GiB in
  * 11 s on 11-25, and at 16 its 325 tests took 168 to 360 s.
  *
  * A file that fails beside the others runs once more alone: on 11-29 at a load of 300 apps/chat's drain, for-you and request-late tests
@@ -153,12 +168,24 @@ export function check({ name, command, args, cwd, env, parse, tree, repo, range,
  * causes, `load` the box's 1-minute load at each alone run in the new folder, in order, and `before` "failed" or "passed" for
  * what the release before did with a file that flaked.
  */
-export async function testReds({ tests, name, baseline, secondRunAfterMs = SECOND_RUN_AFTER_MS, ...rest }) {
-  const run = async (files, title, where = rest) => {
-    const error = await check({ ...rest, ...where, name: title, command: "node", parse: parsers.nodeTest,
-      args: ["--import", "tsx", "--test", "--test-force-exit", "--test-concurrency=16", ...(files.length === 1 ? ["--test-isolation=none"] : []), ...files] }).then(() => null, error => error);
+export async function testReds({ tests, name, baseline, secondRunAfterMs = SECOND_RUN_AFTER_MS, runners = [NODE_TESTS], ...rest }) {
+  const runnerOf = file => runners.find(runner => runner.test?.test(file)) ?? runners.find(runner => !runner.test);
+  const once = async (runner, files, title, where) => {
+    const [command, ...args] = runner.command(files, { ...rest, ...where });
+    const named = output => runner.parse(output).map(({ what }) => ({ file: files[0], what }));
+    const parse = runner.each ? output => named(output).length ? named(output) : [{ file: files[0], what: "its run failed and named no test" }] : runner.parse;
+    const error = await check({ ...rest, ...where, name: title, command, args, parse }).then(() => null, error => error);
     if (error && !(error instanceof CheckFailed)) throw error;
     return error;
+  };
+  const run = async (files, title, where = rest) => {
+    const groups = runners.flatMap(runner => {
+      const mine = files.filter(file => runnerOf(file) === runner);
+      return (runner.each ? mine.map(file => [file]) : mine.length ? [mine] : []).map(group => [runner, group]);
+    });
+    const errors = (await Promise.all(groups.map(([runner, group]) => once(runner, group, title, where)))).filter(Boolean);
+    if (errors.length > 1) Object.assign(errors[0], { failing: errors.flatMap(error => error.failing), tests: new Map(errors.flatMap(error => [...error.tests])) });
+    return errors[0] ?? null;
   };
   const inRepo = file => relative(rest.tree, resolve(rest.cwd, file));
   const reds = { ran: tests.length, files: tests.map(inRepo), failedAlone: [], passedAlone: [], passedAloneRuns: {}, flaked: [] };
@@ -169,7 +196,7 @@ export async function testReds({ tests, name, baseline, secondRunAfterMs = SECON
   if (!failure) return reds;
   const red = (file, failed, since, load) => {
     const [commit, subject] = git(rest.repo, ["log", "-1", "--format=%h%x09%s", rest.range, "--", inRepo(file)]).split("\t");
-    const imported = importsOf(rest.tree, resolve(rest.cwd, file));
+    const imported = (runnerOf(file).imports ?? importsOf)(rest.tree, resolve(rest.cwd, file));
     const importsChangedBy = imported.length ? git(rest.repo, ["log", "-n", "5", "--format=%h", rest.range, "--", ...imported]).split("\n").filter(Boolean) : [];
     reds.failedAlone.push({ file: inRepo(file), test: failed.tests.get(file) ?? "its run failed and named no test", testLastChangedBy: commit || null, testLastSubject: subject ?? null, importsChangedBy, since, load });
   };

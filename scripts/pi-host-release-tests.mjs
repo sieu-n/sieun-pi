@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * The tests of a pi-host release, for scripts/install-pi-host-box.mjs: the pi-host test files that changed since the release before or
- * that import or name a file that did (scripts/release-checks.mjs). They stop no install, since a check that holds a release over 10 min
+ * that import or name a file that did (scripts/release-checks.mjs), and the pi-rlm Python test files the range reaches (`pythonTests`),
+ * which ship in the same release and which no other check runs. They stop no install, since a check that holds a release over 10 min
  * does not gate (owner rule c108): on 11-29 on us-metal02, at a load of 180 to 390, the suite's 99 files were not done after 13 min at 16
  * files at once (~/work/p457-loud-checks/a/pi-host-full.time), and no apps/chat release went live for 91 min behind a test stage.
  *
@@ -12,6 +13,7 @@
  *   systemd-run --user --unit=pi-host-tests-named --collect --same-dir -E PATH -E HOME sh -c 'node scripts/pi-host-release-tests.mjs \
  *     --release "$(readlink -f ~/.local/share/pi-host/current)" --before ~/.local/share/pi-host/release-<sha7> \
  *     --tests packages/pi-host/test/durable/comm.test.ts > /tmp/named.log 2>&1'
+ * --tests takes pi-rlm's Python test files too, such as packages/pi-rlm/python/test/test_bash.py.
  *
  * An install starts this command from the new release's own folder, in a systemd unit of its own, once `current` points at the release
  * (`startTestsAfter`), so the relay restart that follows the install command does not wait for the tests. It writes
@@ -24,15 +26,58 @@
  * there on 10-21, and test runs stay off the owner's Mac (AGENTS.md rule 6).
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { baseOf, changedTests, checkTests, liveLine, namedTestRun, rangeOf, recordTestReds } from "./release-checks.mjs";
+import { baseOf, changedIn, changedTests, checkTests, liveLine, namedTestRun, NODE_TESTS, parsers, rangeOf, recordTestReds } from "./release-checks.mjs";
 
 const ROOTS = ["packages", "legacy/prime/user-history/src", "apps/chat/server", "components/prime-relay"];
 const TEST = /^packages\/pi-host\/test\/.+\.test\.ts$/;
+const PYTHON = "packages/pi-rlm/python";
+const PYTHON_ENV = ["PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "VIRTUAL_ENV"];
+const NAMED = /^packages\/pi-host\/test\/.+\.test\.ts$|^packages\/pi-rlm\/python\/test\/test_\w+\.py$/;
+
+/**
+ * The pi-rlm Python test files that the range `from`..`to` reaches, as paths from packages/pi-host: a changed test file, each test file
+ * that imports it by name (test_lazy_restore.py imports test_repl.py), each test file whose text names a changed file outside
+ * packages/pi-rlm/python by its folder and name (test_memory_store.py reads packages/pi-harness/test/fixtures/memory-terms.json, written
+ * as Path parts), and every test file when anything else under packages/pi-rlm/python changed. A module graph would pick the same:
+ * rlm/__init__.py imports bash.py and harness.py, which reach every module but mcp.py, so on 12-05 each test file reached every src
+ * change but one. From 10-27 to 12-05 test_bash.py sat red, since no check ran these files.
+ */
+export function pythonTests(repo, tree, from, to) {
+  const dir = join(tree, PYTHON, "test");
+  if (!from || !existsSync(dir)) return [];
+  const changed = changedIn(repo, from, to, ".");
+  const inside = changed.filter(path => path.startsWith(`${PYTHON}/`)).map(path => relative(PYTHON, path));
+  const all = readdirSync(dir).filter(name => /^test_\w+\.py$/.test(name)).sort();
+  const hit = inside.some(path => !/^test\/test_\w+\.py$/.test(path)) ? all : all.filter(name => inside.includes(`test/${name}`));
+  const text = name => readFileSync(join(dir, name), "utf8").replace(/["']\s*\/\s*["']/g, "/");
+  const reaches = name => hit.includes(name) || hit.some(each => new RegExp(`^\\s*(?:from|import) ${basename(each, ".py")}\\b`, "m").test(text(name)))
+    || changed.some(path => !path.startsWith(`${PYTHON}/`) && text(name).includes(path.split("/").slice(-2).join("/")));
+  return all.filter(reaches).map(name => `../pi-rlm/python/test/${name}`);
+}
+
+/**
+ * How a pi-rlm Python test file runs: unittest, one process per file, all at once, in Python 3.11, the one pi-host's kernel runs
+ * (packages/pi-rlm/src/core/python.ts), from the tree's own uv.lock, in a venv of each tree's own under `root`, since uv installs the tree's
+ * src editable, so nothing lands in the release folder. The test folder is the working directory, because test_lazy_restore.py imports
+ * test_repl.py. Node starts each child with SIGINT at its default (libuv resets every signal), so a test sees default_int_handler even
+ * when the unit's shell ignores SIGINT; three test_repl.py SIGINT tests failed every time under `sh -c '... &'` on 12-04. The child drops
+ * PYTHON_ENV: a unit a job starts carries the job's PYTHONPATH, which names the live release's packages/pi-rlm/python/src and
+ * sieun-rules' python-child folder, so on 12-05 a test run imported rlm from the live release instead of the tree under test.
+ */
+export function pythonRunner(root) {
+  const venvs = new Map();
+  return { test: /\.py$/, each: true, parse: parsers.unittest, imports: () => [`${PYTHON}/src`, `${PYTHON}/pyproject.toml`, `${PYTHON}/uv.lock`],
+    command([file], { cwd, tree }) {
+      if (!venvs.has(tree)) venvs.set(tree, join(root, `venv${venvs.size}`));
+      return ["env", ...PYTHON_ENV.flatMap(name => ["-u", name]), `UV_PROJECT_ENVIRONMENT=${venvs.get(tree)}`, "uv", "run", "--directory", resolve(cwd, dirname(file)),
+        "--locked", "--python", "3.11", "--project", "..", "python", "-B", "-m", "unittest", "-v", basename(file, ".py")];
+    } };
+}
 
 const shaOf = release => { try { return JSON.parse(readFileSync(join(release, "release.json"), "utf8")).sha; } catch { return undefined; } };
 
@@ -48,15 +93,19 @@ function testEnv(root) {
   return { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "NODE_PATH"].includes(key))), TMPDIR };
 }
 
-/** What a run of the tests that reach a file changed between the release folder `before` and `sha` takes, in the folder `tree` that holds `sha`. */
-function changedTestRun(repo, tree, before, sha, env, named) {
+/**
+ * What a run of the tests that reach a file changed between the release folder `before` and `sha` takes, in the folder `tree` that holds
+ * `sha`, with `root` for its TMPDIR and venvs. The Python files run beside the node files: all 11 took 205 to 215 s at a load of 200 to
+ * 350 with a peak of 371 MB on 12-05, test_repl.py alone 198 to 211 s (~/work/p588-pytest-stage/measure).
+ */
+function changedTestRun(repo, tree, before, sha, root, named) {
   const beforeSha = before && shaOf(before);
   const baseline = beforeSha ? { tree: before, cwd: join(before, "packages/pi-host"), sha: beforeSha } : undefined;
-  const common = { cwd: join(tree, "packages/pi-host"), env, tree, repo, scope: ["packages", "legacy/prime/user-history/src"], baseline };
-  if (named) return namedTestRun(common, named, "packages/pi-host", TEST, sha);
+  const common = { cwd: join(tree, "packages/pi-host"), env: testEnv(root), tree, repo, scope: ["packages", "legacy/prime/user-history/src"], baseline, runners: [NODE_TESTS, pythonRunner(root)] };
+  if (named) return namedTestRun(common, named, "packages/pi-host", NAMED, sha);
   const from = baseOf(repo, beforeSha, sha);
   const range = rangeOf(from, sha);
-  const tests = changedTests(repo, tree, ".", from, sha, ROOTS, TEST).map(test => relative("packages/pi-host", test));
+  const tests = [...changedTests(repo, tree, ".", from, sha, ROOTS, TEST).map(test => relative("packages/pi-host", test)), ...pythonTests(repo, tree, from, sha)];
   return { ...common, name: `pi-host tests of the files changed in ${range}`, tests, range };
 }
 
@@ -64,7 +113,7 @@ function changedTestRun(repo, tree, before, sha, env, named) {
 export async function changedTestsCheck(repo, sha, tree, before, platform = process.platform) {
   if (platform !== "linux") { process.stderr.write("pi-host tests: none on macOS; they run on the Linux install of this commit\n"); return; }
   const root = join("/tmp", `x${process.pid}`);
-  try { await checkTests(changedTestRun(repo, tree, before, sha, testEnv(root))); } finally { rmSync(root, { recursive: true, force: true }); }
+  try { await checkTests(changedTestRun(repo, tree, before, sha, root)); } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
 /**
@@ -76,7 +125,7 @@ export async function testsAfter(repo, release, before, journal = join(homedir()
   const sha = shaOf(release);
   const root = join("/tmp", `x${process.pid}`);
   try {
-    const run = changedTestRun(repo, release, before, sha, testEnv(root), named);
+    const run = changedTestRun(repo, release, before, sha, root, named);
     const { redsFile = "test-reds.json", ...tests } = run;
     const reds = await recordTestReds({ ...tests, file: join(release, redsFile), journal, sha, base: run.baseline?.sha ?? null });
     process.stderr.write(`${liveLine(basename(release), reds)}\n`);

@@ -37,6 +37,12 @@ test("each parser reads the failing file, and the line where the tool gives one"
     [{ file: "/r/web/src/App.svelte", line: 3, what: "Type 'string' is not assignable to type 'number'. (ts)" }]);
   assert.deepEqual(parsers.nodeTest("✖ early (1ms)\n✖ failing tests:\n\ntest at test/server/x.test.ts:1:552\n✖ a name (3.5ms)\n  Error: no\n"),
     [{ file: "test/server/x.test.ts", what: "a name" }]);
+  const unittest = ["setUpClass (test_demo.Broken) ... ERROR", "test_fails (test_demo.Things.test_fails)", "Docstring line. ... FAIL", "",
+    "=".repeat(70), "ERROR: setUpClass (test_demo.Broken)", "-".repeat(70), "RuntimeError: setup", "", "=".repeat(70),
+    "FAIL: test_fails (test_demo.Things.test_fails)", "Docstring line.", "-".repeat(70), "AssertionError: 1 != 2", "", "=".repeat(70),
+    "ERROR: test_imp (unittest.loader._FailedTest.test_imp)", "-".repeat(70), "ImportError: Failed to import test module: test_imp", "", "FAILED (failures=1, errors=2)"].join("\n");
+  assert.deepEqual(parsers.unittest(unittest), [{ file: "test_demo.py", what: "Broken.setUpClass" }, { file: "test_demo.py", what: "Things.test_fails" },
+    { file: "test_imp.py", what: "test_imp did not import" }]);
 });
 
 test("a failed check names the file, its line and the commit of the range that last changed it", async () => {
