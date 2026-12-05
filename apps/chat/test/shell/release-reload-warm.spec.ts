@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { fakeLive } from "../fake-live.ts";
 
 /**
  * A page told of a new build loads the files the served index.html names before its release reload (api/reload.ts `warmBuild`), so the
@@ -11,16 +12,16 @@ test("a page told of a new build loads each file of the served index.html, and r
   const entry = served.match(/<script type="module"[^>]*src="(\/assets\/[^"]+)"/)![1]!;
   expect(files.length).toBeGreaterThan(3);
 
-  // The server names its web build in the live socket's hello; another name than this page's reads as a new release, once.
-  let hellos = 0;
-  await page.routeWebSocket(/\/api\/live/, ws => {
-    const server = ws.connectToServer();
-    ws.onMessage(message => server.send(message));
-    server.onMessage(message => {
-      const event = typeof message === "string" && message.startsWith('{"type":"hello"') ? (JSON.parse(message) as { me?: { web?: string } }) : null;
-      if (event?.me && ++hellos === 1) ws.send(JSON.stringify({ ...event, me: { ...event.me, web: "/assets/index-next.js" } }));
-      else ws.send(message);
-    });
+  // The server names its web build in the live socket's hello; another name than this page's reads as a new release, once. The count sits
+  // in the page's sessionStorage, so the hello after the reload passes as it came.
+  await fakeLive(page, {
+    fromServer: text => {
+      const event = text.startsWith('{"type":"hello"') ? (JSON.parse(text) as { me?: { web?: string } }) : null;
+      if (!event?.me) return text;
+      const hellos = Number(sessionStorage.getItem("warm:hellos") ?? 0) + 1;
+      sessionStorage.setItem("warm:hellos", String(hellos));
+      return hellos === 1 ? JSON.stringify({ ...event, me: { ...event.me, web: "/assets/index-next.js" } }) : text;
+    },
   });
   // The page reads the served index.html with fetch(); its answer here names each file with a query, as a new build names new files, since
   // a page loads no file again that it holds. Each such file passes the second route, and the entry script is held back.
