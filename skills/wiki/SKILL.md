@@ -1,6 +1,6 @@
 ---
 name: wiki
-description: Use at session start, for every artifact you write, to record or look up project knowledge, and before you write or move a page into apps/, domains/, projects/ or experiments/. Before you plan a new page for a fact about a system, find the page that already covers it with wiki.search and put the fact there. The pre-imported `wiki` module opens your job's folder and reads and writes pages through :5184.
+description: Use at session start, for every artifact you write, to record or look up project knowledge, and before you write or move a page into apps/, domains/, projects/ or experiments/. A fact about how a system works now goes on the core page that covers it (wiki.search); a study, survey or answer stays in your folder. The pre-imported `wiki` module opens your job's folder and reads and writes pages through :5184.
 ---
 
 # Wiki
