@@ -19,6 +19,8 @@ export function wholeHello(server: { send: (message: string) => void }, pass: (m
       return;
     }
     const type = /^\{"type":"([a-z_]+)"/.exec(text)?.[1];
+    // The page drops a socket that answers no ping within 1.5 s (web/src/lib/api/live.svelte.ts), and the whole lists take longer than that at box load 400+.
+    if (type === "pong") return pass(text);
     if (type === "list_part" && !held.lists && held.cutParts > 0) {
       held.cutParts -= 1;
       return;
