@@ -271,7 +271,6 @@ export class Search {
   constructor(readonly threads: Threads, readonly groups: GroupRooms, readonly engine: SearchEngine, private readonly posts: (room: string) => readonly RoomPost[]) {}
 
   async run(params: SearchParams, split?: SearchSplit): Promise<SearchResult> {
-    this.engine.readAhead();
     const started = performance.now();
     // Where `prep` went, part by part: on 11-29 one first search in five spent 10 to 30 ms there against 0.5 ms for the keystrokes after it.
     let lapAt = started;

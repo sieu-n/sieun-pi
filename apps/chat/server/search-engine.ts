@@ -761,14 +761,6 @@ export class SearchEngine {
     this.readTimer.unref?.();
   }
 
-  /**
-   * Starts the read of this box's new rows that the next search waits for, so the reader thread runs it while the search builds its query
-   * on the loop. At box load 230 on 12-04 the reader thread took p50 0.2 ms and p90 18 ms to wake for a read, and the read itself p90 0.7 ms.
-   */
-  readAhead(): void {
-    void this.readOwn();
-  }
-
   /** Reads this box's rows written since its last read into memory; a box never read waits for `refresh`, whose first read may be a bulk one. */
   private async readOwn(): Promise<void> {
     await Promise.all(this.own.filter(source => this.readCursors.has(source.box)).map(source => this.readBox(source)))
