@@ -5,7 +5,7 @@
  */
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { delimiter, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -47,6 +47,17 @@ const envQuote = (text: string): string => '"' + text.replace(/[\\"$`]/g, char =
 const UNIT_ENV = new Set(["INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "MANAGERPID"]);
 
 /**
+ * The cgroup folder of a helper's unit in the user manager's app.slice. systemd makes it when the unit starts and removes it once the unit is
+ * inactive or failed, so it exists while the unit is activating, active, reloading or deactivating. A wait reads it instead of running
+ * `systemctl show`: every child process forks the 1 GB server on its loop, 12.7 s of loop holds over the 24 h to 01:30Z 12-05.
+ */
+export const unitCgroup = (unit: string): string => {
+  const uid = process.getuid!();
+  return `/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/${unit}.service`;
+};
+const exists = (path: string): Promise<boolean> => access(path).then(() => true, (error: NodeJS.ErrnoException) => error.code !== "ENOENT");
+
+/**
  * Starts the duty's helper with /bin/sh in `cwd`, the agent's home folder, with STATE_FILE, LAST_RUNS_FILE and OUTPUT_FILE, and the folder
  * of this server's node first in PATH. DUTY_AGENT is the id of the agent whose duty it is (`duty.agent`), so a helper reads its own agent
  * from the run and types no agent, room or chat id of its own; a duty of no agent runs with no DUTY_AGENT. `tag` names the transient
@@ -78,8 +89,10 @@ export async function launchHelper(duty: Pick<Duty, "id" | "schedule"> & { helpe
     const lines = Object.entries(env).filter(([key, value]) => value !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && !UNIT_ENV.has(key));
     await writeFile(files.env, lines.map(([key, value]) => `${key}=${envQuote(value!)}\n`).join(""), { mode: 0o600 });
     const unit = `duty-${tag.replace(/[^A-Za-z0-9_.-]/g, "-")}`;
-    await run("systemd-run", ["--user", `--unit=${unit}`, "--collect", "--quiet", `--working-directory=${cwd}`, "-p", `RuntimeMaxSec=${Math.ceil(hardStopMs / 1000)}`,
+    await run("systemd-run", ["--user", `--unit=${unit}`, "--slice=app.slice", "--collect", "--quiet", `--working-directory=${cwd}`, "-p", `RuntimeMaxSec=${Math.ceil(hardStopMs / 1000)}`,
       "-p", `EnvironmentFile=${files.env}`, "/bin/sh", files.script]);
+    // systemd-run returns once the unit started, so its cgroup is there unless the wrapper already ended and wrote its exit file.
+    if (!(await exists(unitCgroup(unit))) && !(await exists(files.exit))) throw new Error(`unit ${unit} started, and its cgroup ${unitCgroup(unit)} is not there`);
     return { ...files, startedAt, hardStopMs, runner: { kind: "unit", unit } };
   }
   const child = spawn("/bin/sh", [files.script], { cwd, env, detached: true, stdio: "ignore" });
@@ -101,16 +114,9 @@ const readExit = async (file: string): Promise<number | null> => {
  */
 export const runsScript = (cmdline: string | null, script: string): boolean => cmdline !== null && (cmdline === "" || cmdline.includes(script));
 
-/** Whether the helper still runs: its unit is active, or its pid runs its wrapper script (`runsScript`). */
+/** Whether the helper still runs: its unit's cgroup is there (`unitCgroup`), or its pid runs its wrapper script (`runsScript`). */
 async function running(launch: HelperLaunch): Promise<boolean> {
-  if (launch.runner.kind === "unit") {
-    try {
-      const { stdout } = await run("systemctl", ["--user", "show", "-p", "ActiveState", "--value", launch.runner.unit]);
-      return ["active", "activating", "deactivating", "reloading"].includes(stdout.trim());
-    } catch {
-      return true;
-    }
-  }
+  if (launch.runner.kind === "unit") return exists(unitCgroup(launch.runner.unit));
   if (existsSync("/proc/self")) return runsScript(await readFile(`/proc/${launch.runner.pid}/cmdline`, "utf8").catch(() => null), launch.script);
   try {
     process.kill(launch.runner.pid, 0);
