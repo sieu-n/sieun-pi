@@ -36,6 +36,12 @@ Move a page or a data file, such as an image, a `.jsonl` or a `.csv`, with `POST
 
 A data file moves with its bytes as they are, and the same call repoints every current page that names it. A 409 names each page that names the file in a form the move cannot repoint, such as a CSS `url()`, so fix that page and move again.
 
+## New pages beside an older page
+
+`plan` marks each page first written in the 24 hours before it, and its reader names `covered_by`, the older current page that already covers its subject, as `core-wiki-reader.md` says. Merge makes such a row a leftover with its writer as mover, and the leftovers light counts it as a new page whose facts belong on an older page. On 12-05, 3 of 3 fresh agents asked to record how a revoked API key is refused made a new page beside apps/api-portal/platform/auth-keys.html.
+
+For such a row whose mover is empty or agent factory, put each fact the older page lacks on it as a section, then supersede the new page to it with `POST /wiki/api/agent/supersede {path, by, author}`. For each counted page, read what made its writer start a page, and send the agent factory work thread the wiki guide line that let it through, as the table below says.
+
 ## Non-page files
 
 The merge also judges every file under a core folder that the wiki's index does not list, such as an image, a `.jsonl`, a `.csv` or a script. Run `node --import tsx scripts/duties/core-wiki.ts files` to judge only these again.

@@ -10,8 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { SAME_BYTES } from "../../scripts/duties/wiki-leftovers.ts";
-import { factsOpen } from "../../scripts/duties/wiki-leftovers.ts";
-import { chunkPaths, claimOf, codeReads, coreLights, type DiskFile, firstWriter, FULL_PASS_DAYS, judgeFiles, type Ledger, leftoversOf, type LivePage, mergeRound, moverOf, planPaths, readClaims, refsOf, type ReviewRun, type Row, sameBytesIn, type SourcePage, withToldAt, writerSlug } from "../../scripts/duties/core-wiki.ts";
+import { factsOpen, leftoverReview } from "../../scripts/duties/wiki-leftovers.ts";
+import { chunkPaths, claimOf, codeReads, coreLights, createdAt, type DiskFile, firstWriter, FULL_PASS_DAYS, judgeFiles, type Ledger, leftoversOf, type LivePage, mergeRound, moverOf, planPaths, readClaims, refsOf, type ReviewRun, type Row, sameBytesIn, type SourcePage, withToldAt, writerSlug } from "../../scripts/duties/core-wiki.ts";
 
 const now = Date.parse("2026-12-06T00:00:00Z");
 const iso = (hoursAgo: number) => new Date(now - hoursAgo * 3_600_000).toISOString();
@@ -251,4 +251,43 @@ test("a current page's leftover part keeps its facts to keep in the ledger (c283
   const next = mergeRound(undefined, [{ path: "apps/a/p.html", verdict: "current", kind: "current reference", why: "w.", writer: "agent", leftover_part: "Old run", keep_facts: facts },
     { path: "apps/a/q.html", verdict: "current", kind: "current reference", why: "w.", writer: "agent", leftover_part: null, keep_facts: facts }], [], [page("apps/a/p.html"), page("apps/a/q.html")], iso(0), "r");
   assert.deepEqual(next.rows.map(one => [one.path, one.keep_facts]), [["apps/a/p.html", facts], ["apps/a/q.html", null]]);
+});
+
+test("a new page whose subject an older page covers becomes its writer's leftover and counts inside the leftovers light, until superseded to that page (p596)", () => {
+  const owner = "apps/api-portal/platform/auth-keys.html", sibling = "apps/api-portal/key-revoke.html";
+  const live = [page(owner, 300), page(sibling, 2), page("apps/api-portal/usage.html", 3), page("apps/api-portal/newer.html", 1)];
+  const fresh = { [sibling]: iso(5), "apps/api-portal/usage.html": iso(4), "apps/api-portal/newer.html": iso(1) };
+  const read = [
+    { path: sibling, verdict: "current", kind: "current reference", why: "Both pages say how a key is refused.", writer: "api-portal (t:1)", covered_by: owner },
+    { path: "apps/api-portal/usage.html", verdict: "current", kind: "current reference", why: "w.", writer: "api-portal (t:2)", covered_by: "apps/api-portal/newer.html" },
+    { path: "apps/api-portal/newer.html", verdict: "current", kind: "current reference", why: "w.", writer: "api-portal (t:3)", covered_by: null },
+    { path: "apps/api-portal/stale.html", verdict: "current", kind: "current reference", why: "w.", writer: "api-portal (t:4)", covered_by: owner },
+  ];
+  const next = mergeRound(undefined, read, read.map(one => one.path), [...live, page("apps/api-portal/stale.html", 200)], iso(0), "r", new Set(["api-portal", "crawler-guy"]), [{ folder: "apps/api-portal", agent: "crawler-guy" }], fresh);
+  const by = new Map(next.rows.map(one => [one.path, one]));
+  assert.deepEqual([by.get(sibling)!.verdict, by.get(sibling)!.kind, by.get(sibling)!.covered_by, by.get(sibling)!.mover, by.get(sibling)!.move_to, by.get(sibling)!.created_at],
+    ["leftover", "beside its owner", owner, "api-portal", { where: "supersede to", path: owner }, iso(5)], "its writer moves it, over the folder's claim");
+  assert.equal(by.get("apps/api-portal/usage.html")!.covered_by, null, "the page named as covering it must have stood before it");
+  assert.equal(by.get("apps/api-portal/stale.html")!.covered_by, null, "a page outside the plan's new pages is never counted");
+  assert.equal(by.get("apps/api-portal/usage.html")!.verdict, "current");
+  const lit = coreLights(next, live, now, []);
+  assert.equal(lit.metrics.new_pages_beside_owner, 1);
+  assert.equal(lit.lights.length, 3, "inside the leftovers light (c133)");
+  assert.match(String(lit.lights[0]!.value), /^1: api-portal 1; 1 of them are new pages whose facts belong on an older page/);
+  assert.equal(lit.lights[0]!.color, "red");
+  assert.match(lit.flagged.find(one => one.kind === "beside_owner")!.excerpt, /Put its facts on apps\/api-portal\/platform\/auth-keys\.html as a section, then supersede it/);
+  const review = leftoverReview({ id: "ag_api-portal", slug: "api-portal" }, leftoversOf(next).rows, new Set(live.map(one => one.path)));
+  assert.match(review.flagged.find(one => one.kind === "wiki_leftover")!.excerpt, /supersede it to that page with POST \/wiki\/api\/agent\/supersede \{path: "apps\/api-portal\/key-revoke\.html", by: "apps\/api-portal\/platform\/auth-keys\.html"/);
+  const done = coreLights(next, live.map(one => one.path === sibling ? { ...one, superseded_by: owner } : one), now, []);
+  assert.equal(done.metrics.new_pages_beside_owner, 0, "superseded to the older page, it no longer counts as beside it");
+  assert.equal(createdAt({ ts: "2026-12-05T20:00:00Z" }, "2026-12-05"), "2026-12-05T20:00:00Z");
+  assert.equal(createdAt({ ts: "2026-12-05T20:00:00Z" }, "2026-10-22"), "2026-10-22T00:00:00.000Z", "a page written on disk before its first revision is old");
+});
+
+test("with a round over 36 h old, the count of new pages beside an older page reads not measured with the leftovers light (p596)", () => {
+  const owner = "apps/api-portal/platform/auth-keys.html", sibling = "apps/api-portal/key-revoke.html";
+  const old = ledger([row(owner, "current", 40), row(sibling, "leftover", 40, { covered_by: owner, kind: "beside its owner", move_to: { where: "supersede to", path: owner } })], 40);
+  const got = coreLights(old, [page(owner, 300), page(sibling, 50)], now, []);
+  assert.deepEqual([got.lights[0]!.value, got.lights[0]!.color], ["not measured, newest round is 40 h old", "amber"]);
+  assert.equal(got.metrics.new_pages_beside_owner, undefined);
 });

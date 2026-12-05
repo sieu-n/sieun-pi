@@ -113,6 +113,11 @@ function stepOf(row: LeftoverRow, slug: string, live: LiveCore | undefined): str
   // An index page takes its folder's name, so it never lands on the notes folder's own index (Crawler guy's evidence/index.html, 12-05).
   const parts = row.path.split("/");
   const own = `agents/${slug}/notes/${parts.at(-1) === "index.html" && parts.length > 2 ? `${parts.at(-2)}.html` : parts.at(-1)}`;
+  // A new page beside the older page that covers its subject (core-wiki.ts BESIDE_KIND) keeps its old path as a pointer to that page.
+  if (/^supersede/i.test(row.move_to?.where ?? "") && row.move_to?.path) {
+    return `Put each fact of it that ${row.move_to.path} lacks on that page as a section, also when that page is long, ` +
+      `then supersede it to that page with POST /wiki/api/agent/supersede {path: "${row.path}", by: "${row.move_to.path}", author: "${slug}"}.`;
+  }
   const fold = /^fold/i.test(row.move_to?.where ?? "") ? row.move_to?.path : undefined;
   const to = (fold ? undefined : row.move_to?.path) ?? own;
   // The move call takes every kind of file (apps/wiki wiki-write.ts `movePage`), and for a data file it repoints the pages that name it.

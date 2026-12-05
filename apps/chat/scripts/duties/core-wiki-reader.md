@@ -68,6 +68,19 @@ On 12-05 devops guy moved domains/devops/komodo/docker-map.html and domains/devo
 
 A leftover with such facts never gets a bare move. A leftover whose facts all sit on a current page, or that holds no fact still true, keeps `keep_facts` null.
 
+## New pages beside an older page
+
+A page with `"new": true` in your chunk file was first written in the 24 hours before the plan. For each such page, set `covered_by`, and leave it null on every other page.
+
+On 12-05, asked to record how a revoked API key is refused, 3 of 3 fresh agents made a new page under apps/api-portal/ instead of adding a section to apps/api-portal/platform/auth-keys.html. Rule 7 of the wiki skill says such a fact goes on the page that already covers its subject.
+
+1. Search for the current core page that covers the new page's subject: `wiki.search("<the subject in a few words>")`, then a grep of the subject's core folder for a distinctive word of its facts.
+2. Read each candidate in full, and compare what the two pages are about. Never decide from title or path words.
+3. Set `covered_by` to that page's path when a reader looking for the new page's facts would open it first, also when the new page adds a detail or a section the old page lacks, because that detail belongs on the old page as a section. Its `why` names the subject they share.
+4. Keep `covered_by` null when the new page has a subject of its own that no current page covers, or when it is one part of a long page split on purpose, which the old page links as that part.
+
+Merge turns a page with `covered_by` into a leftover whose writer puts its facts on that page and supersedes it there, so give it no `move_to` of your own.
+
 ## Who moves a leftover
 
 For each leftover, set `mover` to the sw factory agent that should move it.
@@ -96,12 +109,13 @@ Write a JSON file at `<round>/rows/<id>.json`:
    "cause_hint": null,
    "mover": "",
    "leftover_part": null,
-   "keep_facts": null}
+   "keep_facts": null,
+   "covered_by": null}
 ]}
 ```
 
 Name a leftover's target only in `move_to`, never in `why`: on 12-05 a row's why said archive/ while its move_to said the writer's notes, and the item named both. A page whose own why keeps some sections current is a current page with a `leftover_part`, never a leftover.
 
-For a leftover, `verdict` is "leftover", `move_to` is `{"where": "writer folder | archive | fold into", "path": "<target path>"}`, `cause_hint` is one sentence, `mover` is an agent slug or empty, and `keep_facts` is `{"facts": [...], "page": "<path>"}` or null, as "Facts that still hold" says. A current page with a leftover part sets `leftover_part` and `mover` the same way. Write one row for every page and every data file in your chunk, none skipped. Never guess a writer: keep the chunk file's value, or "unknown".
+For a leftover, `verdict` is "leftover", `move_to` is `{"where": "writer folder | archive | fold into", "path": "<target path>"}`, `cause_hint` is one sentence, `mover` is an agent slug or empty, and `keep_facts` is `{"facts": [...], "page": "<path>"}` or null, as "Facts that still hold" says. `covered_by` is a page path or null, as "New pages beside an older page" says. A current page with a leftover part sets `leftover_part` and `mover` the same way. Write one row for every page and every data file in your chunk, none skipped. Never guess a writer: keep the chunk file's value, or "unknown".
 
 Then send your parent one short message with `await agent_message.send(..., receiver_role="parent")`: the rows file path, how many rows, how many leftovers, and any page you could not read.

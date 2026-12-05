@@ -51,10 +51,25 @@ export interface Row {
   bytes?: number;
   /** On a leftover, the facts on it that still hold and sit on no current core page, with the page that should hold them (core-wiki-reader.md). */
   keep_facts?: KeepFacts | null;
+  /**
+   * On a page first written within NEW_HOURS of its round's plan, the older current core page whose subject it covers, which a reader found
+   * by reading both pages (core-wiki-reader.md); merge makes such a row a leftover of BESIDE_KIND whose facts go onto that page.
+   */
+  covered_by?: string | null;
+  /** When the page was first written: its first revision, or its front matter `created` day when that is earlier (`createdAt`). */
+  created_at?: string | null;
 }
 /** `files` holds the non-page files' rows (`judgeFiles`), apart from `rows`, which a round's readers write and `mergeRound` prunes to indexed pages. */
 export interface Ledger { at: string; pages: number; round?: { at: string; dir: string; planned: number; read: number; missing: string[] }; rows: Row[]; files?: Row[]; files_at?: string }
-export interface LivePage { path: string; title: string | null; updated: number | undefined; stub: boolean; created?: string | null }
+export interface LivePage { path: string; title: string | null; updated: number | undefined; stub: boolean; created?: string | null; superseded_by?: string | null }
+/**
+ * A page first written this long before a round's plan is new in that round, and its reader names `covered_by`. On 12-05, asked to record
+ * how a revoked API key is refused, 3 of 3 fresh agents made a new apps/api-portal page beside platform/auth-keys.html (p596).
+ */
+export const NEW_HOURS = 24;
+/** The kind and move_to `where` of a new page whose facts belong on an older page; the Area review's item says to supersede it to that page. */
+export const BESIDE_KIND = "beside its owner";
+export const SUPERSEDE_TO = "supersede to";
 
 const ms = (iso: string | null | undefined): number => (iso ? Date.parse(iso) : NaN);
 
@@ -97,6 +112,9 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
   const old = leftovers.filter(row => row.told_at !== null && now - ms(row.told_at) > TIDY_DAYS * DAY);
   // A moved page whose facts wait for their page counts inside this light as its own kind (c133), so the card does not read it as a stray page.
   const factsOnly = leftovers.filter(row => !livePaths.has(row.path));
+  // A new page beside the older page that covers its subject counts inside this light as its own kind too, until it is superseded to that page.
+  const supersededTo = new Map(live!.map(page => [page.path, page.superseded_by ?? null]));
+  const beside = leftovers.filter(row => row.covered_by && livePaths.has(row.path) && supersededTo.get(row.path) !== row.covered_by);
   const unread = pages.filter(page => {
     const row = byPath.get(page.path);
     const read = ms(row?.read_at);
@@ -110,7 +128,7 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
   const fileRows = new Map((ledger!.files ?? []).map(row => [row.path, row]));
   const fileLeft = onDisk.flatMap(file => { const row = fileRows.get(file.path); return row?.verdict === "leftover" ? [{ ...row, bytes: file.bytes }] : []; });
   const fileUnread = onDisk.filter(file => { const row = fileRows.get(file.path); return !row || !(ms(row.read_at) >= file.mtime); });
-  const metrics = { leftovers: leftovers.length + fileLeft.length, leftovers_not_tidied: old.length, pages_without_verdict: unread.length + fileUnread.length, facts_to_keep: factsOnly.length };
+  const metrics = { leftovers: leftovers.length + fileLeft.length, leftovers_not_tidied: old.length, pages_without_verdict: unread.length + fileUnread.length, facts_to_keep: factsOnly.length, new_pages_beside_owner: beside.length };
   const n = { leftovers: pages.length + onDisk.length, leftovers_not_tidied: leftovers.length || pages.length, pages_without_verdict: pages.length + onDisk.length };
   const byWriter = new Map<string, number>();
   const who = (row: Row): string => row.mover || "no owner";
@@ -125,13 +143,16 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
   for (const row of fileLeft) { const one = fileGroups.get(who(row)) ?? { count: 0, bytes: 0, first: row.path }; one.count += 1; one.bytes += row.bytes ?? 0; fileGroups.set(who(row), one); }
   return {
     lights: [
-      filesPart(first, metrics.leftovers ? `${metrics.leftovers}: ${writers}${factsOnly.length ? `; ${factsOnly.length} of them are facts to keep from pages already moved` : ""}` : first.value),
+      filesPart(first, metrics.leftovers ? `${metrics.leftovers}: ${writers}${factsOnly.length ? `; ${factsOnly.length} of them are facts to keep from pages already moved` : ""}` +
+        `${beside.length ? `; ${beside.length} of them are new pages whose facts belong on an older page` : ""}` : first.value),
       light(labels[1]!, metrics.leftovers_not_tidied, "<=", 0, "", n.leftovers_not_tidied),
       filesPart(third, third.value),
     ],
     metrics, n,
     flagged: [
-      ...leftovers.map(row => ({ kind: factsOnly.includes(row) ? "facts_to_keep" : "leftover", item: row.path, excerpt: `${row.mover || "no owner"}: ${row.kind}, ${row.why}${row.keep_facts ? ` Put ${row.keep_facts.facts.length} facts on ${row.keep_facts.page} first.` : ""} Move to ${row.move_to?.where ?? "?"} ${row.move_to?.path ?? ""}`.trim() })),
+      ...leftovers.map(row => beside.includes(row)
+        ? { kind: "beside_owner", item: row.path, excerpt: `${row.mover || "no owner"}: ${row.why} Put its facts on ${row.covered_by} as a section, then supersede it to that page.` }
+        : { kind: factsOnly.includes(row) ? "facts_to_keep" : "leftover", item: row.path, excerpt: `${row.mover || "no owner"}: ${row.kind}, ${row.why}${row.keep_facts ? ` Put ${row.keep_facts.facts.length} facts on ${row.keep_facts.page} first.` : ""} Move to ${row.move_to?.where ?? "?"} ${row.move_to?.path ?? ""}`.trim() }),
       ...[...fileGroups].map(([mover, one]) => ({ kind: "leftover_files", item: mover, excerpt: `${one.count} files no current page names, ${Math.round(one.bytes / 1e5) / 10} MB, such as ${one.first}` })),
       ...unread.slice(0, 50).map(page => ({ kind: "no_verdict", item: page.path, excerpt: byPath.has(page.path) ? "changed or older than the full pass since its last read" : "never read" })),
       ...fileUnread.slice(0, 20).map(file => ({ kind: "no_verdict", item: file.path, excerpt: fileRows.has(file.path) ? "a file changed since its last judging" : "a file never judged" })),
@@ -179,7 +200,7 @@ export function chunkPaths(paths: readonly string[]): { unit: string; pages: str
   return chunks;
 }
 
-export interface ReadRow { path: string; title?: string | null; writer?: string; verdict?: string; kind?: string; why?: string; move_to?: Row["move_to"]; cause_hint?: string | null; last_change?: string | null; writer_raw?: string | null; mover?: string; leftover_part?: string | null; keep_facts?: KeepFacts | null }
+export interface ReadRow { path: string; title?: string | null; writer?: string; verdict?: string; kind?: string; why?: string; move_to?: Row["move_to"]; cause_hint?: string | null; last_change?: string | null; writer_raw?: string | null; mover?: string; leftover_part?: string | null; keep_facts?: KeepFacts | null; covered_by?: string | null }
 
 /** The live pages by path with their last change, as `factsOpen` reads them. */
 const updatedMap = (live: readonly LivePage[]): Map<string, number | undefined> => new Map(seen(live).map(page => [page.path, page.updated]));
@@ -190,31 +211,43 @@ const keptFor = (row: Row, livePaths: ReadonlySet<string>, updated: ReadonlyMap<
 /**
  * The ledger after a round: each row a reader wrote replaces the old one, a row whose page left the core wiki (moved, archived, deleted)
  * drops out, and a leftover keeps the day it was first seen and first listed for its writer. `missing` names planned paths no reader wrote.
+ * `fresh` maps each page the plan found new (NEW_HOURS) to its created time; such a page's `covered_by` holds when it names another current
+ * core page that is not newer, and the row then becomes a leftover of BESIDE_KIND that its writer supersedes to that page.
  */
 export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], planned: readonly string[], live: readonly LivePage[], at: string, dir: string,
-  agents: ReadonlySet<string> = new Set(), claims: readonly Claim[] = []): Ledger {
+  agents: ReadonlySet<string> = new Set(), claims: readonly Claim[] = [], fresh: Readonly<Record<string, string>> = {}): Ledger {
   const pages = seen(live);
   const livePaths = new Set(pages.map(page => page.path));
+  const supersededTo = new Map(pages.map(page => [page.path, page.superseded_by ?? null]));
+  // The older page must have stood before the new one: a page absent from `fresh` is older than the window, and one in it must be older still.
+  const owner = (one: ReadRow): string | null => {
+    const by = one.covered_by?.trim(), created = fresh[one.path];
+    if (!by || !created || by === one.path || !CORE_PATH.test(by) || !livePaths.has(by) || supersededTo.get(one.path) === by) return null;
+    return fresh[by] !== undefined && !(ms(fresh[by]) < ms(created)) ? null : by;
+  };
   const rows = new Map((old?.rows ?? []).map(row => [row.path, row]));
   const got = new Set<string>();
   for (const one of read) {
     if (!one?.path || (one.verdict !== "current" && one.verdict !== "leftover")) continue;
     got.add(one.path);
     const before = rows.get(one.path);
-    const leftover = one.verdict === "leftover";
+    const coveredBy = owner(one);
+    const leftover = one.verdict === "leftover" || !!coveredBy;
     const wasLeftover = before?.verdict === "leftover";
     const writer = writerSlug(one.writer_raw ?? one.writer ?? before?.writer_raw);
     rows.set(one.path, {
       path: one.path, title: one.title ?? before?.title ?? null,
       writer, writer_raw: one.writer_raw ?? one.writer ?? before?.writer_raw ?? null,
-      last_change: one.last_change ?? before?.last_change ?? null, verdict: one.verdict, kind: one.kind ?? "", why: one.why ?? "",
-      move_to: leftover ? one.move_to ?? null : null, cause_hint: leftover ? one.cause_hint ?? null : null, read_at: at,
+      last_change: one.last_change ?? before?.last_change ?? null, verdict: leftover ? "leftover" : "current", kind: coveredBy ? BESIDE_KIND : one.kind ?? "", why: one.why ?? "",
+      move_to: coveredBy ? { where: SUPERSEDE_TO, path: coveredBy } : leftover ? one.move_to ?? null : null, cause_hint: leftover ? one.cause_hint ?? null : null, read_at: at,
       first_seen_leftover: leftover ? (wasLeftover ? before!.first_seen_leftover : at) : null,
       told_at: leftover && wasLeftover ? before!.told_at ?? null : null,
       leftover_part: leftover ? null : one.leftover_part?.trim() || null,
+      covered_by: coveredBy, created_at: fresh[one.path] ?? before?.created_at ?? null,
       // A current page's leftover part can hold facts no other page has too, so its row keeps them for the part's item.
       keep_facts: (leftover || one.leftover_part?.trim()) && one.keep_facts?.page && one.keep_facts.facts?.length ? one.keep_facts : null,
-      mover: leftover || one.leftover_part?.trim() ? moverOf(writer, one.mover, agents, pageClaimOf(one.path, claims, agents)) : "",
+      // The writer of a page beside its owner moves its facts, since the guide line it missed is in its own brief or skill.
+      mover: coveredBy && agents.has(writer) ? writer : leftover || one.leftover_part?.trim() ? moverOf(writer, one.mover, agents, pageClaimOf(one.path, claims, agents)) : "",
     });
   }
   const updated = updatedMap(live);
@@ -497,7 +530,7 @@ export async function livePages(server: string): Promise<LivePage[]> {
         const head = (await (await fetch(`${server}/wiki/raw/${hit.path}`, { signal: AbortSignal.timeout(60_000) })).text()).slice(0, 2000).split("-->")[0] ?? "";
         stub = head.includes('"moved_to"');
       }
-      out.push({ path: hit.path, title: hit.title ?? null, updated: hit.updated ? Date.parse(hit.updated) || undefined : undefined, stub, created: hit.created ?? null });
+      out.push({ path: hit.path, title: hit.title ?? null, updated: hit.updated ? Date.parse(hit.updated) || undefined : undefined, stub, created: hit.created ?? null, superseded_by: hit.superseded_by ?? null });
     }
   }
   return out;
@@ -524,13 +557,24 @@ export function firstWriter(first: { author?: string; ts?: string } | undefined,
   return first?.author ?? null;
 }
 
-async function history(server: string, path: string, created: string | null | undefined): Promise<{ writer_raw: string | null; first_summary: string | null; last_change: string | null; revisions: number }> {
+/**
+ * When a page was first written: its first revision's time, or its front matter `created` day when that day is before the first revision's
+ * day, as `firstWriter` reads such a page. The history call plan already makes for the writer gives it, so a new page costs no extra call.
+ */
+export function createdAt(first: { ts?: string } | undefined, created: string | null | undefined): string | null {
+  const day = first?.ts?.slice(0, 10);
+  const createdDay = /^\d{4}-\d{2}-\d{2}/.exec(created ?? "")?.[0];
+  if (createdDay && (!day || createdDay < day)) return `${createdDay}T00:00:00.000Z`;
+  return first?.ts ?? null;
+}
+
+async function history(server: string, path: string, created: string | null | undefined): Promise<{ writer_raw: string | null; first_summary: string | null; last_change: string | null; revisions: number; created_at: string | null }> {
   try {
     const got = await getJson(`${server}/wiki/api/agent/history?path=${encodeURIComponent(path)}`) as { revisions?: { version: number; author?: string; ts?: string; summary?: string }[] };
     const revs = [...got.revisions ?? []].sort((a, b) => a.version - b.version);
-    return { writer_raw: firstWriter(revs[0], created), first_summary: revs[0]?.summary?.slice(0, 200) ?? null, last_change: revs.at(-1)?.ts ?? null, revisions: revs.length };
+    return { writer_raw: firstWriter(revs[0], created), first_summary: revs[0]?.summary?.slice(0, 200) ?? null, last_change: revs.at(-1)?.ts ?? null, revisions: revs.length, created_at: createdAt(revs[0], created) };
   } catch {
-    return { writer_raw: null, first_summary: null, last_change: null, revisions: 0 };
+    return { writer_raw: null, first_summary: null, last_change: null, revisions: 0, created_at: null };
   }
 }
 
@@ -582,16 +626,24 @@ if (isMain(import.meta.url)) {
     const round = join(dir, "rounds", stamp);
     const metaOf = new Map(live.map(page => [page.path, page]));
     const chunks = chunkPaths(paths);
+    const at = new Date().toISOString();
+    // A page first written within NEW_HOURS gets `new: true`, and its reader names `covered_by`; plan.json keeps their created times for merge.
+    const fresh: Record<string, string> = {};
     for (const [i, chunk] of chunks.entries()) {
       const id = String(i).padStart(3, "0");
-      const rowOf = async (path: string) => ({ path, title: metaOf.get(path)?.title ?? null, ...(await history(server, path, metaOf.get(path)?.created)) });
+      const rowOf = async (path: string) => {
+        const one = { path, title: metaOf.get(path)?.title ?? null, ...(await history(server, path, metaOf.get(path)?.created)) };
+        const isNew = isPage(path) && Date.parse(at) - ms(one.created_at) <= NEW_HOURS * HOUR;
+        if (isNew) fresh[path] = one.created_at!;
+        return { ...one, new: isNew };
+      };
       writeAtomic(join(round, "chunks", `${id}.json`), { chunk: id, unit: chunk.unit, agents, pages: await Promise.all(chunk.pages.map(rowOf)), data_files: await Promise.all(chunk.data.map(rowOf)) });
     }
-    writeAtomic(join(round, "plan.json"), { at: new Date().toISOString(), planned: paths, chunks: chunks.length });
-    process.stdout.write(`${round}\n${chunks.length} chunks, ${paths.length} files\n`);
+    writeAtomic(join(round, "plan.json"), { at, planned: paths, chunks: chunks.length, new_pages: fresh });
+    process.stdout.write(`${round}\n${chunks.length} chunks, ${paths.length} files, ${Object.keys(fresh).length} new pages\n`);
   } else if (mode === "merge") {
     if (!roundArg) { process.stderr.write("core-wiki: merge needs the round folder\n"); process.exit(2); }
-    const plan = readJson<{ at: string; planned: string[] }>(join(roundArg, "plan.json"));
+    const plan = readJson<{ at: string; planned: string[]; new_pages?: Record<string, string> }>(join(roundArg, "plan.json"));
     if (!plan) { process.stderr.write(`core-wiki: no plan.json in ${roundArg}\n`); process.exit(2); }
     const rowsDir = join(roundArg, "rows");
     const read = readdirSync(rowsDir).filter(name => name.endsWith(".json")).flatMap(name => readJson<{ rows?: ReadRow[] }>(join(rowsDir, name))?.rows ?? []);
@@ -599,12 +651,12 @@ if (isMain(import.meta.url)) {
     const agents = new Set(list.map(agent => agent.slug));
     if (!agents.size) { process.stderr.write("core-wiki: the agent list came back empty\n"); process.exit(1); }
     const live = await livePages(server);
-    const next = withToldAt(await withFiles(mergeRound(ledger, read, plan.planned, live, new Date().toISOString(), roundArg, agents, readClaims(dir)), live, agents), await reviewRuns(list));
+    const next = withToldAt(await withFiles(mergeRound(ledger, read, plan.planned, live, new Date().toISOString(), roundArg, agents, readClaims(dir), plan.new_pages ?? {}), live, agents), await reviewRuns(list));
     writeAtomic(join(roundArg, "rows.json"), next);
     writeAtomic(ledgerFile, next);
     writeAtomic(join(dir, "audit", "by-agent.json"), { at: next.at, writers: byAgent(next, "writer"), movers: byAgent(next, "mover") });
     writeAtomic(leftoversFile, leftoversOf(next));
-    process.stdout.write(`${next.rows.length} rows, ${next.rows.filter(row => row.verdict === "leftover").length} leftovers, ${next.round!.missing.length} planned paths with no row\n`);
+    process.stdout.write(`${next.rows.length} rows, ${next.rows.filter(row => row.verdict === "leftover").length} leftovers, ${next.rows.filter(row => row.covered_by).length} of them new pages beside an older page, ${next.round!.missing.length} planned paths with no row\n`);
     process.stdout.write(`${next.files!.length} files, ${next.files!.filter(row => row.verdict === "leftover").length} leftover files\n`);
     if (next.round!.missing.length) process.stdout.write(`${next.round!.missing.join("\n")}\n`);
   } else if (mode === "files") {
