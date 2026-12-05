@@ -35,11 +35,12 @@ process.exit(0);
 
 const page = (title, body) => `<!--wiki ${JSON.stringify({ title, description: `${title} fixture` })}-->\n<h1>${title}</h1>\n${body}\n`;
 
-function run(t, files, calls, readOnly = []) {
+function run(t, files, calls, readOnly = [], mirror = {}) {
 	const root = mkdtempSync(path.join(tmpdir(), 'move-delete-'));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const content = path.join(root, 'content');
 	mkdirSync(content, { recursive: true });
+	for (const [rel, text] of Object.entries(mirror)) writeFileSync(path.join(root, rel), text);
 	for (const [rel, text] of Object.entries(files)) {
 		mkdirSync(path.dirname(path.join(content, rel)), { recursive: true });
 		writeFileSync(path.join(content, rel), text);
@@ -305,6 +306,23 @@ test('a move is refused with 409 naming a page that names the file where the mov
 	assert.equal(answers[1].status, 403);
 	assert.equal(file('archive/kept.csv'), CSV);
 	assert.equal(answers[2].status, 400);
+});
+
+test('a file moves when an @code mirror doc names its file name, and the mirror doc stays as it was', (t) => {
+	// On 2026-12-06 the moves of domains/platform-apis/twitch-index-gaps/scripts/twitch-gaps/lib.mjs and run.mjs answered 403
+	// "@code/ mirrors repo source docs and is read-only", because a mirror doc's words held "lib.mjs" and the move read it for edit.
+	const AGENTS = '# Repo\n\nThe helper lives in lib.mjs.\n';
+	const { answers, file } = run(
+		t,
+		{ 'index.html': page('Home', '<p><code>exp/lib.mjs</code></p>'), 'exp/lib.mjs': 'export {};\n' },
+		[['movePage', { rawPath: 'exp/lib.mjs', to: 'archive/exp/lib.mjs', author: 'mover' }]],
+		[],
+		{ 'AGENTS.md': AGENTS },
+	);
+	assert.equal(answers[0].ok, true, answers[0].message);
+	assert.equal(file('archive/exp/lib.mjs'), 'export {};\n');
+	assert.equal(file('exp/lib.mjs'), null);
+	assert.ok(file('index.html').includes('<code>archive/exp/lib.mjs</code>'));
 });
 
 test('a page written just before a move is repointed too', (t) => {

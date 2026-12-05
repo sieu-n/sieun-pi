@@ -1315,7 +1315,9 @@ function pagesNaming(index: WikiIndex, rel: string, to: string): string[] {
 	const name = path.posix.basename(rel).toLowerCase();
 	const pages: string[] = [];
 	for (const page of index.byPath.values()) {
-		if (page.path === rel || page.path === to) continue;
+		// The @code/ mirror is read-only repo docs that no move can relink. Why: on 2026-12-06 a mirror doc whose words held
+		// "lib.mjs" made the move of a wiki lib.mjs answer 403, because the move read that doc for edit.
+		if (page.path === rel || page.path === to || page.path.startsWith('@code/')) continue;
 		if (page.links.includes(rel) || page.srcs?.includes(rel) || page.searchText.includes(name)) pages.push(page.path);
 	}
 	return pages;
