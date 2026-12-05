@@ -15,6 +15,21 @@ import { Meili, MeiliError, type MeiliTask } from "./meili.ts";
 import { indexedAuthor, SYSTEM_AUTHOR, withoutToolCalls } from "./search-snippet.ts";
 
 export const SEARCH_INDEX = "search";
+/**
+ * The three indexes that take the place of `search` (p581): room posts, thread messages, and tool output. A batch costs about what the
+ * index it lands in costs, and on a scratch copy of the 1.9 million documents of 12-05 a 500-document batch took 361 s in one index against
+ * 3 s for posts, 86 s for messages and 85 s for tool output (wiki agents/agent-factory/jobs/2026/12/05/1754-split-measure/report.md).
+ */
+export const SPLIT_INDEXES = { posts: "search-posts", msgs: "search-msgs", tools: "search-tools" } as const;
+export type SplitName = keyof typeof SPLIT_INDEXES;
+/** The split index a document lives in: a post, a tool's output (tier 1), or any other thread entry. A document never moves between them. */
+export const splitOf = (doc: { source: string; tier?: number }): SplitName => (doc.source === "post" ? "posts" : doc.tier === 1 ? "tools" : "msgs");
+/**
+ * Which indexes search uses while it moves to the split ones, read from the stored setting `search/layout.json` in the data folder: `one`
+ * reads and writes `search` alone, and `write` also sends every change to the split indexes while search still reads `search`.
+ */
+export type SearchLayout = "one" | "write";
+export const SEARCH_LAYOUTS: readonly SearchLayout[] = ["one", "write"];
 /** The documents' shape; a saved cursor of another version fills the index again. */
 export const SEARCH_DOC_VERSION = 1;
 
@@ -30,6 +45,12 @@ export const SEARCH_SETTINGS = {
   // of indexing on 11-03 (progressTrace, 1 to 9 documents a batch).
   facetSearch: false,
 };
+
+/**
+ * The split indexes' settings: `search`'s, with ties in time order. One index ordered ties by the order its documents came, which put a
+ * document sent by a double write before the older ones the copy brought later.
+ */
+export const SPLIT_SETTINGS = { ...SEARCH_SETTINGS, rankingRules: [...SEARCH_SETTINGS.rankingRules, "at:asc"] };
 
 /**
  * Sends to Meilisearch are this far apart, posts included. A batch costs about the same for 1 or 9 documents (word fst 0.6 s, facet search
@@ -343,7 +364,7 @@ export function docMatches(doc: SearchDoc, words: readonly string[]): number {
 }
 
 /**
- * A document search reads from memory until Meilisearch finished the `task` that sends it, or `null` for a post that left search. `held`
+ * A document search reads from memory until Meilisearch finished the `tasks` that send it, one for each index it goes to, or `null` for a post that left search. `held`
  * says whether Meilisearch held a document of this id before that send: `true` once a fetch found one, `false` once a fetch found none,
  * and unset until one asked. A relevance search ranks a held document by Meilisearch's copy and every other one by the engine's rule.
  */
@@ -351,7 +372,7 @@ export function docMatches(doc: SearchDoc, words: readonly string[]): number {
  * `sending` marks a document from the moment its send leaves, before Meilisearch answers with its `task`, and keeps marking it when a newer
  * copy replaces it in `pending`: until that copy's own send, Meilisearch may index the earlier one at any time.
  */
-type Pending = { doc: SearchDoc | null; task?: number; held?: boolean; sending?: true };
+type Pending = { doc: SearchDoc | null; tasks?: number[]; held?: boolean; sending?: true };
 
 /** The engine's rule for the hits Meilisearch does not rank: tier, then how often the words occur, then newest first. */
 type Ranked = { doc: SearchDoc; score: number };
@@ -424,6 +445,8 @@ export interface EngineDeps {
    * each one added a batch of 45 to 164 s on 12-05 (p581).
    */
   sent?: { get(): number | undefined; set(at: number): void };
+  /** The stored `SearchLayout`, read at each send; none reads and writes `search` alone. */
+  layout?: () => SearchLayout | undefined;
   channelCopy: RegExp;
   log: (line: string) => void;
 }
@@ -561,7 +584,7 @@ export class SearchEngine {
       if (first) for (const doc of [...first, ...posts]) this.pending.set(doc.id, { doc });
       this.meili = await this.deps.connect();
       const stats = await this.openIndex();
-      const [held] = (await this.meili.call<{ results: { uid: number }[] }>("GET", "/tasks?limit=1")).results;
+      const [held] = (await this.meili.call<{ results: { uid: number }[] }>("GET", `/tasks?limit=1&indexUids=${SEARCH_INDEX}`)).results;
       if (held) this.staleTask = held.uid;
       if (!first) {
         if (stats.numberOfDocuments > 0) {
@@ -591,6 +614,8 @@ export class SearchEngine {
       } else {
         // Documents of an older shape go before the index fills again.
         if (stats.numberOfDocuments > 0) await this.meili.waitTask(await this.meili.call("DELETE", `/indexes/${SEARCH_INDEX}/documents`));
+        await this.openWrites();
+        for (const uid of this.writeUids().filter(uid => uid !== SEARCH_INDEX)) await this.meili.waitTask(await this.meili.call("DELETE", `/indexes/${uid}/documents`));
         this.fillTasks = await this.putDocs([...first, ...posts]);
         this.saveCursors(this.own);
       }
@@ -691,19 +716,65 @@ export class SearchEngine {
     }
     if (!updates.length) return;
     this.deps.log(`search: ${updates.length} turns the chat wrote as the owner's are now indexed under ${SYSTEM_AUTHOR}`);
-    await this.meili.waitTask(await this.meili.call<MeiliTask>("PUT", `/indexes/${SEARCH_INDEX}/documents`, updates));
+    // The owner's inputs and messages are thread messages, never tool output.
+    await this.waitAll(await this.writeEach(updates, () => "msgs", (uid, list) => this.meili.call<MeiliTask>("PUT", `/indexes/${uid}/documents`, list)));
   }
 
-  /** Creates the index or changes its settings only when they differ, since each change is a task that waits behind any indexing. */
-  private async openIndex(): Promise<{ numberOfDocuments: number }> {
-    const settings = await this.meili.call<Record<string, unknown>>("GET", `/indexes/${SEARCH_INDEX}/settings`).catch(() => undefined);
-    if (!settings) await this.meili.waitTask(await this.meili.call("POST", "/indexes", { uid: SEARCH_INDEX, primaryKey: "id" }));
-    const differs = !settings || Object.entries(SEARCH_SETTINGS).some(([key, value]) => JSON.stringify(settings[key]) !== JSON.stringify(value));
+  /** Creates an index or changes its settings only when they differ, since each change is a task that waits behind any indexing. */
+  private async openIndex(uid = SEARCH_INDEX, want: Record<string, unknown> = SEARCH_SETTINGS): Promise<{ numberOfDocuments: number }> {
+    const settings = await this.meili.call<Record<string, unknown>>("GET", `/indexes/${uid}/settings`).catch(() => undefined);
+    if (!settings) await this.meili.waitTask(await this.meili.call("POST", "/indexes", { uid, primaryKey: "id" }));
+    const differs = !settings || Object.entries(want).some(([key, value]) => JSON.stringify(settings[key]) !== JSON.stringify(value));
     if (differs) {
-      const task = await this.meili.waitTask(await this.meili.call("PATCH", `/indexes/${SEARCH_INDEX}/settings`, SEARCH_SETTINGS));
-      if (task.status !== "succeeded") throw new MeiliError(`Meilisearch refused the ${SEARCH_INDEX} settings: ${task.error?.message ?? task.status}`);
+      const task = await this.meili.waitTask(await this.meili.call("PATCH", `/indexes/${uid}/settings`, want));
+      if (task.status !== "succeeded") throw new MeiliError(`Meilisearch refused the ${uid} settings: ${task.error?.message ?? task.status}`);
     }
-    return this.meili.call<{ numberOfDocuments: number }>("GET", `/indexes/${SEARCH_INDEX}/stats`);
+    return this.meili.call<{ numberOfDocuments: number }>("GET", `/indexes/${uid}/stats`);
+  }
+
+  /** The stored layout, `one` when the app keeps none or names one this code does not know. */
+  private layout(): SearchLayout {
+    const layout = this.deps.layout?.();
+    return layout && SEARCH_LAYOUTS.includes(layout) ? layout : "one";
+  }
+
+  private splitOpen?: Promise<void>;
+
+  /** Opens the split indexes once the layout writes them; a failed open is tried again at the next write. */
+  private openWrites(): Promise<void> {
+    if (this.layout() === "one") return Promise.resolve();
+    this.splitOpen ??= Promise.all(Object.values(SPLIT_INDEXES).map(uid => this.openIndex(uid, SPLIT_SETTINGS))).then(() => undefined);
+    this.splitOpen.catch(() => (this.splitOpen = undefined));
+    return this.splitOpen;
+  }
+
+  /** The indexes a change goes to: `search`, and the split indexes too while the layout writes them. */
+  private writeUids(): string[] {
+    return this.layout() === "one" ? [SEARCH_INDEX] : [SEARCH_INDEX, ...Object.values(SPLIT_INDEXES)];
+  }
+
+  /**
+   * Hands `items` to `send` once for `search` and once for each split index the layout writes, with the items `route` puts there, and
+   * returns every task; it waits for none of them.
+   */
+  private async writeEach<T>(items: readonly T[], route: (item: T) => SplitName, send: (uid: string, items: T[]) => Promise<MeiliTask>): Promise<number[]> {
+    await this.openWrites();
+    const tasks = [(await send(SEARCH_INDEX, [...items])).taskUid];
+    if (this.layout() === "one") return tasks;
+    const by = new Map<SplitName, T[]>();
+    for (const item of items) {
+      const name = route(item);
+      const list = by.get(name);
+      if (list) list.push(item);
+      else by.set(name, [item]);
+    }
+    for (const [name, list] of by) tasks.push((await send(SPLIT_INDEXES[name], list)).taskUid);
+    return tasks;
+  }
+
+  /** Waits for every task of a change; Meilisearch runs each index's tasks in order, but not one index's after another's. */
+  private async waitAll(tasks: readonly number[]): Promise<void> {
+    for (const taskUid of tasks) await this.meili.waitTask({ taskUid });
   }
 
   /**
@@ -821,7 +892,7 @@ export class SearchEngine {
             for (const id of gone) if (!this.unsent.has(id)) this.unsentGone.add(id);
             throw error;
           });
-          if (gone.length) await this.deleteDocs(gone).catch((error: unknown) => {
+          if (gone.length) await this.deleteDocs(gone, "posts").catch((error: unknown) => {
             for (const id of gone) if (!this.unsent.has(id)) this.unsentGone.add(id);
             throw error;
           });
@@ -864,8 +935,8 @@ export class SearchEngine {
     while (this.pending.size || this.firstTasks.size) {
       // Rows read since the send above would wait for the next spaced send, five minutes on, so they go now.
       if (this.unsent.size || this.unsentGone.size) await this.refresh();
-      const uids = [...new Set([...this.pending.values()].flatMap(p => (p.task === undefined ? [] : [p.task])))];
-      for (const uid of uids) await this.meili.waitTask({ taskUid: uid });
+      const uids = this.pendingTasks();
+      await this.waitAll(uids);
       await this.settle();
       if (!uids.length) await new Promise(resolve => setImmediate(resolve));
     }
@@ -934,7 +1005,8 @@ export class SearchEngine {
     });
     if (dropped.length) {
       for (const id of dropped) this.pending.set(id, { doc: null });
-      await this.deleteDocs(dropped);
+      // `privateDoc` drops only tool results.
+      await this.deleteDocs(dropped, "tools");
     }
     // A document `pending` holds already stays there in its merged form, so memory never shows an older copy than Meilisearch.
     for (const doc of merged) {
@@ -942,25 +1014,31 @@ export class SearchEngine {
       if (opts.hold || was) this.pending.set(doc.id, { doc, held: looked.get(doc.id) ?? opts.held?.get(doc.id) ?? was?.held, sending: true });
     }
     const tasks: number[] = [];
-    for (let at = 0; at < merged.length;) {
-      // The array's brackets and one comma per document count toward the limit too.
-      let bytes = 2;
-      const batch: SearchDoc[] = [];
-      const parts: string[] = [];
-      while (at < merged.length) {
-        const part = JSON.stringify(merged[at]);
-        const size = Buffer.byteLength(part) + 1;
-        if (batch.length && bytes + size > PAYLOAD_BYTES) break;
-        bytes += size;
-        parts.push(part);
-        batch.push(merged[at++]!);
+    const docTasks = new Map<SearchDoc, number[]>();
+    await this.writeEach(merged, splitOf, async (uid, list) => {
+      let last: MeiliTask | undefined;
+      for (let at = 0; at < list.length;) {
+        // The array's brackets and one comma per document count toward the limit too.
+        let bytes = 2;
+        const batch: SearchDoc[] = [];
+        const parts: string[] = [];
+        while (at < list.length) {
+          const part = JSON.stringify(list[at]);
+          const size = Buffer.byteLength(part) + 1;
+          if (batch.length && bytes + size > PAYLOAD_BYTES) break;
+          bytes += size;
+          parts.push(part);
+          batch.push(list[at++]!);
+        }
+        last = await this.sent(this.meili.put(uid, `[${parts.join(",")}]`), kept);
+        for (const doc of batch) docTasks.set(doc, [...(docTasks.get(doc) ?? []), last.taskUid]);
+        tasks.push(last.taskUid);
       }
-      const { taskUid } = await this.sent(this.meili.put(SEARCH_INDEX, `[${parts.join(",")}]`), kept);
-      for (const doc of batch) {
-        const was = this.pending.get(doc.id);
-        if (was?.doc === doc) this.pending.set(doc.id, { ...was, task: taskUid });
-      }
-      tasks.push(taskUid);
+      return last ?? { taskUid: -1 };
+    });
+    for (const [doc, uids] of docTasks) {
+      const was = this.pending.get(doc.id);
+      if (was?.doc === doc) this.pending.set(doc.id, { ...was, tasks: uids });
     }
     this.drain();
     return tasks;
@@ -1039,16 +1117,21 @@ export class SearchEngine {
         for (let at = 0; at < threads.length; at += BATCH) {
           const batch = threads.slice(at, at + BATCH);
           const updates: { id: string; hidden: boolean }[] = [];
+          const splits = new Map<string, SplitName>();
           const where = `${filter} AND ${filterText(isIn("threads", batch))}`;
           for (let offset = 0; ; offset += PAGE) {
-            const page = await this.meili.call<{ results: Pick<EntryDoc, "id" | "threads">[] }>("POST", `/indexes/${SEARCH_INDEX}/documents/fetch`, { filter: where, fields: ["id", "threads"], limit: PAGE, offset });
+            const page = await this.meili.call<{ results: Pick<EntryDoc, "id" | "threads" | "tier">[] }>("POST", `/indexes/${SEARCH_INDEX}/documents/fetch`, { filter: where, fields: ["id", "threads", "tier"], limit: PAGE, offset });
             for (const doc of page.results) {
               const value = flag(doc);
-              if (value !== undefined) updates.push({ id: doc.id, hidden: value });
+              if (value === undefined) continue;
+              updates.push({ id: doc.id, hidden: value });
+              splits.set(doc.id, splitOf({ source: "entry", tier: doc.tier }));
             }
             if (page.results.length < PAGE) break;
           }
-          if (updates.length) await this.meili.waitTask(await this.sent(this.meili.call<MeiliTask>("PUT", `/indexes/${SEARCH_INDEX}/documents`, updates)));
+          if (updates.length) {
+            await this.waitAll(await this.writeEach(updates, update => splits.get(update.id)!, (uid, list) => this.sent(this.meili.call<MeiliTask>("PUT", `/indexes/${uid}/documents`, list))));
+          }
           for (const thread of batch) {
             if (hidden.has(thread)) this.flagged.add(thread);
             else this.flagged.delete(thread);
@@ -1115,7 +1198,8 @@ export class SearchEngine {
         if (shown !== p.doc) this.pending.set(id, { ...p, doc: shown ?? null });
       }
       await Promise.all([...this.sending.keys()].map(send => send.catch(() => undefined)));
-      const [newest] = (await this.meili.call<{ results: { uid: number }[] }>("GET", "/tasks?limit=1")).results;
+      // Only `search` is read here, so its own newest task is the one to wait for.
+      const [newest] = (await this.meili.call<{ results: { uid: number }[] }>("GET", `/tasks?limit=1&indexUids=${SEARCH_INDEX}`)).results;
       if (newest) await this.meili.waitTask({ taskUid: newest.uid });
       const BATCH = 200;
       const PAGE = 5_000;
@@ -1136,8 +1220,9 @@ export class SearchEngine {
           const text = withoutToolCalls(doc.text);
           return text === doc.text ? [] : [{ id: doc.id, text }];
         });
-        if (gone.length) await this.meili.waitTask(await this.sent(this.meili.deleteIds(SEARCH_INDEX, gone)));
-        if (updates.length) await this.meili.waitTask(await this.sent(this.meili.call<MeiliTask>("PUT", `/indexes/${SEARCH_INDEX}/documents`, updates)));
+        if (gone.length) await this.waitAll(await this.writeEach(gone, () => "tools", (uid, list) => this.sent(this.meili.deleteIds(uid, list))));
+        // An answer is a thread message, never tool output.
+        if (updates.length) await this.waitAll(await this.writeEach(updates, () => "msgs", (uid, list) => this.sent(this.meili.call<MeiliTask>("PUT", `/indexes/${uid}/documents`, list))));
         if (gone.length || updates.length) this.deps.log(`search: ${gone.length} tool results left and ${updates.length} answers lost their tool calls in ${batch.length} private threads`);
         for (const thread of batch) if (this.privateKept().set.has(thread)) this.scrubbedThreads.add(thread);
         this.deps.scrubbed?.set([...this.scrubbedThreads]);
@@ -1147,9 +1232,10 @@ export class SearchEngine {
     }));
   }
 
-  private async deleteDocs(ids: string[]): Promise<void> {
-    const { taskUid } = await this.meili.deleteIds(SEARCH_INDEX, ids);
-    for (const id of ids) if (this.pending.get(id)?.doc === null) this.pending.set(id, { doc: null, task: taskUid });
+  /** Deletes documents that all live in the split index `split`, as posts that left search or a private thread's tool output do. */
+  private async deleteDocs(ids: string[], split: SplitName): Promise<void> {
+    const tasks = await this.writeEach(ids, () => split, (uid, list) => this.meili.deleteIds(uid, list));
+    for (const id of ids) if (this.pending.get(id)?.doc === null) this.pending.set(id, { doc: null, tasks });
     this.drain();
   }
 
@@ -1157,33 +1243,41 @@ export class SearchEngine {
    * Drops sent documents from `pending` once Meilisearch has them, with no search needed. Until 11-09 only a search did, so an idle spell's
    * pi-host rows piled up there: 8,270 rows came in the 27 h before the d2 duty's first search on 11-08, which took 445 ms on :5184 to test
    * them in memory and leave them out of Meilisearch's query by id, and 9.95 s when the same rows were replayed into a copy of the index.
-   * Meilisearch runs one index's tasks in the order they came, so the newest task's end covers every task before it.
+   * Meilisearch runs one index's tasks in the order they came, but a task of one index can end before an older one of another.
    */
   private drain(): void {
     if (this.draining || this.filling) return;
-    let newest: number | undefined;
-    for (const p of this.pending.values()) if (p.task !== undefined && (newest === undefined || p.task > newest)) newest = p.task;
-    if (newest === undefined) return;
-    const last = newest;
-    this.draining = this.meili.waitTask({ taskUid: last })
+    const uids = this.pendingTasks();
+    if (!uids.length) return;
+    const last = uids.at(-1)!;
+    this.draining = this.waitAll(uids)
       .then(() => this.settle())
       .catch(error => this.deps.log(`search: ${String(error)}`))
       .finally(() => {
         this.draining = undefined;
-        for (const p of this.pending.values()) if (p.task !== undefined && p.task > last) return this.drain();
+        for (const p of this.pending.values()) if (p.tasks?.some(uid => uid > last)) return this.drain();
       });
+  }
+
+  /** The tasks the pending documents wait on, oldest first. */
+  private pendingTasks(): number[] {
+    const uids = new Set<number>();
+    for (const p of this.pending.values()) for (const uid of p.tasks ?? []) uids.add(uid);
+    return [...uids].sort((a, b) => a - b);
   }
 
   /** Drops the pending documents whose task Meilisearch finished; the fill ends when none of its documents waits. */
   private async settle(): Promise<void> {
-    const uids = [...new Set([...this.pending.values()].flatMap(p => (p.task === undefined ? [] : [p.task])))];
+    const uids = this.pendingTasks();
     if (uids.length) {
       const done = new Map((await this.meili.done(uids)).map(t => [t.uid, t]));
       for (const [id, p] of this.pending) {
-        const task = p.task === undefined ? undefined : done.get(p.task);
-        if (!task) continue;
-        if (task.status === "succeeded") this.pending.delete(id);
-        else this.deps.log(`search: Meilisearch task ${task.uid} ${task.status} (${task.error?.message ?? "no message"}); ${id} stays in memory`);
+        if (!p.tasks?.length) continue;
+        const tasks = p.tasks.map(uid => done.get(uid));
+        if (tasks.some(task => !task)) continue;
+        const failed = tasks.find(task => task!.status !== "succeeded");
+        if (!failed) this.pending.delete(id);
+        else this.deps.log(`search: Meilisearch task ${failed.uid} ${failed.status} (${failed.error?.message ?? "no message"}); ${id} stays in memory`);
       }
     }
     for (const [box, tasks] of this.firstTasks) {
