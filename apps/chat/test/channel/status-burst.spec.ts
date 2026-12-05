@@ -15,9 +15,14 @@ import { wholeHello } from "./whole-hello.ts";
  */
 type Json = Record<string, unknown> & { type: string };
 type Row = Record<string, unknown> & { id: string };
-type Agent = { id: string; name: string; avatar: unknown; host: string; archived: boolean };
+type Agent = { id: string; name: string; avatar: unknown; host: string; archived: boolean; jobCount?: number };
 type Hello = Json & { agents: Agent[]; jobs: Row[]; conversations: Row[]; partial?: { jobs?: number[]; conversations?: number[] } };
-type Feed = { socket?: WebSocket; lists: number };
+/**
+ * What the init script keeps on the page. `send` hands the page's socket one event as if the server sent it. `working` holds the rows a
+ * status event set working, which each later hello keeps working. `via` names the kind of task that runs now, and `frame` counts the
+ * animation frames that ran a callback.
+ */
+type Feed = { socket?: WebSocket; lists: number; working: Set<string>; send: (data: string) => void; via: "frame" | "timer" | "other"; frame: number };
 
 const ROWS = 5000;
 const id = (n: number) => `0f1e9997-0000-4000-8000-${String(n).padStart(12, "0")}:2`;
@@ -38,21 +43,57 @@ async function open(page: Page, request: APIRequestContext, hash: (room: string)
   const urls: string[] = [];
   const rows = Array.from({ length: ROWS }, (_, n) => n);
   const padded = (list: Row[], sent: number[] | undefined, row: (n: number) => Row): Row[] => [...list, ...rows.filter((n) => !sent || sent.includes(bucketOf(id(n)))).map(row)];
+  // The card's total is the agent's own `jobCount` (server/threads.ts `withJobCount`), which counts the server's jobs, so the padded agent's
+  // carries the padded rows too, in the hello and in each `agent` event, as a live agent's does.
+  const counted = (agent: Agent): Agent => (agent.id === state.agent?.id && agent.jobCount !== undefined ? { ...agent, jobCount: agent.jobCount + ROWS } : agent);
   await page.routeWebSocket(/\/api\/live/, (ws) => {
     urls.push(ws.url());
     const server = ws.connectToServer();
-    ws.onMessage((message) => server.send(message));
+    // The route answers the page's pings itself. The page drops a socket that answers no ping within 1.5 s (live.svelte.ts `tick`), and a
+    // test server at box load 400 to 560 took over 3.5 s to send a fresh page its hello, so on 12-05 each try was dropped before its hello.
+    ws.onMessage((message) => {
+      if (message === '{"type":"ping"}') ws.send('{"type":"pong"}');
+      server.send(message);
+    });
     server.onMessage(wholeHello(server, (text) => {
       const event = JSON.parse(text) as Json;
+      if (event.type === "agent") return ws.send(JSON.stringify({ ...event, agent: counted(event.agent as Agent) }));
       if (event.type !== "hello") return ws.send(text);
       const hello = event as Hello;
       state.agent ??= hello.agents.find((agent) => !agent.archived);
       if (!state.agent) return ws.send(text);
-      ws.send(JSON.stringify({ ...hello, jobs: padded(hello.jobs, hello.partial?.jobs, (n) => job(n, state.agent!)), conversations: padded(hello.conversations, hello.partial?.conversations, (n) => conversation(n, state.agent!)) }));
+      ws.send(JSON.stringify({
+        ...hello, ...(Array.isArray(hello.agents) ? { agents: hello.agents.map(counted) } : {}),
+        jobs: padded(hello.jobs, hello.partial?.jobs, (n) => job(n, state.agent!)), conversations: padded(hello.conversations, hello.partial?.conversations, (n) => conversation(n, state.agent!)),
+      }));
     }));
   });
   await page.addInitScript(() => {
-    const feed: Feed = { lists: 0 };
+    const feed: Feed = { lists: 0, working: new Set(), via: "other", frame: 0, send: () => {} };
+    feed.send = (data) => {
+      const event = JSON.parse(data) as { type: string; conversation?: string; status?: string };
+      if (event.type === "status" && event.status === "working") feed.working.add(event.conversation!);
+      feed.socket!.dispatchEvent(new MessageEvent("message", { data }));
+    };
+    // The page builds its lists in an animation frame or in a timer (stores.svelte.ts `settleSoon`), and a build's DOM change is seen in
+    // the task that made it, so `via` tells which one built.
+    const raf = window.requestAnimationFrame.bind(window);
+    let frameAt = -1;
+    window.requestAnimationFrame = (callback) => raf((at) => {
+      // Every callback of one frame gets the same time.
+      if (at !== frameAt) feed.frame++;
+      frameAt = at;
+      feed.via = "frame";
+      callback(at);
+    });
+    for (const name of ["setTimeout", "setInterval"] as const) {
+      const native = window[name].bind(window) as (handler: unknown, ms?: number, ...args: unknown[]) => number;
+      (window as unknown as Record<string, unknown>)[name] = (handler: unknown, ms?: number, ...args: unknown[]) =>
+        native(typeof handler === "function" ? (...given: unknown[]) => {
+          feed.via = "timer";
+          (handler as (...given: unknown[]) => void)(...given);
+        } : handler, ms, ...args);
+    }
     (window as unknown as { statusBurst: Feed }).statusBurst = feed;
     for (const name of ["map", "filter"] as const) {
       const native = Array.prototype[name] as (...args: unknown[]) => unknown[];
@@ -82,23 +123,45 @@ async function open(page: Page, request: APIRequestContext, hash: (room: string)
         return Reflect.apply(target, self, args) as unknown;
       },
     });
+    // A socket the page opens again gets the route's hello, whose padded rows are idle, so the rows a status set working stay working in it.
+    const keepWorking = (data: string): string => {
+      const hello = JSON.parse(data) as { jobs?: { id: string; status: string }[]; conversations?: { id: string; status: string }[] };
+      for (const list of [hello.jobs ?? [], hello.conversations ?? []]) for (let n = 0; n < list.length; n++) if (feed.working.has(list[n]!.id)) list[n] = { ...list[n]!, status: "working" };
+      return JSON.stringify(hello);
+    };
     const Real = WebSocket;
-    (window as unknown as { WebSocket: unknown }).WebSocket = class extends Real {
+    const Live = class extends Real {
       constructor(url: string | URL) {
         super(url);
         if (new URL(url, location.href).pathname === "/api/live") feed.socket = this;
       }
     };
+    let owner: object | null = Real.prototype;
+    while (owner && !Object.getOwnPropertyDescriptor(owner, "onmessage")) owner = Object.getPrototypeOf(owner) as object | null;
+    const native = Object.getOwnPropertyDescriptor(owner!, "onmessage")!;
+    Object.defineProperty(Live.prototype, "onmessage", {
+      get(this: WebSocket) {
+        return native.get!.call(this) as unknown;
+      },
+      set(this: WebSocket, take: ((event: MessageEvent) => void) | null) {
+        native.set!.call(this, take && ((event: MessageEvent) => {
+          const rewrite = feed.working.size > 0 && typeof event.data === "string" && event.data.startsWith('{"type":"hello"');
+          take.call(this, rewrite ? new MessageEvent("message", { data: keepWorking(event.data as string) }) : event);
+        }));
+      },
+    });
+    (window as unknown as { WebSocket: unknown }).WebSocket = Live;
   });
   await page.goto(hash(room));
-  await expect.poll(() => state.agent, "the hello lists an agent").toBeTruthy();
+  // A loaded box takes over 5 s to send and route the whole hello: at load 280 to 340 on 12-05 two of three runs waited longer.
+  await expect.poll(() => state.agent, { message: "the hello lists an agent", timeout: 30_000 }).toBeTruthy();
   // No view says the padded lists landed, so the hello's own tasks get this long.
   await page.waitForTimeout(1500);
   return { room, agent: state.agent!, urls };
 }
 
 test("100 status events, each between a conversation and a times event of its row, build each list once a round", async ({ page, request }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(180_000);
   const { room, agent } = await open(page, request, (room) => `/#/c/${room}`);
   await expect(page.locator("section.conversation [data-message-id]").first()).toBeVisible();
   // A round is what the server sends when a job starts a turn: its conversation row, its status, and its thread's new time.
@@ -111,7 +174,7 @@ test("100 status events, each between a conversation and a times event of its ro
     const feed = (window as unknown as { statusBurst: Feed }).statusBurst;
     const before = feed.lists;
     for (const round of list) {
-      for (const frame of round) feed.socket!.dispatchEvent(new MessageEvent("message", { data: frame }));
+      for (const frame of round) feed.send(frame);
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
@@ -135,7 +198,7 @@ test("100 status events, each between a conversation and a times event of its ro
 });
 
 test("a job's status is on its agent's card at the next frame: alone, with its row's other events, and inside a burst of list events", async ({ page, request }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(360_000);
   const { room, agent } = await open(page, request, () => "/#/agents");
   const card = page.locator(`[role="gridcell"][data-agent-id="${agent.id}"]`);
   await expect(card.locator("[data-jobs]")).toHaveText(/^5,?0\d\d jobs/);
@@ -161,40 +224,53 @@ test("a job's status is on its agent's card at the next frame: alone, with its r
     };
     requestAnimationFrame(tick);
     const working = () => Number(/(\d+) working/.exec(node.textContent ?? "")?.[1] ?? 0);
-    /** Sends `frames` in one task and waits for the card's count to move: ms until the page's nodes have it, and until the frame that paints it. */
-    const one = (...frames: string[]) => new Promise<{ dom: number; shown: number }>((resolve) => {
+    type Seen = { dom: number; shown: number; late: boolean };
+    /**
+     * Sends `events` in one task and waits for the card's count to move: ms until the page's nodes have it, until the frame that paints it,
+     * and whether the build came later than the first animation frame after the events. A build that waited for a quiet frame ran in a
+     * later frame, and one that waited for the burst's timer ran in a timer after that first frame. How long a frame takes does not move it.
+     */
+    const one = (...events: string[]) => new Promise<Seen>((resolve, reject) => {
       const before = working();
       const sent = performance.now();
+      const start = feed.frame;
+      const stuck = setTimeout(() => {
+        seen.disconnect();
+        reject(new Error(`the card's working count stayed at ${before} 20 s after a status event`));
+      }, 20_000);
       const seen = new MutationObserver(() => {
         if (working() === before) return;
         seen.disconnect();
+        clearTimeout(stuck);
         const dom = performance.now() - sent;
-        if (inFrame) resolve({ dom, shown: dom });
-        else requestAnimationFrame(() => resolve({ dom, shown: performance.now() - sent }));
+        const late = feed.via === "frame" ? feed.frame - start > 1 : feed.frame > start;
+        if (inFrame) resolve({ dom, shown: dom, late });
+        else requestAnimationFrame(() => resolve({ dom, shown: performance.now() - sent, late }));
       });
       seen.observe(node, { childList: true, characterData: true, subtree: true });
-      for (const frame of frames) feed.socket!.dispatchEvent(new MessageEvent("message", { data: frame }));
+      for (const event of events) feed.send(event);
     });
     const quantile = (list: number[], q: number) => [...list].sort((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * q))]!;
-    const sum = (list: { dom: number; shown: number }[]) => ({
+    const sum = (list: Seen[]) => ({
       dom50: Math.round(quantile(list.map((x) => x.dom), 0.5)), dom90: Math.round(quantile(list.map((x) => x.dom), 0.9)),
       shown50: Math.round(quantile(list.map((x) => x.shown), 0.5)), shown90: Math.round(quantile(list.map((x) => x.shown), 0.9)),
+      late: list.filter((x) => x.late).length,
     });
-    const a: { dom: number; shown: number }[] = [];
+    const a: Seen[] = [];
     for (const frame of alone) {
       a.push(await one(frame));
       await new Promise((resolve) => setTimeout(resolve, 60 + Math.random() * 40));
     }
-    const r: { dom: number; shown: number }[] = [];
+    const r: Seen[] = [];
     for (const round of rounds) {
       r.push(await one(...round));
       await new Promise((resolve) => setTimeout(resolve, 60 + Math.random() * 40));
     }
     // Inside a burst: a `job` event every 4 ms for 320 ms, which leaves the lists no quiet frame, and the status 40 ms into it.
-    const b: { dom: number; shown: number }[] = [];
+    const b: Seen[] = [];
     for (const frame of inBurst.slice(0, 20)) {
       let sent = 0;
-      const burst = setInterval(() => (sent < filler.length ? feed.socket!.dispatchEvent(new MessageEvent("message", { data: filler[sent++]! })) : clearInterval(burst)), 4);
+      const burst = setInterval(() => (sent < filler.length ? feed.send(filler[sent++]!) : clearInterval(burst)), 4);
       await new Promise((resolve) => setTimeout(resolve, 40));
       b.push(await one(frame));
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -202,20 +278,19 @@ test("a job's status is on its agent's card at the next frame: alone, with its r
     }
     return { alone: sum(a), round: sum(r), burst: sum(b) };
   }, { selector: `[role="gridcell"][data-agent-id="${agent.id}"] [data-jobs]`, alone: frames(0), rounds, inBurst: frames(200), filler });
-  const said = (name: string, t: typeof timed.alone, events: number) => `${name} the nodes in ${t.dom50} ms (p90 ${t.dom90}) and the screen in ${t.shown50} ms (p90 ${t.shown90}), ${events} events`;
+  const said = (name: string, t: typeof timed.alone, events: number) =>
+    `${name} the nodes in ${t.dom50} ms (p90 ${t.dom90}) and the screen in ${t.shown50} ms (p90 ${t.shown90}), ${t.late} of ${events} built after the first frame`;
   console.log(`status-burst: a status reached, ${said("alone,", timed.alone, 100)}; ${said("between its row's conversation and times events,", timed.round, 100)}; ${said("inside a burst of job events,", timed.burst, 20)}`);
-  // The row's status is in the frame after the event in all three, as it was when a status built the lists at once: 11 to 14 ms then
-  // with the box free, and the build's own 3 to 5 ms more now that it runs inside that frame. A status that waited for the burst's
-  // quiet frame showed 79 to 84 ms after its event. The bounds are of the median and wide, because the box that runs the specs
-  // draws late under load: a p90 of 373 ms in one run of four.
-  expect(timed.alone.shown50, "ms from a status event alone to the frame that shows it, median").toBeLessThan(150);
-  expect(timed.round.shown50, "ms from a status event between its row's other events to the frame that shows it, median").toBeLessThan(150);
-  expect(timed.burst.shown50, "ms from a status event inside a burst to the frame that shows it, median").toBeLessThan(150);
+  // The row's status is built by the first frame after the event in all three. The check names the frame, not the ms: a status that waited
+  // for the burst's quiet frame showed 79 to 84 ms after its event, under the 150 ms median a box at load 600 needs to pass a correct build.
+  expect(timed.alone.late, "status events alone built after the first frame").toBe(0);
+  expect(timed.round.late, "status events between their row's other events built after the first frame").toBe(0);
+  expect(timed.burst.late, "status events inside a burst built after the first frame").toBe(0);
   await request.patch(`/api/c/${room}`, { data: { archived: true } });
 });
 
 test("a watched room shows its status in the event's own task, and the lists a socket try names carry it", async ({ page, request }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(180_000);
   const { room, urls } = await open(page, request, (room) => `/#/c/${room}`);
   await expect(page.locator("section.conversation [data-message-id]").first()).toBeVisible();
 
@@ -237,13 +312,14 @@ test("a watched room shows its status in the event's own task, and the lists a s
       if (data) feed.socket!.dispatchEvent(new MessageEvent("message", { data }));
       feed.socket!.close();
     }, frame);
-    await expect.poll(() => urls.length, "the page opens a socket again").toBeGreaterThan(tries);
+    await expect.poll(() => urls.length, { message: "the page opens a socket again", timeout: 30_000 }).toBeGreaterThan(tries);
     await page.waitForTimeout(1500);
     return urls.at(-1)!;
   };
   const moved = id(4321);
-  const before = await reopen();
-  expect(digestsOf(before, "jobs", bucketOf(moved)), "the page names its jobs by digests").toMatch(/^[0-9a-f]{8}$/);
+  // A page names its lists by digests once it holds the whole hello's lists (stores.svelte.ts `open`), which a loaded box may not by the first try.
+  let before = "";
+  await expect.poll(async () => digestsOf((before = await reopen()), "jobs", bucketOf(moved)) ?? "", { message: "the page names its jobs by digests", timeout: 60_000 }).toMatch(/^[0-9a-f]{8}$/);
   // The status and the socket's close are in one task, so no frame built the lists between them.
   const after = await reopen(JSON.stringify({ type: "status", conversation: moved, status: "working" }));
   for (const list of ["jobs", "conversations"] as const) {
