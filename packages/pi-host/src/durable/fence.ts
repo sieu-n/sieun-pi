@@ -4,7 +4,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, type Dirent, type Stats, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
@@ -805,7 +805,7 @@ function absentArgv(a: Absent): string[] {
   // His home empty on Linux, made read-only at the end of `fenceArgv`, once each later bind has made its mount point in it.
   if (a.home) args.push("--tmpfs", a.home);
   for (const dir of a.bare) args.push("--tmpfs", dir);
-  for (const path of a.keep) args.push("--ro-bind-try", path, path);
+  args.push(...keptBinds(a.keep));
   for (const [to, link] of a.links ?? []) args.push("--symlink", to, link);
   for (const dir of a.empty ?? []) args.push("--tmpfs", dir);
   // Only a tree with a kept path in it can hold a link that leads to one, and pi-host's session folders hold thousands of entries.
@@ -819,6 +819,80 @@ function absentArgv(a: Absent): string[] {
   return args;
 }
 
+
+/**
+ * The binds of the kept paths `all`, in which each sieun-rules src folder no kept path holds is one bind of a copy that holds only its kept
+ * entries (`keptCopy`). Each kept entry had a bind of its own before: 43 per folder, two or three folders per fence, and bwrap 0.11.1
+ * reads /proc/self/mountinfo again at each bind: a fenced relay listened up to 226 s after its scope on 12-05, and on 12-06 a box fence of
+ * 283 binds started in 1.5 s alone and 5.2 s with 8 at once, against 0.6 s and 2.5 s at 131 binds (~/work/e54e7d8b-bind-count). A folder none of whose kept entries
+ * exists gets no bind, as each `--ro-bind-try` then bound nothing.
+ */
+function keptBinds(all: readonly string[]): string[] {
+  // A path inside another kept path shows already with it: at home in sieun-pi the checkout is kept whole, and its rules folder's 43 entries
+  // were bound again on top of it.
+  const keep = [...new Set(all)].filter(path => !all.some(other => other !== path && inside(path, other)));
+  const folders = new Map<string, string[]>();
+  for (const path of keep) {
+    let dir = dirname(path);
+    while (dir !== dirname(dir) && !dir.endsWith(sep + RULES_SRC)) dir = dirname(dir);
+    if (dir.endsWith(sep + RULES_SRC) && !keep.some(kept => inside(dir, kept))) folders.set(dir, [...folders.get(dir) ?? [], path]);
+  }
+  const folded = [...folders].flatMap(([at, paths]) => {
+    const copy = keptCopy(at, paths);
+    return copy === null ? [] : [{ at, first: paths[0]!, copy }];
+  });
+  return keep.flatMap(path => {
+    const fold = folded.find(f => inside(path, f.at));
+    if (!fold) return ["--ro-bind-try", path, path];
+    return fold.copy && fold.first === path ? ["--ro-bind", fold.copy, fold.at] : [];
+  });
+}
+
+/**
+ * A folder in the fence folder that holds the entries `paths` of `folder`, by their paths relative to it, with their modes and times, named by
+ * a hash of each entry's path, mode, size and mtime, so a changed file gets a new copy and an unchanged release reuses its own. It is
+ * undefined when no path exists, and null when one holds a link or a file of another kind, which keeps its own bind.
+ */
+function keptCopy(folder: string, paths: readonly string[]): string | undefined | null {
+  const entries: [string, Stats][] = [];
+  const walk = (path: string): boolean => {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return true;
+    if (!stat.isFile() && !stat.isDirectory()) return false;
+    entries.push([relative(folder, path), stat]);
+    return !stat.isDirectory() || readdirSync(path).every(name => walk(join(path, name)));
+  };
+  if (!paths.every(walk)) return null;
+  if (!entries.length) return undefined;
+  const top = statSync(folder);
+  // The folders between `folder` and a kept path deeper in it, which bwrap made as mount points before.
+  for (const [rel] of [...entries]) for (let dir = dirname(rel); dir !== "."; dir = dirname(dir)) entries.push([dir, statSync(join(folder, dir))]);
+  const unique = [...new Map(entries).entries()].sort(([a], [b]) => a < b ? -1 : 1);
+  const key = createHash("sha256").update(JSON.stringify([top.mode, top.mtimeMs, ...unique.map(([rel, s]) => [rel, s.mode, s.size, s.mtimeMs])])).digest("hex").slice(0, 16);
+  const copy = join(fenceDir(), "lib", key);
+  if (existsSync(copy)) return copy;
+  const part = `${copy}.${process.pid}`;
+  rmSync(part, { recursive: true, force: true });
+  mkdirSync(part, { recursive: true, mode: 0o700 });
+  for (const [rel, stat] of unique) {
+    if (stat.isDirectory()) mkdirSync(join(part, rel), { recursive: true });
+    else copyFileSync(join(folder, rel), join(part, rel));
+  }
+  // Modes and times last, folders deepest first, as each write into a folder moves its mtime.
+  for (const [rel, stat] of [...unique].reverse()) {
+    chmodSync(join(part, rel), stat.mode & 0o7777);
+    utimesSync(join(part, rel), stat.atime, stat.mtime);
+  }
+  chmodSync(part, top.mode & 0o7777);
+  utimesSync(part, top.atime, top.mtime);
+  try {
+    renameSync(part, copy);
+  } catch (error) {
+    rmSync(part, { recursive: true, force: true });
+    if (!existsSync(copy)) throw error;
+  }
+  return copy;
+}
 
 /**
  * The secret files of his checkouts: each checkout's tree to depth 6, without node_modules, .git and .cache. `secretsReady` walks them off
@@ -1298,7 +1372,7 @@ function rootArgv(fence: Pick<Fence, "tmp" | "absent">): string[] {
     "--dir", "/var", "--symlink", "../run", "/var/run", "--tmpfs", "/var/tmp",
     // His /tmp when the fence has no own /tmp folder (`OWN_TMP`), as before.
     ...fence.tmp ? [] : ["--bind", "/tmp", "/tmp"],
-    ...(fence.absent?.outside ?? []).flatMap(path => ["--ro-bind-try", path, path]),
+    ...keptBinds(fence.absent?.outside ?? []),
   ];
 }
 
