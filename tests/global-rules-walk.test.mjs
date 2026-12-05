@@ -64,9 +64,9 @@ const SCOPED = [
   "echo 'never run find ~ -name x'",
 ];
 
-test("today's walks of the wiki content root and other whole walks of it or of home are refused in bash and in an ipython cell", () => {
+test("today's walks of the wiki content root and other whole walks of it or of home are refused in bash and in an ipython cell", async () => {
   for (const text of [...WHOLE.map((t) => ["bash", t]), ...WHOLE.map((t) => ["ipython", cell(t)])]) {
-    const result = call(...text);
+    const result = await call(...text);
     assert.equal(result?.block, true, text.join(": "));
     assert.match(result.reason, /wiki walk guard/);
     assert.match(result.reason, /\/wiki\/api\/agent\/find/);
@@ -74,19 +74,19 @@ test("today's walks of the wiki content root and other whole walks of it or of h
   }
 });
 
-test("a find, rg or grep -r with no path walks the cwd, so it is refused in home and passes in a repo", () => {
+test("a find, rg or grep -r with no path walks the cwd, so it is refused in home and passes in a repo", async () => {
   for (const text of ["rg -l codex", "find . -name auth.json", "grep -r codex", "find -name x"]) {
-    assert.equal(call("bash", text, root)?.block, true, text);
-    assert.equal(call("bash", text, join(root, ".pi", "wiki", "content"))?.block, true, text);
-    assert.equal(call("bash", text, repo), undefined, text);
+    assert.equal((await call("bash", text, root))?.block, true, text);
+    assert.equal((await call("bash", text, join(root, ".pi", "wiki", "content")))?.block, true, text);
+    assert.equal(await call("bash", text, repo), undefined, text);
   }
-  assert.equal(call("bash", "cat list.txt | rg codex", root), undefined);
+  assert.equal(await call("bash", "cat list.txt | rg codex", root), undefined);
 });
 
-test("a walk of one named subfolder, a shallow listing and other commands pass", () => {
+test("a walk of one named subfolder, a shallow listing and other commands pass", async () => {
   for (const text of SCOPED) {
-    assert.equal(call("bash", text), undefined, text);
-    assert.equal(call("ipython", cell(text)), undefined, text);
+    assert.equal(await call("bash", text), undefined, text);
+    assert.equal(await call("ipython", cell(text)), undefined, text);
   }
 });
 

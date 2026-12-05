@@ -46,8 +46,8 @@ const passed: Record<string, string> = {
 };
 
 for (const [name, code] of Object.entries(refused)) {
-	test(`refuses: ${name}`, () => {
-		const reason = judgeOpenTruncate(code);
+	test(`refuses: ${name}`, async () => {
+		const reason = await judgeOpenTruncate(code);
 		assert.ok(reason, code);
 		assert.match(reason, /truncates X before the read/);
 		assert.match(reason, /Read into a variable first/);
@@ -56,17 +56,17 @@ for (const [name, code] of Object.entries(refused)) {
 }
 
 for (const [name, code] of Object.entries(passed)) {
-	test(`passes: ${name}`, () => assert.equal(judgeOpenTruncate(code), undefined, code));
+	test(`passes: ${name}`, async () => assert.equal(await judgeOpenTruncate(code), undefined, code));
 }
 
-test("the ipython tool_call guard blocks the 12-05 cell before it runs", () => {
+test("the ipython tool_call guard blocks the 12-05 cell before it runs", async () => {
 	const event = { type: "tool_call", toolName: "ipython", toolCallId: "t1", input: { code: refused["12-05 package.json and turbo.json"] } };
-	const result = guard.onToolCall(event as never, { cwd: root });
+	const result = await guard.onToolCall(event as never, { cwd: root });
 	assert.equal(result?.block, true);
 	assert.match(result?.reason ?? "", /line 3 opens a file for write and reads the same file/);
 });
 
-test("the ipython tool_call guard lets the two-statement form run", () => {
+test("the ipython tool_call guard lets the two-statement form run", async () => {
 	const event = { type: "tool_call", toolName: "ipython", toolCallId: "t2", input: { code: passed["read into a variable first"] } };
-	assert.equal(guard.onToolCall(event as never, { cwd: root }), undefined);
+	assert.equal(await guard.onToolCall(event as never, { cwd: root }), undefined);
 });

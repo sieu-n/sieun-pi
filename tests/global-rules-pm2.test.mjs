@@ -18,9 +18,9 @@ test.after(() => {
 const event = (toolName, text) => ({ type: "tool_call", toolCallId: "t", toolName, input: toolName === "bash" ? { command: text } : { code: text } });
 const call = (toolName, text) => guard.onToolCall(event(toolName, text), { cwd: root });
 
-function refused(toolName, texts) {
+async function refused(toolName, texts) {
   for (const text of texts) {
-    const result = call(toolName, text);
+    const result = await call(toolName, text);
     assert.equal(result?.block, true, `${toolName}: ${text}`);
     assert.match(result.reason, /pm2 guard/, `${toolName}: ${text}`);
     assert.match(result.reason, /relative PM2_HOME/);
@@ -28,12 +28,12 @@ function refused(toolName, texts) {
   }
 }
 
-function allowed(toolName, texts) {
-  for (const text of texts) assert.equal(call(toolName, text), undefined, `${toolName}: ${text}`);
+async function allowed(toolName, texts) {
+  for (const text of texts) assert.equal(await call(toolName, text), undefined, `${toolName}: ${text}`);
 }
 
-test("a pm2 command with a relative PM2_HOME is refused, the 10-22 and 10-26 forms included", () => {
-  refused("bash", [
+test("a pm2 command with a relative PM2_HOME is refused, the 10-22 and 10-26 forms included", async () => {
+  await refused("bash", [
     "cd apps/virev-demo && PM2_HOME=.cache/pm2-dev node_modules/.bin/pm2 restart virev-demo",
     "PM2_HOME=.cache/pm2-dev pm2 jlist",
     "export PM2_HOME=.cache/pm2-dev; npx pm2 ls",
@@ -41,7 +41,7 @@ test("a pm2 command with a relative PM2_HOME is refused, the 10-22 and 10-26 for
     "ssh -o BatchMode=yes sieunpark@100.66.173.18 'cd ~/Documents/Github/auto-sns-agent/apps/virev-demo; PM2_HOME=.cache/pm2-dev ../../node_modules/.bin/pm2 restart virev-demo'",
     "bash -lc 'PM2_HOME=.cache/pm2-dev pm2 describe virev-demo'",
   ]);
-  refused("ipython", [
+  await refused("ipython", [
     `r = await bash("for d in ~/.pm2 .cache/pm2-dev; do echo $d; PM2_HOME=$d npx -y pm2 jlist 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' ; done")`,
   ]);
 });
@@ -66,8 +66,8 @@ process.stdout.write(execFileSync("python3", ["-c", "import os; print(os.environ
   assert.equal(out.trim(), join(checkout, ".cache", "pm2-dev"));
 });
 
-test("an absolute, home-relative or computed PM2_HOME passes, and so does text that only names one", () => {
-  allowed("bash", [
+test("an absolute, home-relative or computed PM2_HOME passes, and so does text that only names one", async () => {
+  await allowed("bash", [
     "PM2_HOME=/Users/sieunpark/Documents/Github/auto-sns-agent/.cache/pm2-dev node_modules/.bin/pm2 restart virev-demo",
     "PM2_HOME=~/.pm2 pm2 kill",
     'PM2_HOME="$PWD/.cache/pm2-dev" pm2 jlist',

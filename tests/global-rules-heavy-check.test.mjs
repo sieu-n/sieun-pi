@@ -78,14 +78,14 @@ test("on the Mac, checks of named files and version reads run with no note", asy
   ]) assert.deepEqual(await kernel(text, cwd), { block: false }, text);
 });
 
-test("a bash tool call runs and its result carries the note; an ipython cell is left to the kernel half", () => {
+test("a bash tool call runs and its result carries the note; an ipython cell is left to the kernel half", async () => {
   process.env.GLOBAL_RULES_PLATFORM = "darwin";
-  assert.equal(guard.onToolCall(event("bash", `cd ${search} && pnpm check`, "c1"), { cwd: root }), undefined);
+  assert.equal(await guard.onToolCall(event("bash", `cd ${search} && pnpm check`, "c1"), { cwd: root }), undefined);
   const out = guard.onToolResult({ toolCallId: "c1", content: [{ type: "text", text: "svelte-check found 0 errors" }] });
   assert.equal(out.content[0].text, "svelte-check found 0 errors");
   assert.match(out.content[1].text, /Mac heavy check/);
   assert.equal(guard.onToolResult({ toolCallId: "c1", content: [] }), undefined);
-  assert.equal(guard.onToolCall(event("ipython", `r = await bash("cd ${search} && pnpm check")`, "c2"), { cwd: root }), undefined);
+  assert.equal(await guard.onToolCall(event("ipython", `r = await bash("cd ${search} && pnpm check")`, "c2"), { cwd: root }), undefined);
   assert.equal(guard.onToolResult({ toolCallId: "c2", content: [] }), undefined);
 });
 
@@ -114,7 +114,7 @@ test("on the Mac, the 11-06 `vercel inspect` runs with a note that names the cur
 test("on us-metal02 and in CI the same commands run with no note", async () => {
   process.env.GLOBAL_RULES_PLATFORM = "linux";
   assert.deepEqual(await kernel("pnpm check", search), { block: false });
-  assert.equal(guard.onToolCall(event("bash", `cd ${search} && pnpm check`, "c3"), { cwd: root }), undefined);
+  assert.equal(await guard.onToolCall(event("bash", `cd ${search} && pnpm check`, "c3"), { cwd: root }), undefined);
   assert.equal(guard.onToolResult({ toolCallId: "c3", content: [] }), undefined);
 });
 
@@ -159,7 +159,7 @@ test("on us-metal02, a check a box kernel sends to the Mac over ssh runs with a 
     for (const text of [`ssh -o BatchMode=yes sieunpark@100.66.173.18 'cd ${demo} && npx vitest run'`, `ssh -tt main-dev-sieuns-macbook-pro-m2max.tail0c093d.ts.net "bash -lc 'cd ${demo} && pnpm check'"`]) {
       assert.match((await kernel(text, root)).warning ?? "", /Mac heavy check: .* over `ssh /, text);
     }
-    assert.equal(guard.onToolCall(event("bash", mac("cd apps/virev-demo && pnpm check"), "c4"), { cwd: root }), undefined);
+    assert.equal(await guard.onToolCall(event("bash", mac("cd apps/virev-demo && pnpm check"), "c4"), { cwd: root }), undefined);
     assert.match(guard.onToolResult({ toolCallId: "c4", content: [] }).content[0].text, /over `ssh mac`/);
     for (const text of [`ssh us-metal01 'cd ${demo} && pnpm check'`, mac("cd apps/virev-demo && node_modules/.bin/vitest run tests/unit/a.test.ts"), mac("git status"), "ssh mac"]) {
       assert.deepEqual(await kernel(text, root), { block: false }, text);
@@ -204,7 +204,7 @@ test("on us-metal02, heap, sample, leaks, spindump and vmmap sent to the Mac ove
     assert.match(r.warning, /3\.8 s/, text);
     assert.match(r.warning, /`ps`, `footprint` and `top`/, text);
   }
-  assert.equal(guard.onToolCall(event("bash", "ssh mac 'heap 4821'", "c5"), { cwd: root }), undefined);
+  assert.equal(await guard.onToolCall(event("bash", "ssh mac 'heap 4821'", "c5"), { cwd: root }), undefined);
   assert.match(guard.onToolResult({ toolCallId: "c5", content: [] }).content[0].text, /`heap` runs on the owner's Mac over `ssh mac`/);
   process.env.GLOBAL_RULES_PLATFORM = "darwin";
   assert.match((await kernel("heap 4821", root)).warning ?? "", /`heap` runs here on the owner's Mac/);

@@ -45,36 +45,36 @@ const SEND = "curl -sS -X POST https://acme.zendesk.com/api/v2/tickets/1.json -d
 const event = (toolName, text) => ({ type: "tool_call", toolCallId: "t", toolName, input: toolName === "bash" ? { command: text } : { code: text } });
 const call = (toolName, text) => guard.onToolCall(event(toolName, text), { cwd: root });
 
-test("a send without OWNER_OK is blocked and the reason says to draft and ask", () => {
-  const result = call("bash", SEND);
+test("a send without OWNER_OK is blocked and the reason says to draft and ask", async () => {
+  const result = await call("bash", SEND);
   assert.equal(result?.block, true);
   assert.match(result.reason, /send guard/);
   assert.match(result.reason, /For you todo/);
   assert.match(result.reason, /OWNER_OK=<chat id>\/<todo id>/);
 });
 
-test("an approved todo lets the send through in bash and in an ipython cell", () => {
-  assert.equal(call("bash", `OWNER_OK=${CHAT}/t1 ${SEND}`), undefined);
-  assert.equal(call("ipython", `# OWNER_OK=${CHAT}/t1\nimport smtplib\nwith smtplib.SMTP("smtp.example.com") as s:\n    s.send_message(msg)`), undefined);
-  assert.equal(call("bash", `OWNER_OK=${CHAT}/t6 ${SEND}`), undefined);
+test("an approved todo lets the send through in bash and in an ipython cell", async () => {
+  assert.equal(await call("bash", `OWNER_OK=${CHAT}/t1 ${SEND}`), undefined);
+  assert.equal(await call("ipython", `# OWNER_OK=${CHAT}/t1\nimport smtplib\nwith smtplib.SMTP("smtp.example.com") as s:\n    s.send_message(msg)`), undefined);
+  assert.equal(await call("bash", `OWNER_OK=${CHAT}/t6 ${SEND}`), undefined);
 });
 
-test("a todo that is held, open, unanswered by the owner, unknown or malformed keeps the block and says why", () => {
+test("a todo that is held, open, unanswered by the owner, unknown or malformed keeps the block and says why", async () => {
   for (const [id, why] of [["t2", /not a go/], ["t3", /not answered/], ["t4", /not checked off/], ["t5", /not answered/], ["t7", /not a go/], ["t99", /no todo t99/]]) {
-    const result = call("bash", `OWNER_OK=${CHAT}/${id} ${SEND}`);
+    const result = await call("bash", `OWNER_OK=${CHAT}/${id} ${SEND}`);
     assert.equal(result?.block, true, id);
     assert.match(result.reason, why, id);
   }
-  assert.match(call("bash", `OWNER_OK=01a0ffff-0000-7000-8000-000000000000/t1 ${SEND}`).reason, /no readable board/);
+  assert.match((await call("bash", `OWNER_OK=01a0ffff-0000-7000-8000-000000000000/t1 ${SEND}`)).reason, /no readable board/);
 });
 
-test("OWNER_OK does not lift the other rules", () => {
-  const result = call("bash", `OWNER_OK=${CHAT}/t1 git -C ${JSON.stringify(REPO)} reset --hard`);
+test("OWNER_OK does not lift the other rules", async () => {
+  const result = await call("bash", `OWNER_OK=${CHAT}/t1 git -C ${JSON.stringify(REPO)} reset --hard`);
   assert.equal(result?.block, true);
   assert.match(result.reason, /sieun-pi guard/);
 });
 
-test("reading mail, drafting and GET requests pass without any token", () => {
+test("reading mail, drafting and GET requests pass without any token", async () => {
   for (const [tool, text] of [
     ["bash", "curl -sS https://acme.zendesk.com/api/v2/tickets/1.json"],
     ["bash", "himalaya envelope list --folder INBOX"],
@@ -84,6 +84,6 @@ test("reading mail, drafting and GET requests pass without any token", () => {
     ["ipython", "from email.message import EmailMessage\nm = EmailMessage()\nm['To'] = 'support@vendor.example'\nopen('draft.eml', 'w').write(str(m))"],
     ["ipython", "await aside_browser.run(\"await page.getByRole('button', {name: 'Reply'}).click()\")"],
   ]) {
-    assert.equal(call(tool, text), undefined, text);
+    assert.equal(await call(tool, text), undefined, text);
   }
 });

@@ -304,21 +304,21 @@ test("the read, grep and bash tools get the same answer from the tool_call half"
   const realHome = process.env.HOME;
   process.env.HOME = home;
   try {
-    assert.match(judgeTool("read", { path: files.rootB }, home, me) ?? "", /outside this session's family/);
-    assert.equal(judgeTool("read", { path: files.sibling }, home, me), undefined);
-    assert.equal(judgeTool("read", { path: files.jobK }, home, me), undefined);
-    assert.match(judgeTool("grep", { pattern: "x", path: join(prime, "sessions") }, home, me) ?? "", /as a whole/);
-    assert.match(judgeTool("bash", { command: `tail -1 ${files.jobB}` }, home, me) ?? "", /agent_observe/);
-    assert.equal(judgeTool("bash", { command: `ls ${join(prime, "sessions")}` }, home, me), undefined);
-    assert.match(judgeTool("bash", { command: `f=${files.rootB}; head -c 1500 $f` }, home, me) ?? "", /agent_observe/);
-    assert.equal(judgeTool("bash", { command: "git status" }, home, me), undefined);
-    assert.match(judgeTool("read", { path: files.macRootB }, home, me) ?? "", /outside this session's family/);
-    assert.equal(judgeTool("read", { path: files.macMe }, home, me), undefined);
-    assert.match(judgeTool("grep", { pattern: "x", path: mirrors }, home, me) ?? "", /as a whole/);
-    assert.match(judgeTool("bash", { command: "rg -l x ~/.cache" }, home, me) ?? "", /as a whole/);
-    assert.match(judgeTool("bash", { command: `cat ${files.macJobB}` }, home, me) ?? "", /agent_observe/);
-    assert.equal(judgeTool("bash", { command: `cat ${files.macRootA}` }, home, me), undefined);
-    assert.match(judgeTool("bash", { command: `systemd-run --user --unit=x --collect --same-dir -E PATH sh -c 'cat ${files.rootB}'` }, home, me) ?? "", /agent_observe/);
+    assert.match(await judgeTool("read", { path: files.rootB }, home, me) ?? "", /outside this session's family/);
+    assert.equal(await judgeTool("read", { path: files.sibling }, home, me), undefined);
+    assert.equal(await judgeTool("read", { path: files.jobK }, home, me), undefined);
+    assert.match(await judgeTool("grep", { pattern: "x", path: join(prime, "sessions") }, home, me) ?? "", /as a whole/);
+    assert.match(await judgeTool("bash", { command: `tail -1 ${files.jobB}` }, home, me) ?? "", /agent_observe/);
+    assert.equal(await judgeTool("bash", { command: `ls ${join(prime, "sessions")}` }, home, me), undefined);
+    assert.match(await judgeTool("bash", { command: `f=${files.rootB}; head -c 1500 $f` }, home, me) ?? "", /agent_observe/);
+    assert.equal(await judgeTool("bash", { command: "git status" }, home, me), undefined);
+    assert.match(await judgeTool("read", { path: files.macRootB }, home, me) ?? "", /outside this session's family/);
+    assert.equal(await judgeTool("read", { path: files.macMe }, home, me), undefined);
+    assert.match(await judgeTool("grep", { pattern: "x", path: mirrors }, home, me) ?? "", /as a whole/);
+    assert.match(await judgeTool("bash", { command: "rg -l x ~/.cache" }, home, me) ?? "", /as a whole/);
+    assert.match(await judgeTool("bash", { command: `cat ${files.macJobB}` }, home, me) ?? "", /agent_observe/);
+    assert.equal(await judgeTool("bash", { command: `cat ${files.macRootA}` }, home, me), undefined);
+    assert.match(await judgeTool("bash", { command: `systemd-run --user --unit=x --collect --same-dir -E PATH sh -c 'cat ${files.rootB}'` }, home, me) ?? "", /agent_observe/);
   } finally {
     delete process.env.PRIME_AGENT_CODING_AGENT_DIR;
     delete process.env.GLOBAL_RULES_TRANSCRIPT_LOG;

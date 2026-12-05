@@ -40,9 +40,9 @@ const event = (toolName, text) => ({ type: "tool_call", toolCallId: "t", toolNam
 const call = (toolName, text) => guard.onToolCall(event(toolName, text), { cwd: root });
 const cell = (command) => `r = await bash(${JSON.stringify(command)})\nprint(r.output)`;
 
-function refused(toolName, texts) {
+async function refused(toolName, texts) {
   for (const text of texts) {
-    const result = call(toolName, text);
+    const result = await call(toolName, text);
     assert.equal(result?.block, true, `${toolName}: ${text}`);
     assert.match(result.reason, /browser guard/, `${toolName}: ${text}`);
     assert.match(result.reason, /aside_browser/);
@@ -50,17 +50,17 @@ function refused(toolName, texts) {
   }
 }
 
-function allowed(toolName, texts) {
-  for (const text of texts) assert.equal(call(toolName, text), undefined, `${toolName}: ${text}`);
+async function allowed(toolName, texts) {
+  for (const text of texts) assert.equal(await call(toolName, text), undefined, `${toolName}: ${text}`);
 }
 
-test("on the Mac, the 10-28 scout.mjs run through the kernel's bash() is refused, and so are the other launch forms", () => {
+test("on the Mac, the 10-28 scout.mjs run through the kernel's bash() is refused, and so are the other launch forms", async () => {
   process.env.GLOBAL_RULES_PLATFORM = "darwin";
-  refused("ipython", [
+  await refused("ipython", [
     cell(`cd ${timings} && RUNS=1 node scout.mjs`),
     cell(`cd ${timings} && nohup sh -c 'for i in 1 2 3; do RUNS=10 node scout.mjs; done' > /tmp/runs.log 2>&1 &`),
   ]);
-  refused("bash", [
+  await refused("bash", [
     `cd ${timings} && RUNS=1 node scout.mjs`,
     `node ${join(timings, "via-helper.mjs")}`,
     `cd ${timings} && node by-path.mjs`,
@@ -75,9 +75,9 @@ test("on the Mac, the 10-28 scout.mjs run through the kernel's bash() is refused
   ]);
 });
 
-test("on the Mac, scripts that start no browser and text that only names a launch pass", () => {
+test("on the Mac, scripts that start no browser and text that only names a launch pass", async () => {
   process.env.GLOBAL_RULES_PLATFORM = "darwin";
-  allowed("bash", [
+  await allowed("bash", [
     `cd ${timings} && node plain.mjs`,
     `cd ${timings} && node aside.mjs`,
     `cd ${timings} && npm run build`,
@@ -88,10 +88,10 @@ test("on the Mac, scripts that start no browser and text that only names a launc
   ]);
 });
 
-test("on us-metal02 and in CI the same commands pass (c163)", () => {
+test("on us-metal02 and in CI the same commands pass (c163)", async () => {
   process.env.GLOBAL_RULES_PLATFORM = "linux";
-  allowed("ipython", [cell(`cd ${timings} && RUNS=1 node scout.mjs`)]);
-  allowed("bash", [`cd ${timings} && npx playwright test`, `node ${join(timings, "via-helper.mjs")}`]);
+  await allowed("ipython", [cell(`cd ${timings} && RUNS=1 node scout.mjs`)]);
+  await allowed("bash", [`cd ${timings} && npx playwright test`, `node ${join(timings, "via-helper.mjs")}`]);
 });
 
 test("the kernel half refuses a launch whose command the cell builds at run time", () => {

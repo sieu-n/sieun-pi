@@ -14,8 +14,9 @@ import { judgeRepoCopy } from "./repo-copy.ts";
 import { judgeWalk } from "./walk.ts";
 import { judgePlatform } from "./platform.ts";
 import { cellStart, cellSteps } from "./kernel-cwd.ts";
-import { judgeOpenTruncate } from "./open-truncate.ts";
-import { judgeCpuBurner, judgeCpuBurnerCell } from "./cpu-burner.ts";
+import { mayTruncate } from "./open-truncate.ts";
+import { cellLoop, judgeCpuBurner, judgeCpuBurnerCell } from "./cpu-burner.ts";
+import { readCell } from "./cell-judge.ts";
 
 export interface Verdict {
 	rule: "sieun-pi" | "send" | "cap" | "pm2" | "browser" | "kill" | "repo-copy" | "walk" | "platform" | "open-truncate" | "cpu-burner";
@@ -107,8 +108,16 @@ export function judgeShellText(text: string, cwd: string): Verdict[] {
 	];
 }
 
-/** `cwd` is where the cell starts; each os.chdir the cell spells out moves it for the commands after it (kernel-cwd.ts). */
-export function judgeCell(code: string, cwd: string): Verdict[] {
+/**
+ * `cwd` is where the cell starts; each os.chdir the cell spells out moves it for the commands after it (kernel-cwd.ts). The open-truncate
+ * and cpu-burner checks read the cell with Python's ast in one async child (cell-judge.ts), started only when a cheap text match says
+ * one of them may refuse it, so a judged cell never blocks the event loop.
+ */
+export async function judgeCell(code: string, cwd: string): Promise<Verdict[]> {
+	const loop = cellLoop(code);
+	const truncate = mayTruncate(code);
+	const reading = loop || truncate ? await readCell(code, { truncate, texts: loop !== null }) : undefined;
+	const refuse = reading?.refuse;
 	return [
 		...cellSteps(code, cwd).flatMap((step) =>
 			extractShellCandidates(step.code).flatMap((candidate) =>
@@ -116,14 +125,9 @@ export function judgeCell(code: string, cwd: string): Verdict[] {
 			),
 		),
 		...judgeSendPython(code),
-		...openTruncate(code),
-		...judgeCpuBurnerCell(code),
+		...(refuse ? [{ rule: "open-truncate" as const, command: refuse.split("\n")[0], reason: refuse }] : []),
+		...judgeCpuBurnerCell(loop, reading?.texts ?? null),
 	];
-}
-
-function openTruncate(code: string): Verdict[] {
-	const reason = judgeOpenTruncate(code);
-	return reason ? [{ rule: "open-truncate", command: reason.split("\n")[0], reason }] : [];
 }
 
 /**
@@ -164,7 +168,7 @@ export function onToolResult(event: Pick<ToolResultEvent, "toolCallId" | "conten
 }
 
 /** A handler error fails open: a bug here must not stop every bash and ipython call on the machine. */
-export function onToolCall(event: ToolCallEvent, ctx: Partial<Pick<ExtensionContext, "cwd" | "sessionManager">> | undefined): ToolCallEventResult | undefined {
+export async function onToolCall(event: ToolCallEvent, ctx: Partial<Pick<ExtensionContext, "cwd" | "sessionManager">> | undefined): Promise<ToolCallEventResult | undefined> {
 	let cwd = "?";
 	try {
 		if (!enabled("GLOBAL_RULES_GUARD")) return undefined;
@@ -173,7 +177,7 @@ export function onToolCall(event: ToolCallEvent, ctx: Partial<Pick<ExtensionCont
 		const input = event.input as Record<string, unknown>;
 		const text = event.toolName === "bash" ? input.command : input.code;
 		if (typeof text !== "string") return undefined;
-		const judged = event.toolName === "bash" ? judgeShellText(text, cwd) : judgeCell(text, cwd);
+		const judged = event.toolName === "bash" ? judgeShellText(text, cwd) : await judgeCell(text, cwd);
 		const sessionPath = (ctx as { rlmSessionDir?: string } | undefined)?.rlmSessionDir ?? ctx?.sessionManager?.getSessionFile?.() ?? process.env.RLM_SESSION_DIR;
 		const verdicts = applyOwnerOk(judged, text);
 		for (const v of verdicts) log("guard", `block rule=${v.rule} cwd=${cwd} :: ${v.command}`);

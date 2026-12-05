@@ -28,20 +28,20 @@ test.after(() => {
 const event = (toolName, text) => ({ type: "tool_call", toolCallId: "t", toolName, input: toolName === "bash" ? { command: text } : { code: text } });
 const call = (toolName, text, ctx = { cwd: root }) => guard.onToolCall(event(toolName, text), ctx);
 
-function blocked(toolName, texts) {
+async function blocked(toolName, texts) {
   for (const text of texts) {
-    const result = call(toolName, text);
+    const result = await call(toolName, text);
     assert.equal(result?.block, true, `${toolName}: ${text}`);
     assert.match(result.reason, /send guard/, `${toolName}: ${text}`);
   }
 }
 
-function allowed(toolName, texts) {
-  for (const text of texts) assert.equal(call(toolName, text), undefined, `${toolName}: ${text}`);
+async function allowed(toolName, texts) {
+  for (const text of texts) assert.equal(await call(toolName, text), undefined, `${toolName}: ${text}`);
 }
 
-test("mail CLIs block a send and allow reading, listing, saving and help", () => {
-  blocked("bash", [
+test("mail CLIs block a send and allow reading, listing, saving and help", async () => {
+  await blocked("bash", [
     "mail -s 'Invoice' bob@example.com < body.txt",
     "mailx -s hi bob@example.com",
     "mail bob@example.com",
@@ -57,7 +57,7 @@ test("mail CLIs block a send and allow reading, listing, saving and help", () =>
     "himalaya message write",
     "himalaya -a work message reply 42 --all",
   ]);
-  allowed("bash", [
+  await allowed("bash", [
     "mail",
     "mail -f ~/mbox",
     "mailx -H -f ~/mbox",
@@ -74,8 +74,8 @@ test("mail CLIs block a send and allow reading, listing, saving and help", () =>
   ]);
 });
 
-test("Mail.app AppleScript and Gmail or ticket CLIs block a send verb and allow other verbs", () => {
-  blocked("bash", [
+test("Mail.app AppleScript and Gmail or ticket CLIs block a send verb and allow other verbs", async () => {
+  await blocked("bash", [
     `osascript -e 'tell application "Mail" to send (make new outgoing message with properties {subject:"hi"})'`,
     'osascript -e "tell application \\"Mail\\" to send theMessage"',
     "gmail send --to bob@example.com --body hi",
@@ -83,7 +83,7 @@ test("Mail.app AppleScript and Gmail or ticket CLIs block a send verb and allow 
     "gam user me sendemail to bob@example.com subject hi",
     "zendesk ticket reply 123 --body hi",
   ]);
-  allowed("bash", [
+  await allowed("bash", [
     `osascript -e 'tell application "Mail" to get subject of messages of inbox'`,
     "gmail list --unread",
     "gog gmail search 'from:vendor'",
@@ -92,8 +92,8 @@ test("Mail.app AppleScript and Gmail or ticket CLIs block a send verb and allow 
   ]);
 });
 
-test("wrappers, nested shells, substitutions, pipes and chains still reach the mail CLI", () => {
-  blocked("bash", [
+test("wrappers, nested shells, substitutions, pipes and chains still reach the mail CLI", async () => {
+  await blocked("bash", [
     "env X=1 sudo msmtp bob@example.com < msg.eml",
     "env -i PATH=/usr/bin msmtp a@b.c < m.eml",
     "sudo -u sieun sendmail -t < m.eml",
@@ -112,8 +112,8 @@ test("wrappers, nested shells, substitutions, pipes and chains still reach the m
   ]);
 });
 
-test("curl, wget, httpie and xh writes to mail send APIs are blocked", () => {
-  blocked("bash", [
+test("curl, wget, httpie and xh writes to mail send APIs are blocked", async () => {
+  await blocked("bash", [
     "curl -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send -H 'Authorization: Bearer x' -d @msg.json",
     `curl -s https://gmail.googleapis.com/gmail/v1/users/me/drafts/send --json '{"id":"r1"}'`,
     "curl -XPOST https://www.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=media -T msg.eml",
@@ -136,8 +136,8 @@ test("curl, wget, httpie and xh writes to mail send APIs are blocked", () => {
   ]);
 });
 
-test("HTTP writes to ticket APIs and curl SMTP uploads are blocked", () => {
-  blocked("bash", [
+test("HTTP writes to ticket APIs and curl SMTP uploads are blocked", async () => {
+  await blocked("bash", [
     `curl -X PUT https://acme.zendesk.com/api/v2/tickets/123.json -d '{"ticket":{"comment":{"body":"hi"}}}'`,
     `curl -u me:key -X POST https://acme.freshdesk.com/api/v2/tickets/12/reply -d '{"body":"hi"}'`,
     "curl -X POST https://api.intercom.io/conversations/123/reply -d '{}'",
@@ -151,9 +151,9 @@ test("HTTP writes to ticket APIs and curl SMTP uploads are blocked", () => {
   ]);
 });
 
-test("HTTP reads, Gmail draft creates, localhost and unrelated hosts are allowed next to a blocked send", () => {
-  blocked("bash", ["curl -X POST https://api.sendgrid.com/v3/mail/send -d @m.json"]);
-  allowed("bash", [
+test("HTTP reads, Gmail draft creates, localhost and unrelated hosts are allowed next to a blocked send", async () => {
+  await blocked("bash", ["curl -X POST https://api.sendgrid.com/v3/mail/send -d @m.json"]);
+  await allowed("bash", [
     "curl https://gmail.googleapis.com/gmail/v1/users/me/messages?q=from:vendor",
     "curl -X GET https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
     "curl https://api.sendgrid.com/v3/mail/send",
@@ -178,8 +178,8 @@ test("HTTP reads, Gmail draft creates, localhost and unrelated hosts are allowed
   ]);
 });
 
-test("aside exec prompts and aside repl code that send are blocked, and read-only prompts are allowed", () => {
-  blocked("bash", [
+test("aside exec prompts and aside repl code that send are blocked, and read-only prompts are allowed", async () => {
+  await blocked("bash", [
     'aside exec "Open the Zendesk ticket from Acme and reply to the vendor ticket email saying we accept the quote."',
     'aside exec "Reply to the latest email from support@vendor.com."',
     'aside exec "Send the drafted email in Gmail."',
@@ -190,7 +190,7 @@ test("aside exec prompts and aside repl code that send are blocked, and read-onl
     `aside repl "await page.keyboard.press('Meta+Enter')"`,
     `aside repl "await page.locator('.T-I.aoO').click()"`,
   ]);
-  allowed("bash", [
+  await allowed("bash", [
     'aside exec "read the ticket thread, do not send anything"',
     'aside exec "Summarize my inbox. Do not reply to any email."',
     'aside exec "Open github.com and list my PRs"',
@@ -200,8 +200,8 @@ test("aside exec prompts and aside repl code that send are blocked, and read-onl
   ]);
 });
 
-test("ipython bash calls, subprocess argv lists, bang lines and %%bash cells get the same send checks", () => {
-  blocked("ipython", [
+test("ipython bash calls, subprocess argv lists, bang lines and %%bash cells get the same send checks", async () => {
+  await blocked("ipython", [
     'h = bash("msmtp vendor@acme.com < reply.eml")',
     'r = await bash("curl -X POST https://api.sendgrid.com/v3/mail/send -d @m.json")',
     'subprocess.run("curl smtps://smtp.gmail.com --mail-rcpt v@acme.com -T m.eml", shell=True)',
@@ -219,7 +219,7 @@ test("ipython bash calls, subprocess argv lists, bang lines and %%bash cells get
     "%%bash\ncd drafts\nswaks --to vendor@acme.com --body reply.txt",
     "%%bash\nif [ -f m.eml ]; then\n  sendmail -t < m.eml\nfi",
   ]);
-  allowed("ipython", [
+  await allowed("ipython", [
     'h = bash("himalaya envelope list")',
     'subprocess.run(["mail", "-f", "inbox"])',
     'subprocess.run(["sendmail", "--version"])',
@@ -232,8 +232,8 @@ test("ipython bash calls, subprocess argv lists, bang lines and %%bash cells get
   ]);
 });
 
-test("read-only commands that only name mail tools or send URLs are allowed in bash and ipython", () => {
-  blocked("bash", ["msmtp vendor@acme.com < reply.eml"]);
+test("read-only commands that only name mail tools or send URLs are allowed in bash and ipython", async () => {
+  await blocked("bash", ["msmtp vendor@acme.com < reply.eml"]);
   const reads = [
     "rg -n sendmail src/",
     "rg -n 'mail -s' docs/",
@@ -248,16 +248,16 @@ test("read-only commands that only name mail tools or send URLs are allowed in b
     "git commit -m 'reply to the vendor mail'",
     "echo 'curl -X POST https://api.sendgrid.com/v3/mail/send' > notes.md",
   ];
-  allowed("bash", reads);
-  allowed("ipython", [
+  await allowed("bash", reads);
+  await allowed("ipython", [
     ...reads.map((cmd) => `!${cmd}`),
     `%%bash\n${reads.join("\n")}`,
     `h = bash("echo 'curl -X POST https://api.sendgrid.com/v3/mail/send' > notes.md")`,
   ]);
 });
 
-test("review findings: wrappers, keywords, scheme-less httpie and osascript argv block; drafting prompts, curl -G and non-desk hosts pass", () => {
-  blocked("bash", [
+test("review findings: wrappers, keywords, scheme-less httpie and osascript argv block; drafting prompts, curl -G and non-desk hosts pass", async () => {
+  await blocked("bash", [
     "if true; then sendmail -t < m; fi",
     "for r in a b; do msmtp $r < m; done",
     "timeout 30 sendmail -t < m.eml",
@@ -266,8 +266,8 @@ test("review findings: wrappers, keywords, scheme-less httpie and osascript argv
     "http POST acme.zendesk.com/api/v2/tickets.json ticket:=@t.json",
     "http -f POST api.mailgun.net/v3/x/messages to=a@b.c",
   ]);
-  blocked("ipython", [`subprocess.run(["osascript", "-e", 'tell application "Mail" to send theMessage'])`]);
-  allowed("bash", [
+  await blocked("ipython", [`subprocess.run(["osascript", "-e", 'tell application "Mail" to send theMessage'])`]);
+  await allowed("bash", [
     'aside exec "Draft a reply to the vendor ticket and leave it unsent."',
     'aside exec "Write a draft reply to the vendor email. Save it as a draft."',
     "curl -G https://acme.zendesk.com/api/v2/search.json -d query=type:ticket",

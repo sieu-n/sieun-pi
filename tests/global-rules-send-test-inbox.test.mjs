@@ -36,33 +36,33 @@ const refused = (result, what) => {
 const TEST = '{"from":"Slack Green <noreply@slack.green>","to":["delivered@resend.dev"],"subject":"key rotation test","html":"<p>ok</p>"}';
 const REAL = '{"from":"noreply@slack.green","to":["bob@example.com"],"subject":"hi"}';
 
-test("Resend API key and domain management is no send", () => {
+test("Resend API key and domain management is no send", async () => {
   for (const [method, path] of [["POST", "/api-keys"], ["DELETE", "/api-keys/k1"], ["POST", "/domains"], ["PATCH", "/domains/d1"], ["POST", "/domains/d1/verify"], ["DELETE", "/domains/d1"]]) {
     assert.equal(send.httpSend(method, `https://api.resend.com${path}`, '{"name":"slack-green-prod","permission":"sending_access"}'), null, `${method} ${path}`);
   }
-  assert.equal(bash(`curl -X POST https://api.resend.com/api-keys -H 'Authorization: Bearer re_x' -d '{"name":"slack-green-prod"}'`), undefined);
-  assert.equal(bash("curl -X DELETE https://api.resend.com/api-keys/k1 -H 'Authorization: Bearer re_x'"), undefined);
-  assert.equal(ipython('import requests\nrequests.post("https://api.resend.com/api-keys", json={"name": "slack-green-prod"}, headers=h)'), undefined);
-  assert.equal(ipython('import requests\nrequests.patch("https://api.resend.com/domains/d1", json={"click_tracking": False}, headers=h)'), undefined);
+  assert.equal(await bash(`curl -X POST https://api.resend.com/api-keys -H 'Authorization: Bearer re_x' -d '{"name":"slack-green-prod"}'`), undefined);
+  assert.equal(await bash("curl -X DELETE https://api.resend.com/api-keys/k1 -H 'Authorization: Bearer re_x'"), undefined);
+  assert.equal(await ipython('import requests\nrequests.post("https://api.resend.com/api-keys", json={"name": "slack-green-prod"}, headers=h)'), undefined);
+  assert.equal(await ipython('import requests\nrequests.patch("https://api.resend.com/domains/d1", json={"click_tracking": False}, headers=h)'), undefined);
 });
 
-test("a send whose every to, cc and bcc recipient is at resend.dev passes, one message or a batch", () => {
+test("a send whose every to, cc and bcc recipient is at resend.dev passes, one message or a batch", async () => {
   for (const body of [
     TEST,
     '{"from":"a@slack.green","to":"delivered@resend.dev","cc":["bounced@resend.dev"],"bcc":null,"subject":"x"}',
     '{"from":"a@slack.green","to":"Delivered <delivered+rotation@resend.dev>"}',
   ]) assert.equal(send.httpSend("POST", "https://api.resend.com/emails", body), null, body);
   assert.equal(send.httpSend("POST", "https://api.resend.com/emails/batch", '[{"from":"a@slack.green","to":["delivered@resend.dev"]},{"from":"a@slack.green","to":"complained@resend.dev"}]'), null);
-  assert.equal(bash(`curl -X POST https://api.resend.com/emails -H 'Authorization: Bearer re_x' -H 'Content-Type: application/json' -d '${TEST}'`), undefined);
-  assert.equal(bash("http POST https://api.resend.com/emails to=delivered@resend.dev subject=hi"), undefined);
-  assert.equal(ipython("import requests\nrequests.post('https://api.resend.com/emails', json={'from': 'a@slack.green', 'to': ['delivered@resend.dev'], 'subject': 'x'}, headers=h)"), undefined);
-  assert.equal(ipython("import resend\nresend.Emails.send({'from': 'a@slack.green', 'to': ['delivered@resend.dev'], 'subject': 'x', 'html': 'ok'})"), undefined);
+  assert.equal(await bash(`curl -X POST https://api.resend.com/emails -H 'Authorization: Bearer re_x' -H 'Content-Type: application/json' -d '${TEST}'`), undefined);
+  assert.equal(await bash("http POST https://api.resend.com/emails to=delivered@resend.dev subject=hi"), undefined);
+  assert.equal(await ipython("import requests\nrequests.post('https://api.resend.com/emails', json={'from': 'a@slack.green', 'to': ['delivered@resend.dev'], 'subject': 'x'}, headers=h)"), undefined);
+  assert.equal(await ipython("import resend\nresend.Emails.send({'from': 'a@slack.green', 'to': ['delivered@resend.dev'], 'subject': 'x', 'html': 'ok'})"), undefined);
   const script = join(root, "rotate.mjs");
   writeFileSync(script, "import { Resend } from 'resend';\nawait new Resend(process.env.RESEND_API_KEY).emails.send({ from: 'a@slack.green', to: ['delivered@resend.dev'], subject: 'x', html: 'ok' });\n");
-  assert.equal(bash(`node ${script}`), undefined);
+  assert.equal(await bash(`node ${script}`), undefined);
 });
 
-test("a send with any recipient outside resend.dev, or one it cannot read, is still refused", () => {
+test("a send with any recipient outside resend.dev, or one it cannot read, is still refused", async () => {
   for (const body of [
     REAL,
     '{"from":"a@slack.green","to":["delivered@resend.dev","bob@example.com"]}',
@@ -74,10 +74,10 @@ test("a send with any recipient outside resend.dev, or one it cannot read, is st
   ]) refused({ block: Boolean(send.httpSend("POST", "https://api.resend.com/emails", body)), reason: "send guard" }, body);
   refused({ block: Boolean(send.httpSend("POST", "https://api.resend.com/emails/batch", '[{"to":["delivered@resend.dev"]},{"to":["bob@example.com"]}]')), reason: "send guard" }, "mixed batch");
   refused({ block: Boolean(send.httpSend("POST", "https://api.resend.com/broadcasts/b1/send", "{}")), reason: "send guard" }, "broadcast send");
-  refused(bash(`curl -X POST https://api.resend.com/emails -d '${REAL}'`), "curl real");
-  refused(bash(`curl -X POST https://api.resend.com/emails/batch -d '[{"to":["delivered@resend.dev"]},{"to":["bob@example.com"]}]'`), "curl mixed batch");
-  refused(bash("curl -X POST https://api.resend.com/emails -d @m.json"), "body from a file");
-  refused(bash("http POST https://api.resend.com/emails to=bob@example.com subject=hi"), "httpie real");
+  refused(await bash(`curl -X POST https://api.resend.com/emails -d '${REAL}'`), "curl real");
+  refused(await bash(`curl -X POST https://api.resend.com/emails/batch -d '[{"to":["delivered@resend.dev"]},{"to":["bob@example.com"]}]'`), "curl mixed batch");
+  refused(await bash("curl -X POST https://api.resend.com/emails -d @m.json"), "body from a file");
+  refused(await bash("http POST https://api.resend.com/emails to=bob@example.com subject=hi"), "httpie real");
   for (const code of [
     "import requests\nrequests.post('https://api.resend.com/emails', json={'to': ['delivered@resend.dev', who]}, headers=h)",
     "import requests\nrequests.post('https://api.resend.com/emails', json={'to': 'delivered@resend.dev' + other}, headers=h)",
@@ -86,10 +86,10 @@ test("a send with any recipient outside resend.dev, or one it cannot read, is st
     "import resend\nresend.Emails.send({'from': 'a@slack.green', 'to': ['delivered@resend.dev', 'bob@example.com']})",
     "import resend\nresend.Emails.send(params)",
     "import resend\nresend.Batch.send([{'to': ['delivered@resend.dev']}, {'to': ['bob@example.com']}])",
-  ]) refused(ipython(code), code);
+  ]) refused(await ipython(code), code);
   const script = join(root, "send.mjs");
   writeFileSync(script, "import { Resend } from 'resend';\nawait new Resend(k).batch.send([{ to: ['delivered@resend.dev'] }, { to: [customer.email] }]);\n");
-  refused(bash(`node ${script}`), "node batch with a customer");
+  refused(await bash(`node ${script}`), "node batch with a customer");
   assert.ok(send.sendTarget("https://api.sendgrid.com/v3/mail/send", '{"to":["delivered@resend.dev"]}'), "resend.dev is only Resend's test inbox");
 });
 
@@ -106,14 +106,14 @@ const READS = [
   'await fetch("https://api.resend.com/emails/abc", { method: "GET", headers });',
 ].join("\n");
 
-test("a script that writes to other hosts and only GETs from Resend passes", () => {
+test("a script that writes to other hosts and only GETs from Resend passes", async () => {
   assert.equal(send.judgeSendJs(`${CLERK_CONVEX}\n${READS}\n`), null);
   const script = join(root, "mail-check.mjs");
   writeFileSync(script, `${CLERK_CONVEX}\n${READS}\n`);
-  assert.equal(bash(`node ${script} deployed --sha 93da7ce2e`), undefined);
+  assert.equal(await bash(`node ${script} deployed --sha 93da7ce2e`), undefined);
 });
 
-test("a Resend write next to Resend reads is still refused", () => {
+test("a Resend write next to Resend reads is still refused", async () => {
   for (const code of [
     "await fetch('https://api.resend.com/emails', { method: 'POST', headers, body: JSON.stringify({ to: 'bob@example.com' }) });",
     "await new Resend(key).emails.send({ from: 'a@slack.green', to: ['bob@example.com'] });",
@@ -127,12 +127,12 @@ test("a Resend write next to Resend reads is still refused", () => {
     assert.ok(send.judgeSendJs(file), code);
     const script = join(root, "mail-send.mjs");
     writeFileSync(script, file);
-    refused(bash(`node ${script}`), code);
+    refused(await bash(`node ${script}`), code);
   }
 });
 
 // On 11-30 a devops guy job mailed Chris through POST vent.virev.ai/resend/emails, and board.sends() had no line for it, because no target named Vent.
-test("Vent's Resend and Gmail send routes are sends on prod and staging Vent, and its reads are not", () => {
+test("Vent's Resend and Gmail send routes are sends on prod and staging Vent, and its reads are not", async () => {
   for (const url of [
     "https://vent.virev.ai/resend/emails",
     "https://staging-vent.virev.ai/resend/emails/batch",
@@ -145,5 +145,5 @@ test("Vent's Resend and Gmail send routes are sends on prod and staging Vent, an
     "https://vent.virev.ai/resend/domains",
   ]) assert.equal(send.sendTarget(url, "{}"), null, url);
   assert.equal(send.sendTarget("https://vent.virev.ai/resend/emails", '{"to":["delivered@resend.dev"]}'), null, "Resend's test inbox through Vent");
-  refused(ipython("import httpx\nhttpx.post('https://vent.virev.ai/resend/emails', json=payload, headers=h)"), "python through Vent");
+  refused(await ipython("import httpx\nhttpx.post('https://vent.virev.ai/resend/emails', json=payload, headers=h)"), "python through Vent");
 });

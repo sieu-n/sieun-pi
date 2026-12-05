@@ -68,9 +68,9 @@ const OWN_KILLS = [
   "systemctl --user kill my-unit",
 ];
 
-function refused(toolName, texts) {
+async function refused(toolName, texts) {
   for (const text of texts) {
-    const result = call(toolName, text);
+    const result = await call(toolName, text);
     assert.equal(result?.block, true, `${toolName}: ${text}`);
     assert.match(result.reason, /kill guard/, `${toolName}: ${text}`);
     assert.match(result.reason, /h\.kill\(\)/);
@@ -79,23 +79,23 @@ function refused(toolName, texts) {
   }
 }
 
-function allowed(toolName, texts) {
-  for (const text of texts) assert.equal(call(toolName, text), undefined, `${toolName}: ${text}`);
+async function allowed(toolName, texts) {
+  for (const text of texts) assert.equal(await call(toolName, text), undefined, `${toolName}: ${text}`);
 }
 
 for (const platform of ["darwin", "linux"]) {
-  test(`on ${platform}, a pkill, killall or a kill fed by pgrep, pidof or ps is refused in bash and in an ipython cell`, () => {
+  test(`on ${platform}, a pkill, killall or a kill fed by pgrep, pidof or ps is refused in bash and in an ipython cell`, async () => {
     process.env.GLOBAL_RULES_PLATFORM = platform;
-    refused("bash", PATTERN_KILLS);
-    refused("ipython", PATTERN_KILLS.map(cell));
-    refused("ipython", ['import subprocess\nsubprocess.run(["pkill", "-f", "svelte-check", "-U", "501"])']);
+    await refused("bash", PATTERN_KILLS);
+    await refused("ipython", PATTERN_KILLS.map(cell));
+    await refused("ipython", ['import subprocess\nsubprocess.run(["pkill", "-f", "svelte-check", "-U", "501"])']);
   });
 
-  test(`on ${platform}, a kill of a pid or group the session holds passes`, () => {
+  test(`on ${platform}, a kill of a pid or group the session holds passes`, async () => {
     process.env.GLOBAL_RULES_PLATFORM = platform;
-    allowed("bash", OWN_KILLS);
-    allowed("ipython", OWN_KILLS.map(cell));
-    allowed("ipython", ["h = bash('npm run dev')\nh.kill()", "import os, signal\nos.kill(h.pid, signal.SIGTERM)"]);
+    await allowed("bash", OWN_KILLS);
+    await allowed("ipython", OWN_KILLS.map(cell));
+    await allowed("ipython", ["h = bash('npm run dev')\nh.kill()", "import os, signal\nos.kill(h.pid, signal.SIGTERM)"]);
   });
 }
 

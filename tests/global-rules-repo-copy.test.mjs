@@ -56,24 +56,24 @@ const FINE = [
 ];
 
 for (const platform of ["darwin", "linux"]) {
-  test(`on ${platform}, a worktree add, a local clone or an archive into a folder is refused in bash and in an ipython cell`, () => {
+  test(`on ${platform}, a worktree add, a local clone or an archive into a folder is refused in bash and in an ipython cell`, async () => {
     process.env.GLOBAL_RULES_PLATFORM = platform;
     for (const text of [...COPIES.map((t) => ["bash", t]), ...COPIES.map((t) => ["ipython", cell(t)])]) {
-      const result = call(...text);
+      const result = await call(...text);
       assert.equal(result?.block, true, text.join(": "));
       assert.match(result.reason, /repo copy guard/);
       assert.match(result.reason, /c193/);
       assert.match(result.reason, /existing checkout/);
     }
-    const argv = call("ipython", 'import subprocess\nsubprocess.run(["git", "worktree", "add", "/tmp/w", "main"])');
+    const argv = await call("ipython", 'import subprocess\nsubprocess.run(["git", "worktree", "add", "/tmp/w", "main"])');
     assert.equal(argv?.block, true);
   });
 
-  test(`on ${platform}, reading, removing and pruning worktrees and remote clones pass`, () => {
+  test(`on ${platform}, reading, removing and pruning worktrees and remote clones pass`, async () => {
     process.env.GLOBAL_RULES_PLATFORM = platform;
     for (const text of FINE) {
-      assert.equal(call("bash", text), undefined, text);
-      assert.equal(call("ipython", cell(text)), undefined, text);
+      assert.equal(await call("bash", text), undefined, text);
+      assert.equal(await call("ipython", cell(text)), undefined, text);
     }
   });
 }
@@ -97,7 +97,7 @@ test("a clone of a bare repo passes, since it has no working tree to copy, and a
 });
 
 // At 12:04Z on 10-30 a slack green guy job that the guard refused a new worktree ran `pnpm install` in an old one, and its tree held 6.6 GB.
-test("an install, build, dev server, type check or test inside an existing worktree or renamed clone is refused", () => {
+test("an install, build, dev server, type check or test inside an existing worktree or renamed clone is refused", async () => {
   const repo = join(root, "Github", "slack-green");
   const wt = join(root, "Github", "slack-green-trial-banner-checkout");
   const renamed = join(root, "Github", "slack-green-p2");
@@ -118,32 +118,32 @@ test("an install, build, dev server, type check or test inside an existing workt
     [renamed, "node node_modules/.bin/next dev"],
     [root, `bash -lc 'cd ${renamed} && yarn build'`],
   ]) {
-    const result = at(cwd, "bash", text);
+    const result = await at(cwd, "bash", text);
     assert.equal(result?.block, true, text);
     assert.match(result.reason, /runs in a copy of the repo/);
   }
-  const cellResult = at(root, "ipython", `import os\nos.chdir(${JSON.stringify(wt)})\nh = bash('pnpm install --frozen-lockfile')`);
+  const cellResult = await at(root, "ipython", `import os\nos.chdir(${JSON.stringify(wt)})\nh = bash('pnpm install --frozen-lockfile')`);
   assert.equal(cellResult?.block, true, "a cell that chdirs into the worktree");
   // On 11-03 four box-run.sh trees under ~/box-run on us-metal02 held 4 GB of node and 7.3 GB of swap running Mac jobs' Convex tests.
   const boxTree = join(root, "box-run", "mac", "tree", "convex");
   mkdirSync(boxTree, { recursive: true });
   for (const [cwd, text] of [[boxRun, "pnpm install"], [boxRun, "node node_modules/.bin/vitest run convex/a.test.ts"], [boxTree, "npx vitest run a.test.ts"],
     [root, `cd ${boxRun} && pnpm build`]]) {
-    const result = at(cwd, "bash", text);
+    const result = await at(cwd, "bash", text);
     assert.equal(result?.block, true, `${cwd}: ${text}`);
     assert.match(result.reason, /box-run/);
     assert.match(result.reason, /commit\.mjs --probe/);
   }
-  assert.equal(at(boxRun, "bash", "ls"), undefined);
+  assert.equal(await at(boxRun, "bash", "ls"), undefined);
   for (const [cwd, text] of [[repo, "pnpm install"], [repo, "npx tsc --noEmit -p ."], [wt, "git status"],
     [wt, "ls node_modules"], [wt, "cat package.json"], [root, `cd ${repo} && pnpm build`], [wt, "git worktree list"]]) {
-    assert.equal(at(cwd, "bash", text), undefined, `${cwd}: ${text}`);
+    assert.equal(await at(cwd, "bash", text), undefined, `${cwd}: ${text}`);
   }
 });
 
 // On 10-30 the guard refused Prime's only checkout on us-metal02, /home/sieun/work/prime-agent-fix-p8/repo, as "a copy of all.bundle",
 // because it was cloned from a bundle file and so was not named after its origin.
-test("the one main checkout passes wherever its origin points, and a second clone or a worktree of it is refused", () => {
+test("the one main checkout passes wherever its origin points, and a second clone or a worktree of it is refused", async () => {
   const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", ...args], { stdio: "pipe" });
   const seed = join(root, "seed", "prime");
   mkdirSync(seed, { recursive: true });
@@ -170,11 +170,11 @@ test("the one main checkout passes wherever its origin points, and a second clon
   mkdirSync(join(lone, ".git"), { recursive: true });
   writeFileSync(join(lone, ".git", "config"), '[remote "origin"]\n\turl = git@github.com:sieu-n/lone-repo.git\n');
   const at = (cwd, text) => guard.onToolCall(event("bash", text), { cwd });
-  for (const cwd of [main, lone]) assert.equal(at(cwd, "npx vitest --run test/a.test.ts"), undefined, cwd);
-  assert.equal(at(root, `cd ${main} && npx tsgo --noEmit`), undefined);
+  for (const cwd of [main, lone]) assert.equal(await at(cwd, "npx vitest --run test/a.test.ts"), undefined, cwd);
+  assert.equal(await at(root, `cd ${main} && npx tsgo --noEmit`), undefined);
   for (const [cwd, why] of [[second, /is a clone of the checkout/], [sameBundle, /the main checkout of that repo/],
     [sameRoot, /the main checkout of that repo/], [wt, /is a git worktree/]]) {
-    const result = at(cwd, "npx vitest --run test/a.test.ts");
+    const result = await at(cwd, "npx vitest --run test/a.test.ts");
     assert.equal(result?.block, true, cwd);
     assert.match(result.reason, why, cwd);
   }
@@ -182,7 +182,7 @@ test("the one main checkout passes wherever its origin points, and a second clon
 
 // On 11-02 at 21:41Z a fresh worker forked one `git rev-list` per checkout beside the one it judged, and the forks waited 9.0 s in the
 // kernel's fork lock under load 400. The root commits now stay in each checkout's .git folder, so a later process reads them without git.
-test("a checkout's saved root commits stand in for git, and a run fills them in", () => {
+test("a checkout's saved root commits stand in for git, and a run fills them in", async () => {
   const place = join(root, "roots-place");
   const main = join(place, "proj");
   const copy = join(place, "proj-renamed");
@@ -192,7 +192,7 @@ test("a checkout's saved root commits stand in for git, and a run fills them in"
     writeFileSync(join(dir, ".git", "global-rules-roots"), `${statSync(join(dir, ".git")).ino} 1111111111111111111111111111111111111111\n`);
   }
   // Neither folder is a git repo, so only the saved roots can say they share history.
-  const result = guard.onToolCall(event("bash", "pnpm test"), { cwd: copy });
+  const result = await guard.onToolCall(event("bash", "pnpm test"), { cwd: copy });
   assert.equal(result?.block, true);
   assert.match(result.reason, /proj-renamed is a copy of .*\/proj, the main checkout/);
   const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", ...args], { stdio: "pipe" });
@@ -205,7 +205,7 @@ test("a checkout's saved root commits stand in for git, and a run fills them in"
   const twin = join(root, "roots-fresh", "lib-twin");
   git("clone", "-q", "--no-local", fresh, twin);
   git("-C", twin, "remote", "set-url", "origin", "https://github.com/c/other-lib.git");
-  assert.equal(guard.onToolCall(event("bash", "pnpm test"), { cwd: twin })?.block, true);
+  assert.equal((await guard.onToolCall(event("bash", "pnpm test"), { cwd: twin }))?.block, true);
   const head = execFileSync("git", ["-C", fresh, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   for (const dir of [fresh, twin]) assert.ok(existsSync(join(dir, ".git", "global-rules-roots")), dir);
   assert.equal(execFileSync("cat", [join(twin, ".git", "global-rules-roots")], { encoding: "utf8" }).trim().split(" ")[1], head);
@@ -213,7 +213,7 @@ test("a checkout's saved root commits stand in for git, and a run fills them in"
 
 // At 21:02Z and 21:10Z on 11-03 the guard statted .git in each of the 249 folders beside /home/sieun/work/prime-agent-fix-p8/repo on every
 // tsgo and vitest call, and held a Prime worker's event loop 16.2 s and 7.7 s at box load near 300.
-test("each folder beside a checkout is statted once per host, so a later check or a new neighbor costs a few stats", () => {
+test("each folder beside a checkout is statted once per host, so a later check or a new neighbor costs a few stats", async () => {
   const place = join(root, "big-place");
   const origin = (dir, url) => {
     mkdirSync(join(dir, ".git"), { recursive: true });
@@ -231,29 +231,29 @@ test("each folder beside a checkout is statted once per host, so a later check o
   const fs = createRequire(import.meta.url)("node:fs");
   const realStat = fs.statSync;
   let stats = 0;
-  const counted = (fn) => {
+  const counted = async (fn) => {
     stats = 0;
     fs.statSync = (...args) => (stats++, realStat(...args));
     syncBuiltinESMExports();
     try {
-      return fn();
+      return await fn();
     } finally {
       fs.statSync = realStat;
       syncBuiltinESMExports();
     }
   };
-  const blocked = (cwd) => guard.onToolCall(event("bash", "pnpm test"), { cwd })?.block === true;
-  assert.equal(counted(() => blocked(copy)), true);
+  const blocked = async (cwd) => (await guard.onToolCall(event("bash", "pnpm test"), { cwd }))?.block === true;
+  assert.equal(await counted(() => blocked(copy)), true);
   assert.ok(stats >= 2000, `the first check judges every folder once: ${stats} stats`);
-  assert.equal(counted(() => blocked(copy)), true);
+  assert.equal(await counted(() => blocked(copy)), true);
   assert.ok(stats < 20, `a second check stats no neighbor: ${stats} stats`);
   mkdirSync(join(place, "new-folder"));
-  assert.equal(counted(() => blocked(copy)), true);
+  assert.equal(await counted(() => blocked(copy)), true);
   assert.ok(stats < 20, `a new neighbor costs its own stat only: ${stats} stats`);
   // git clone into lib, a folder made earlier, leaves big-place's times as they were; a command run there lists it.
   origin(lib, "https://github.com/c/lib.git");
   origin(join(place, "lib-copy"), "https://github.com/c/lib.git");
   utimesSync(join(place, "lib-copy", ".git"), old, old);
-  assert.equal(blocked(lib), false, "lib is the main checkout, named after its origin");
-  assert.equal(blocked(join(place, "lib-copy")), true);
+  assert.equal(await blocked(lib), false, "lib is the main checkout, named after its origin");
+  assert.equal(await blocked(join(place, "lib-copy")), true);
 });

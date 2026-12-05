@@ -1,9 +1,9 @@
-import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionContext, ToolCallEvent, ToolCallEventResult } from "prime-agent";
 import { contextSessionDir } from "./paths.ts";
+import { runJudge } from "./python-judge.ts";
 import { enabled, log } from "./log.ts";
 
 /*
@@ -18,26 +18,22 @@ const HINT = /session|\.prime|\.cache/;
 
 type Ctx = Partial<Pick<ExtensionContext, "cwd" | "sessionManager">> | undefined;
 
-export function judgeTool(tool: string, input: Record<string, unknown>, cwd: string, session: string): string | undefined {
+/** The refusal, or undefined when the call passes or the judge cannot run; the judge runs as an async child (python-judge.ts). */
+export async function judgeTool(tool: string, input: Record<string, unknown>, cwd: string, session: string): Promise<string | undefined> {
 	const text = tool === "bash" ? input.command : (input.path ?? input.file_path);
 	if (typeof text !== "string" || !(HINT.test(text) || HINT.test(cwd))) return undefined;
 	const request = tool === "bash" ? { tool, text, cwd, session } : { tool, path: text, cwd, session };
-	const run = spawnSync("python3", ["-B", JUDGE, "--judge"], { input: JSON.stringify(request), encoding: "utf8", env: { ...process.env, PYTHONPATH: "", RLM_SESSION_DIR: session } });
-	if (run.status !== 0) {
-		log("transcript", `judge failed, failing open :: ${run.stderr.slice(0, 500)}`);
-		return undefined;
-	}
-	const verdict = JSON.parse(run.stdout.trim().split("\n").at(-1) ?? "{}") as { refuse?: string | null };
-	return verdict.refuse ?? undefined;
+	const verdict = (await runJudge("transcript", ["-B", JUDGE, "--judge"], JSON.stringify(request), { ...process.env, PYTHONPATH: "", RLM_SESSION_DIR: session })) as { refuse?: unknown } | undefined;
+	return typeof verdict?.refuse === "string" ? verdict.refuse : undefined;
 }
 
 /** A handler error fails open, like the other guards. */
-export function onToolCall(event: ToolCallEvent, ctx: Ctx): ToolCallEventResult | undefined {
+export async function onToolCall(event: ToolCallEvent, ctx: Ctx): Promise<ToolCallEventResult | undefined> {
 	try {
 		if (!enabled("GLOBAL_RULES_GUARD") || !["read", "grep", "bash"].includes(event.toolName)) return undefined;
 		const session = contextSessionDir(ctx) ?? process.env.RLM_SESSION_DIR ?? "";
 		if (!session) return undefined;
-		const reason = judgeTool(event.toolName, event.input as Record<string, unknown>, ctx?.cwd ?? process.cwd(), session);
+		const reason = await judgeTool(event.toolName, event.input as Record<string, unknown>, ctx?.cwd ?? process.cwd(), session);
 		if (!reason) return undefined;
 		log("transcript", `block tool=${event.toolName} session=${session}`);
 		return { block: true, reason };

@@ -121,12 +121,12 @@ test("cua-driver 0.35: a run_steps batch with a Send step is refused, and run_sc
   assert.equal(cua.judgeCuaShell(`cua-driver call run_script '{"script": "return 1"}'`, bundle, () => []).length, 1);
 });
 
-test("`cua-driver call` in bash is refused unless OWNER_OK names an approved todo", () => {
+test("`cua-driver call` in bash is refused unless OWNER_OK names an approved todo", async () => {
   const send = `cua-driver call hotkey '{"pid": 4242, "keys": ["cmd", "shift", "d"]}'`;
   assert.equal(cua.judgeCuaShell(send, () => "com.apple.mail", () => []).length, 1);
   assert.equal(cua.judgeCuaShell(`cua-driver call type_text '{"pid": 4242, "text": "hi"}'`, () => "com.apple.mail", () => []).length, 0);
   assert.equal(cua.judgeCuaShell(`cua-driver call get_window_state '{"pid": 4242, "window_id": 1}'`, () => "com.apple.mail", () => []).length, 0);
-  const viaGuard = guard.onToolCall({ type: "tool_call", toolCallId: "t", toolName: "bash", input: { command: `cua-driver call invoke_menu '{"pid": 1, "path": ["Message", "Send"]}'` } }, { cwd: root });
+  const viaGuard = await guard.onToolCall({ type: "tool_call", toolCallId: "t", toolName: "bash", input: { command: `cua-driver call invoke_menu '{"pid": 1, "path": ["Message", "Send"]}'` } }, { cwd: root });
   assert.equal(viaGuard?.block, true);
 });
 

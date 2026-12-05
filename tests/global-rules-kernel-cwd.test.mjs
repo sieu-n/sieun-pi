@@ -37,10 +37,10 @@ for (const [dir, origin] of [[pi, "https://github.com/sieu-n/sieun-pi.git"], [ot
   git(dir, "remote", "add", "origin", origin);
 }
 
-const cell = (code, ctx) => guard.onToolCall({ type: "tool_call", toolCallId: "t", toolName: "ipython", input: { code } }, ctx)?.reason ?? null;
+const cell = async (code, ctx) => (await guard.onToolCall({ type: "tool_call", toolCallId: "t", toolName: "ipython", input: { code } }, ctx))?.reason ?? null;
 const ctx = (cwd, sessionFile) => ({ cwd, sessionManager: { getSessionFile: () => sessionFile } });
 
-test("os.chdir moves the cwd for the commands after it, through names, f-strings, Path and +", () => {
+test("os.chdir moves the cwd for the commands after it, through names, f-strings, Path and +", async () => {
   const cwds = (code, start = "/start") => cellSteps(code, start).map((step) => step.cwd);
   assert.deepEqual(cwds(`import os\nos.chdir('${pi}')\nr = await bash('git status')`), ["/start", pi]);
   assert.deepEqual(cwds("R = os.path.expanduser('~/x')\nos.chdir(R); bash('git log')").at(-1), join(process.env.HOME, "x"));
@@ -54,14 +54,14 @@ test("os.chdir moves the cwd for the commands after it, through names, f-strings
   assert.deepEqual(cwds(`s = "os.chdir('/nope')"  # os.chdir('/no')\nbash('git log')`), ["/start"]);
 });
 
-test("a sieun-pi rule follows an os.chdir in the cell both ways", () => {
-  assert.equal(cell("bash('git reset --hard')", ctx(root)), null);
-  assert.match(cell(`import os\nos.chdir('${pi}')\nbash('git reset --hard')`, ctx(root)) ?? "", /sieun-pi guard: `git reset --hard`/);
-  assert.match(cell("bash('git reset --hard')", ctx(pi)) ?? "", /sieun-pi guard/);
-  assert.equal(cell(`os.chdir('${other}')\nbash('git reset --hard')`, ctx(pi)), null);
-  assert.match(cell(`os.chdir('${other}')\nbash('git log')\nos.chdir('${pi}')\nbash('git reset --hard')`, ctx(root)) ?? "", /sieun-pi guard/);
-  assert.match(cell(`bash(f"cd ${pi} && git reset --hard")`, ctx(root)) ?? "", /sieun-pi guard/);
-  assert.equal(cell("bash(f'cd {T} && git reset --hard')", ctx(pi)), null);
+test("a sieun-pi rule follows an os.chdir in the cell both ways", async () => {
+  assert.equal(await cell("bash('git reset --hard')", ctx(root)), null);
+  assert.match(await cell(`import os\nos.chdir('${pi}')\nbash('git reset --hard')`, ctx(root)) ?? "", /sieun-pi guard: `git reset --hard`/);
+  assert.match(await cell("bash('git reset --hard')", ctx(pi)) ?? "", /sieun-pi guard/);
+  assert.equal(await cell(`os.chdir('${other}')\nbash('git reset --hard')`, ctx(pi)), null);
+  assert.match(await cell(`os.chdir('${other}')\nbash('git log')\nos.chdir('${pi}')\nbash('git reset --hard')`, ctx(root)) ?? "", /sieun-pi guard/);
+  assert.match(await cell(`bash(f"cd ${pi} && git reset --hard")`, ctx(root)) ?? "", /sieun-pi guard/);
+  assert.equal(await cell("bash(f'cd {T} && git reset --hard')", ctx(pi)), null);
 });
 
 test("a cell starts where the kernel reported its cwd, which kernel-cwd.py writes at load and after each os.chdir", async () => {
@@ -75,12 +75,12 @@ test("a cell starts where the kernel reported its cwd, which kernel-cwd.py write
     const report = JSON.parse(readFileSync(join(session, "kernel-cwd.json"), "utf8"));
     assert.deepEqual(report, { pid: kernel.pid, host: hostname(), cwd: pi });
     assert.equal(kernelCwd(join(session, "x.jsonl")), pi);
-    assert.match(cell("bash('git reset --hard')", ctx(root, join(session, "x.jsonl"))) ?? "", /sieun-pi guard/);
+    assert.match(await cell("bash('git reset --hard')", ctx(root, join(session, "x.jsonl"))) ?? "", /sieun-pi guard/);
   } finally {
     kernel.stdin.end();
     await new Promise((resolve) => kernel.once("exit", resolve));
   }
   // A report from a kernel that is gone is not read.
   assert.equal(kernelCwd(join(session, "x.jsonl")), null);
-  assert.equal(cell("bash('git reset --hard')", ctx(root, join(session, "x.jsonl"))), null);
+  assert.equal(await cell("bash('git reset --hard')", ctx(root, join(session, "x.jsonl"))), null);
 });

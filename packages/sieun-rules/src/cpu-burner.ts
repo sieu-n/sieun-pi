@@ -1,10 +1,7 @@
-import { spawnSync } from "node:child_process";
-import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, resolve } from "node:path";
 import type { Verdict } from "./guard.ts";
-import { log } from "./log.ts";
 import { SHELLS, effective, expandVars, lex, shellScript, stripHeredocs } from "./shell.ts";
 
 /*
@@ -151,36 +148,25 @@ export function judgeCpuBurner(text: string, cwd: string): Verdict[] {
 	return out;
 }
 
-const CELL_JUDGE = join(dirname(realpathSync(fileURLToPath(import.meta.url))), "cpu-burner-cell.py");
-
-/*
- * The texts a cell runs, as cpu-burner-cell.py reads them with Python's ast, or null when the cell does not parse or the judge fails. On
- * 12-05 agent factory's cell that only passed a report quoting a loop to agent_message.send was refused, because this judge read the whole
- * cell text.
- */
-function cellTexts(code: string): string[] | null {
-	const run = spawnSync("python3", ["-I", "-S", "-B", CELL_JUDGE], { input: code, encoding: "utf8", timeout: 10000 });
-	if (run.status !== 0) {
-		log("cpu-burner", `cell judge failed, judging the whole cell :: ${(run.stderr ?? String(run.error)).slice(0, 500)}`);
-		return null;
-	}
-	const parsed = JSON.parse(run.stdout.trim().split("\n").at(-1) ?? "{}") as { texts?: unknown };
-	return Array.isArray(parsed.texts) ? parsed.texts.filter((t): t is string => typeof t === "string") : null;
-}
-
 /**
- * A busy loop an ipython cell runs: in a command it passes to bash(), a subprocess call or os.system, in a string it writes to a script
- * file, in exec() or in its own code. A loop quoted in a message, a wiki page, a print or a plain variable passes. A cell that does not
- * parse is judged on its whole text. The kernel half judges each command again as it runs, with the script files it names.
+ * The busy loop an ipython cell runs: in a command it passes to bash(), a subprocess call or os.system, in a string it writes to a script
+ * file, in exec() or in its own code. `loop` is busyLoop over the whole cell (cellLoop), and `texts` the texts the cell runs as
+ * cpu-burner-cell.py reads them through cell-judge.ts, or null when the cell does not parse or the judge fails, and then the whole cell is
+ * judged. A loop quoted in a message, a wiki page, a print or a plain variable passes. On 12-05 agent factory's cell that only passed a
+ * report quoting a loop to agent_message.send was refused, because the judge read the whole cell text. The kernel half judges each
+ * command again as it runs, with the script files it names.
  */
-export function judgeCpuBurnerCell(code: string): Verdict[] {
-	const loop = busyLoop(code.replace(/\\[nrt]/g, "\n"));
+export function judgeCpuBurnerCell(loop: string | null, texts: string[] | null): Verdict[] {
 	if (!loop) return [];
-	const texts = cellTexts(code);
 	if (texts === null) return [verdict(loop)];
 	for (const text of texts) {
 		const found = busyLoop(text);
 		if (found) return [verdict(found)];
 	}
 	return [];
+}
+
+/** The busy loop anywhere in a cell's text, which decides whether cpu-burner-cell.py has to read the cell. */
+export function cellLoop(code: string): string | null {
+	return busyLoop(code.replace(/\\[nrt]/g, "\n"));
 }

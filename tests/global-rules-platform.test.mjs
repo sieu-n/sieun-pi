@@ -57,25 +57,25 @@ const PASSES = [
   "echo https://www.tiktok.com/@u",
 ];
 
-test("a shell fetcher aimed at a platform host is refused in a bash call and in an ipython cell, naming c230 and the crawler API", () => {
+test("a shell fetcher aimed at a platform host is refused in a bash call and in an ipython cell, naming c230 and the crawler API", async () => {
   for (const command of REFUSED) {
     for (const [tool, text] of [["bash", command], ["ipython", cell(command)]]) {
-      const verdict = call(tool, text);
+      const verdict = await call(tool, text);
       assert.equal(verdict?.block, true, `${tool}: ${command}`);
       assert.match(verdict.reason, /c230[\s\S]*crawler\.virev\.ai\/api\/live/, command);
     }
   }
 });
 
-test("CDN media, company sites, proxied reads, the crawler API and commands that only name a URL pass", () => {
+test("CDN media, company sites, proxied reads, the crawler API and commands that only name a URL pass", async () => {
   for (const command of PASSES) {
     assert.deepEqual(platform.judgePlatform(command), [], command);
-    assert.equal(call("bash", command), undefined, command);
+    assert.equal(await call("bash", command), undefined, command);
   }
 });
 
-test("an OWNER_OK token does not lift the platform rule", () => {
-  const verdict = call("bash", "OWNER_OK=chat/t1 yt-dlp https://www.youtube.com/watch?v=x");
+test("an OWNER_OK token does not lift the platform rule", async () => {
+  const verdict = await call("bash", "OWNER_OK=chat/t1 yt-dlp https://www.youtube.com/watch?v=x");
   assert.equal(verdict?.block, true);
 });
 

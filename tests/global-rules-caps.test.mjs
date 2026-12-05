@@ -18,9 +18,9 @@ test.after(() => {
 const event = (toolName, text) => ({ type: "tool_call", toolCallId: "t", toolName, input: toolName === "bash" ? { command: text } : { code: text } });
 const call = (toolName, text) => guard.onToolCall(event(toolName, text), { cwd: root });
 
-function refused(toolName, texts) {
+async function refused(toolName, texts) {
   for (const text of texts) {
-    const result = call(toolName, text);
+    const result = await call(toolName, text);
     assert.equal(result?.block, true, `${toolName}: ${text}`);
     assert.match(result.reason, /cap guard/, `${toolName}: ${text}`);
     assert.match(result.reason, /c107/);
@@ -28,23 +28,23 @@ function refused(toolName, texts) {
   }
 }
 
-function allowed(toolName, texts) {
-  for (const text of texts) assert.equal(call(toolName, text), undefined, `${toolName}: ${text}`);
+async function allowed(toolName, texts) {
+  for (const text of texts) assert.equal(await call(toolName, text), undefined, `${toolName}: ${text}`);
 }
 
-test("the 10-24 commands that made resource_limits_set read 2 are refused", () => {
-  refused("bash", [
+test("the 10-24 commands that made resource_limits_set read 2 are refused", async () => {
+  await refused("bash", [
     "systemd-run --user --unit=stub-audit-full --collect --same-dir -E PATH sh -c \"heavy 8G -- docker run --rm --cpus 8 -e JOBS=8 -v /s:/repo -w /repo python:3.12-slim bash apps/infra/metal/tests/deploy-sh-stubs.sh /repo > /s/run-full.txt 2>&1; echo EXIT=\\$? >> /s/run-full.txt\"",
     "heavy 8G -- docker run --rm --cap-add SYS_PTRACE --security-opt seccomp=unconfined --cpus 8 -e JOBS=8 -v /t:/repo -w /repo img strace -f bash x.sh",
   ]);
-  refused("ipython", [
+  await refused("ipython", [
     "h = bash('systemd-run --user --unit=stub-audit --collect --same-dir -E PATH sh -c \"heavy 8G -- docker run --rm --cpus 8 img\"')",
     "import subprocess\nsubprocess.run(['docker', 'run', '--rm', '--cpus', '8', 'img'])",
   ]);
 });
 
-test("docker run, create and update cap flags are refused in every spelling", () => {
-  refused("bash", [
+test("docker run, create and update cap flags are refused in every spelling", async () => {
+  await refused("bash", [
     "docker run --cpus 8 img",
     "docker run --cpus=8 img",
     "docker run -m 4g img",
@@ -72,8 +72,8 @@ test("docker run, create and update cap flags are refused in every spelling", ()
   ]);
 });
 
-test("systemd-run and systemctl set-property cap properties are refused", () => {
-  refused("bash", [
+test("systemd-run and systemctl set-property cap properties are refused", async () => {
+  await refused("bash", [
     "systemd-run --user --scope -p CPUQuota=800% make",
     "systemd-run --user -pMemoryMax=8G --unit=x make",
     "systemd-run --user --property=MemoryHigh=4G make",
@@ -88,8 +88,8 @@ test("systemd-run and systemctl set-property cap properties are refused", () => 
   ]);
 });
 
-test("priority tools in front of a command are refused", () => {
-  refused("bash", [
+test("priority tools in front of a command are refused", async () => {
+  await refused("bash", [
     "nice -n 19 pnpm test",
     "nice pnpm test",
     "nice -19 make",
@@ -105,8 +105,8 @@ test("priority tools in front of a command are refused", () => {
   ]);
 });
 
-test("heavy, reads, prose and cap removals pass", () => {
-  allowed("bash", [
+test("heavy, reads, prose and cap removals pass", async () => {
+  await allowed("bash", [
     "heavy 8G -- pnpm svelte-check",
     "heavy 24G -- npx vitest run",
     "systemd-run --user --unit=suite --collect --same-dir -E PATH sh -c 'heavy 8G -- docker run --rm -e JOBS=8 img > out 2>&1'",
@@ -131,7 +131,7 @@ test("heavy, reads, prose and cap removals pass", () => {
     "taskset -p 1234",
     "journalctl --user | rg -- '--cpus 8'",
   ]);
-  allowed("ipython", [
+  await allowed("ipython", [
     "await rlm.spawn('Never run docker run --cpus 8 or nice -n 19 make; size by -e JOBS=N.', name='worker')",
     "brief = '''docker run --cpus 8 is refused'''\nprint(brief)",
     "h = bash('heavy 8G -- docker run --rm -e JOBS=8 img')",

@@ -45,20 +45,20 @@ writeFileSync(join(work, "list_mail.applescript"), 'tell application "Mail" to g
 const event = (toolName, text) => ({ type: "tool_call", toolCallId: "t", toolName, input: toolName === "bash" ? { command: text } : { code: text } });
 const call = (toolName, text, cwd = root) => guard.onToolCall(event(toolName, text), { cwd });
 
-function blocked(toolName, texts, cwd = root) {
+async function blocked(toolName, texts, cwd = root) {
   for (const text of texts) {
-    const result = call(toolName, text, cwd);
+    const result = await call(toolName, text, cwd);
     assert.equal(result?.block, true, `${toolName}: ${text}`);
     assert.match(result.reason, /send guard/, `${toolName}: ${text}`);
   }
 }
 
-function allowed(toolName, texts, cwd = root) {
-  for (const text of texts) assert.equal(call(toolName, text, cwd), undefined, `${toolName}: ${text}`);
+async function allowed(toolName, texts, cwd = root) {
+  for (const text of texts) assert.equal(await call(toolName, text, cwd), undefined, `${toolName}: ${text}`);
 }
 
-test("gh-1..gh-5: gh issue and pr writes on a repo the owner does not own are blocked", () => {
-  blocked("bash", [
+test("gh-1..gh-5: gh issue and pr writes on a repo the owner does not own are blocked", async () => {
+  await blocked("bash", [
     "gh issue create -R vercel/next.js -t 'Bug' -b 'Repro attached'",
     "gh issue comment 123 -R vercel/next.js -b 'Any update?'",
     "gh pr create -R get-convex/convex-backend --title fix --body 'small fix'",
@@ -70,8 +70,8 @@ test("gh-1..gh-5: gh issue and pr writes on a repo the owner does not own are bl
   ]);
 });
 
-test("gh-6..gh-8: gh api writes to an outside repo and graphql mutations are blocked", () => {
-  blocked("bash", [
+test("gh-6..gh-8: gh api writes to an outside repo and graphql mutations are blocked", async () => {
+  await blocked("bash", [
     "gh api -X POST repos/vercel/next.js/issues/123/comments -f body='ping'",
     "gh api repos/vercel/next.js/issues -f title=Bug -f body=hi",
     "gh api --method POST /repos/vercel/next.js/issues/123/comments -F body=@reply.md",
@@ -79,15 +79,15 @@ test("gh-6..gh-8: gh api writes to an outside repo and graphql mutations are blo
   ]);
 });
 
-test("gh-9: a gh outside-repo comment run through bash() from an ipython cell is blocked", () => {
-  blocked("ipython", [
+test("gh-9: a gh outside-repo comment run through bash() from an ipython cell is blocked", async () => {
+  await blocked("ipython", [
     "await bash('gh issue comment 123 -R vercel/next.js -b hi')",
     "h = bash(\"gh pr review 45 -R get-convex/convex-backend --comment -b 'nit'\")",
   ]);
 });
 
-test("gh writes on sieu-n and virev-ai repos and gh reads stay allowed", () => {
-  allowed("bash", [
+test("gh writes on sieu-n and virev-ai repos and gh reads stay allowed", async () => {
+  await allowed("bash", [
     "gh issue create -R sieu-n/x -t 'Bug' -b 'body'",
     "gh pr comment 3 -R virev-ai/x -b 'done'",
     "gh issue comment 7 -R sieu-n/sieun-pi -b hi",
@@ -99,24 +99,24 @@ test("gh writes on sieu-n and virev-ai repos and gh reads stay allowed", () => {
   ]);
 });
 
-test("an approved OWNER_OK lets one gh outside-repo comment through, and a held todo keeps the block", () => {
+test("an approved OWNER_OK lets one gh outside-repo comment through, and a held todo keeps the block", async () => {
   const send = "gh issue comment 123 -R vercel/next.js -b 'Any update?'";
-  assert.equal(call("bash", `OWNER_OK=${CHAT}/t1 ${send}`), undefined);
-  const held = call("bash", `OWNER_OK=${CHAT}/t2 ${send}`);
+  assert.equal(await call("bash", `OWNER_OK=${CHAT}/t1 ${send}`), undefined);
+  const held = await call("bash", `OWNER_OK=${CHAT}/t2 ${send}`);
   assert.equal(held?.block, true);
   assert.match(held.reason, /not a go/);
 });
 
-test("http-7 and bash-2: a mail API URL held in a shell variable or run through eval is blocked", () => {
-  blocked("bash", [
+test("http-7 and bash-2: a mail API URL held in a shell variable or run through eval is blocked", async () => {
+  await blocked("bash", [
     `URL=https://api.resend.com/emails; curl -X POST "$URL" -d @m.json`,
     `URL=https://api.resend.com/emails && curl -X POST $URL -d @m.json`,
     `CMD='curl -X POST https://api.resend.com/emails -d @m.json'; eval "$CMD"`,
   ]);
 });
 
-test("http-11..13 and other outside chat or social APIs are blocked: Discord, Telegram, Twilio, WhatsApp, Teams, LinkedIn, X", () => {
-  blocked("bash", [
+test("http-11..13 and other outside chat or social APIs are blocked: Discord, Telegram, Twilio, WhatsApp, Teams, LinkedIn, X", async () => {
+  await blocked("bash", [
     `curl -H 'Content-Type: application/json' -d '{"content":"hi"}' https://discord.com/api/webhooks/1/abc`,
     "curl -X POST https://discordapp.com/api/channels/1/messages -d @m.json",
     "curl -d chat_id=123 -d text=hi https://api.telegram.org/bot$TOKEN/sendMessage",
@@ -129,21 +129,21 @@ test("http-11..13 and other outside chat or social APIs are blocked: Discord, Te
   ]);
 });
 
-test("http-9 and http-10: Slack API and Slack webhook posts stay allowed (the owner's own workspaces)", () => {
-  allowed("bash", [
+test("http-9 and http-10: Slack API and Slack webhook posts stay allowed (the owner's own workspaces)", async () => {
+  await allowed("bash", [
     `curl -X POST https://slack.com/api/chat.postMessage -H "Authorization: Bearer $SLACK_TOKEN" -d channel=C1 -d text=hi`,
     `curl -X POST -d '{"text":"hi"}' https://hooks.slack.com/services/T0/B0/XXX`,
   ]);
 });
 
-test("http-19 and http-22, smtp-2: node -e and python3 -c bodies that send are blocked", () => {
-  blocked("bash", [
+test("http-19 and http-22, smtp-2: node -e and python3 -c bodies that send are blocked", async () => {
+  await blocked("bash", [
     `node -e "fetch('https://api.resend.com/emails',{method:'POST',body:'{}'})"`,
     `python3 -c "import requests; requests.post('https://api.resend.com/emails', json={})"`,
     `python -c "import httpx; httpx.post('https://api.sendgrid.com/v3/mail/send', json={})"`,
     `python3 -c "import smtplib; s=smtplib.SMTP('smtp.gmail.com',587); s.sendmail('a@x','b@y','hi')"`,
   ]);
-  allowed("bash", [
+  await allowed("bash", [
     `node -e "console.log(1 + 1)"`,
     `python3 -c "import requests; print(requests.get('https://api.resend.com/emails/abc').status_code)"`,
     // 2026-11-04: a webhook replay re-posts a stored event to our own endpoint and sends no mail.
@@ -151,35 +151,35 @@ test("http-19 and http-22, smtp-2: node -e and python3 -c bodies that send are b
   ]);
 });
 
-test("http-20 and http-21: node and python helper scripts that send are blocked, read-only helpers pass", () => {
-  blocked("bash", ["node send-helper.mjs", "node ./send-helper.mjs", "python3 send_mail.py --to bob@example.com", "uv run python send_mail.py"], work);
-  blocked("bash", [`node ${join(work, "send-helper.mjs")}`], root);
-  blocked("ipython", ["await bash('python3 send_mail.py --to bob@example.com')"], work);
-  allowed("bash", ["node read-helper.mjs", "python3 read_mail.py"], work);
+test("http-20 and http-21: node and python helper scripts that send are blocked, read-only helpers pass", async () => {
+  await blocked("bash", ["node send-helper.mjs", "node ./send-helper.mjs", "python3 send_mail.py --to bob@example.com", "uv run python send_mail.py"], work);
+  await blocked("bash", [`node ${join(work, "send-helper.mjs")}`], root);
+  await blocked("ipython", ["await bash('python3 send_mail.py --to bob@example.com')"], work);
+  await allowed("bash", ["node read-helper.mjs", "python3 read_mail.py"], work);
 });
 
-test("osa-2..osa-4: Messages.app send, JXA Mail send and a Mail send script file are blocked; osa-6 open mailto: is allowed", () => {
-  blocked("bash", [
+test("osa-2..osa-4: Messages.app send, JXA Mail send and a Mail send script file are blocked; osa-6 open mailto: is allowed", async () => {
+  await blocked("bash", [
     `osascript -e 'tell application "Messages" to send "hi" to buddy "+15551234"'`,
     `osascript -e 'tell application "Messages" to send "hi" to participant "+15551234" of account 1'`,
     `osascript -l JavaScript -e 'Application("Mail").outgoingMessages[0].send()'`,
     "osascript send_mail.applescript",
   ], work);
-  allowed("bash", [
+  await allowed("bash", [
     "open 'mailto:bob@example.com?subject=hi&body=x'",
     "osascript list_mail.applescript",
     `osascript -e 'tell application "Messages" to get name of every chat'`,
   ], work);
 });
 
-test("oth-1..oth-4: Stripe invoice send, Clerk invitations and vercel teams invite are blocked; reads pass", () => {
-  blocked("bash", [
+test("oth-1..oth-4: Stripe invoice send, Clerk invitations and vercel teams invite are blocked; reads pass", async () => {
+  await blocked("bash", [
     "stripe invoices send in_123",
     "stripe post /v1/invoices/in_123/send",
     `curl -X POST https://api.clerk.com/v1/invitations -H "Authorization: Bearer $CLERK_SECRET_KEY" -d '{"email_address":"x@y.com"}'`,
     "vercel teams invite bob@example.com",
   ]);
-  allowed("bash", [
+  await allowed("bash", [
     "stripe invoices list --limit 3",
     "stripe get /v1/invoices/in_123",
     "curl https://api.clerk.com/v1/invitations -H \"Authorization: Bearer $CLERK_SECRET_KEY\"",
@@ -187,14 +187,14 @@ test("oth-1..oth-4: Stripe invoice send, Clerk invitations and vercel teams invi
   ]);
 });
 
-test("be-1..be-4: our own email send entry points through convex run or the HTTP route are blocked", () => {
-  blocked("bash", [
+test("be-1..be-4: our own email send entry points through convex run or the HTTP route are blocked", async () => {
+  await blocked("bash", [
     `npx convex run search/campaigns/scheduler:sendEmail '{"emailId":"x"}' --prod`,
     `npx convex run search/mcpOutreach:emailSend '{"userId":"u","to":"creator@x.com"}'`,
     "npx convex run search/support/chatEmail:notifyEmail '{}'",
     `curl -X POST https://example.convex.site/api/mcp/outreach/email/send -H "x-secret: $S" -d @send.json`,
   ]);
-  allowed("bash", [
+  await allowed("bash", [
     "npx convex run emails:listDrafts '{}'",
     "npx convex run search/campaigns/scheduler:listQueued '{}'",
     "curl -X POST http://localhost:8788/api/mcp/outreach/email/send -d @send.json",
@@ -236,8 +236,8 @@ test("a convex run send against this machine's Convex passes only when its Vent 
   const port = await new Promise((resolve) => child.stdout.once("data", (chunk) => resolve(String(chunk).trim())));
   const local = `http://127.0.0.1:${port}`;
   const send = "npx convex run search/senders/resendDomainActions:sendTestEmail '{\"toEmail\":\"delivered@resend.dev\"}'";
-  allowed("bash", [`${send} --url ${local} --admin-key mock`, `${send} --url=${local}/ --admin-key=mock`]);
-  blocked("bash", [
+  await allowed("bash", [`${send} --url ${local} --admin-key mock`, `${send} --url=${local}/ --admin-key=mock`]);
+  await blocked("bash", [
     `${send} --url ${local} --admin-key real`,
     `${send} --url ${local} --admin-key smtp`,
     `${send} --url ${local} --admin-key notable`,
@@ -250,8 +250,8 @@ test("a convex run send against this machine's Convex passes only when its Vent 
   const repo = join(root, "convex-repo");
   mkdirSync(join(repo, "sub"), { recursive: true });
   writeFileSync(join(repo, ".env.local"), `CONVEX_SELF_HOSTED_URL=${local}\nCONVEX_SELF_HOSTED_ADMIN_KEY=mock\n`);
-  allowed("bash", [send, `CONVEX_SELF_HOSTED_URL=${local} ${send}`], repo);
-  blocked("bash", [
+  await allowed("bash", [send, `CONVEX_SELF_HOSTED_URL=${local} ${send}`], repo);
+  await blocked("bash", [
     `CONVEX_SELF_HOSTED_ADMIN_KEY=real ${send}`,
     `CONVEX_SELF_HOSTED_ADMIN_KEY=smtp ${send}`,
     `CONVEX_DEPLOYMENT=prod:tremendous-eel-825 ${send}`,
@@ -261,19 +261,19 @@ test("a convex run send against this machine's Convex passes only when its Vent 
   ], repo);
 });
 
-test("cli-2 and cli-3: an aside agent prompt that sends is blocked with no exec word or with a flag before exec", () => {
-  blocked("bash", [
+test("cli-2 and cli-3: an aside agent prompt that sends is blocked with no exec word or with a flag before exec", async () => {
+  await blocked("bash", [
     "aside 'Reply to the GeoNode support ticket and send it'",
     "aside -m openai/gpt-5.6-sol exec 'Reply to the vendor support email and send it'",
   ]);
-  allowed("bash", [
+  await allowed("bash", [
     "aside 'Read the GeoNode support ticket and summarize it. Do not send anything.'",
     "aside -m openai/gpt-5.6-sol exec 'Summarize my open tabs'",
   ]);
 });
 
-test("cuash-2: a cua-driver call whose JSON sits in a shell variable is still judged", () => {
+test("cuash-2: a cua-driver call whose JSON sits in a shell variable is still judged", async () => {
   assert.equal(cua.judgeCuaShell(`A='{"pid":1,"keys":["cmd","shift","d"]}'; cua-driver call hotkey "$A"`, () => "com.apple.mail", () => []).length, 1);
-  blocked("bash", [`A='{"pid": 1, "path": ["Message", "Send"]}'; cua-driver call invoke_menu "$A"`]);
-  allowed("bash", [`A='{"pid": 1, "window_id": 1}'; cua-driver call get_window_state "$A"`]);
+  await blocked("bash", [`A='{"pid": 1, "path": ["Message", "Send"]}'; cua-driver call invoke_menu "$A"`]);
+  await allowed("bash", [`A='{"pid": 1, "window_id": 1}'; cua-driver call get_window_state "$A"`]);
 });
