@@ -153,6 +153,35 @@ class WikiSkillTests(unittest.TestCase):
             self.assertEqual(refused.exception.status, 422)
             self.assertIn("wiki.read(path, html=True)", str(refused.exception))
 
+    def test_the_first_core_write_prints_what_the_core_wiki_holds_once_and_refuses_nothing(self):
+        with self.env(RLM_SESSION_DIR=self.tmp.name, WIKI_AUTHOR="prime job check"), patch("builtins.print") as printed:
+            wiki = load_wiki()
+            self.assertTrue(wiki.__doc__.splitlines()[2].startswith("The core wiki (apps/"))
+            for call in (wiki.write, wiki.edit, wiki.put, wiki.publish):
+                self.assertTrue(call.__doc__.startswith("The core wiki (apps/"), call.__name__)
+            wiki.workspace("Check the skill")
+            own = wiki.write("plan.html", "<h1>Plan</h1>")
+            first = wiki.write("apps/x/a.html", "<h1>A</h1>")
+            second = wiki.publish("apps/x/b.html", "<h1>B</h1>")
+        self.assertNotIn("core_wiki", own)
+        self.assertEqual(first["core_wiki"], f"{wiki.CORE_RULE}\n{wiki.CORE_MOVE}")
+        self.assertIn("wiki.move(path, ", wiki.CORE_MOVE)
+        self.assertNotIn("core_wiki", second)
+        self.assertEqual([c.args for c in printed.call_args_list], [(first["core_wiki"],)])
+        self.assertIn("SKILL.md rule 3", wiki.CORE_RULE)
+        with self.env(RLM_SESSION_DIR=self.tmp.name, WIKI_AUTHOR="prime job check"), patch("builtins.print"):
+            wiki = load_wiki()
+            with self.assertRaises(wiki.WikiError) as refused:
+                wiki.edit("domains/x/a.html", [("missing", "b")])
+        self.assertIn(wiki.CORE_RULE, str(refused.exception))
+        self.assertNotIn(wiki.CORE_MOVE, str(refused.exception))
+        with self.env(RLM_SESSION_DIR=self.tmp.name, WIKI_AUTHOR="prime job check"):
+            wiki = load_wiki()
+            moved = wiki.move("apps/x/a.html", "agents/vent/notes/a.html")
+        self.assertEqual((FakeChat.calls[-1]["path"], json.loads(FakeChat.calls[-1]["body"])),
+                         ("/wiki/api/agent/move", {"path": "apps/x/a.html", "to": "agents/vent/notes/a.html", "author": "prime job check"}))
+        self.assertEqual(moved["path"], "agents/vent/notes/a.html")
+
     def test_a_disk_prefixed_path_is_refused(self):
         with self.env(RLM_SESSION_DIR=self.tmp.name):
             wiki = load_wiki()

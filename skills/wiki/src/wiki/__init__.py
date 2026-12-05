@@ -1,5 +1,8 @@
 """Read and write the wiki on :5184 from a kernel: a job's workspace folder, its log, its pages and files, and curated pages.
 
+The core wiki (apps/, domains/, projects/, experiments/) holds only how a system works now, a decision, a runbook or an index.
+A one-off study, survey, answer to one question, job report or plan stays in your job folder or agents/<you>/notes/ (SKILL.md rule 3).
+
 The wiki engine is sieun-pi apps/wiki (the container box-sieun-pi-wiki-1 on us-metal02), and the apps/chat server on :5184 fronts it at /wiki. In a
 pi-host thread's kernel (PI_HOST_THREAD set, or RLM_SESSION_DIR named <thread>-<n>) every call names the conversation in x-pi-conversation,
 so the server stamps the agent, the conversation, the parent and the host, and the agent never types its identity. A Prime session has no
@@ -21,13 +24,20 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-__all__ = ["Workspace", "workspace", "write", "edit", "put", "log", "close", "publish", "search", "read", "supersede", "WikiError"]
+__all__ = ["Workspace", "workspace", "write", "edit", "put", "log", "close", "publish", "search", "read", "supersede", "move", "WikiError"]
 
 SPACES = ("sessions", "agents", "apps", "domains", "projects", "experiments", "archive")
 # The wiki home page, which only a rooted name reaches: on 2026-11-14 at 23:40Z a job's write("index.html") meant its own
 # folder and replaced the home page, because a bare "index.html" was read as the home path.
 HOME = "index.html"
 ROOTS = (*SPACES, "@code")
+CORE = ("apps", "domains", "projects", "experiments")
+CORE_RULE = ("The core wiki (apps/, domains/, projects/, experiments/) holds only how a system works now, a decision, a runbook or an index.\n"
+             "A one-off study, survey, answer to one question, job report or plan stays in your job folder or agents/<you>/notes/ (SKILL.md rule 3).")
+"""Printed once per process with the first write into the core wiki, because in the 7 days to 2026-12-04 103 of 152 page writers wrote
+with no read of SKILL.md, most after only dir(wiki) or a docstring, and the core wiki gathered one-off pages (owner, c283)."""
+CORE_MOVE = "If the page you just wrote is such a one-off, move it with wiki.move(path, \"agents/<you>/notes/<name>.html\"); its old path redirects."
+_CORE_SHOWN: list[bool] = []
 PUBLIC = "https://us-metal02-dev.tail0c093d.ts.net:5184/wiki"
 _CONVERSATION = re.compile(r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-(\d+)$", re.I)
 _SLUG = re.compile(r"[^a-z0-9]+")
@@ -310,10 +320,29 @@ def _page_write(path: str, content: str, summary: str | None, author: str | None
     return _call("POST", "/wiki/api/agent/page", body)
 
 
+def _core_note(path: str, landed: bool = True) -> str | None:
+    """CORE_RULE, printed and returned with the first write of this process into the core wiki, plus CORE_MOVE when the write landed,
+    else None. It refuses nothing."""
+    if path.split("/")[0] not in CORE or _CORE_SHOWN:
+        return None
+    _CORE_SHOWN.append(True)
+    note = f"{CORE_RULE}\n{CORE_MOVE}" if landed else CORE_RULE
+    print(note)
+    return note
+
+
+def _note_error(error: WikiError, path: str) -> None:
+    note = _core_note(path, landed=False)
+    if note:
+        error.args = (f"{error.args[0]}\n{note}",)
+
+
 def write(name: str, content: str, *, summary: str | None = None, markdown: bool = False, base_version: int | None = None,
           author: str | None = None, again: str | None = None) -> dict:
-    """Create or replace a page in the workspace (`plan.html`), or at a full wiki path; the gates' 422 comes back as WikiError.
+    """The core wiki (apps/, domains/, projects/, experiments/) holds only how a system works now, a decision, a runbook or an index.
+    A one-off study, survey, answer to one question, job report or plan stays in your job folder or agents/<you>/notes/ (SKILL.md rule 3).
 
+    Create or replace a page in the workspace (`plan.html`), or at a full wiki path; the gates' 422 comes back as WikiError.
     A page this process read goes back with the version that read saw as its base, so a change saved since answers 409; pass
     base_version to choose the base yourself. A second `wiki-dream:` write of one page from this process needs again='<reason>'.
     """
@@ -323,14 +352,20 @@ def write(name: str, content: str, *, summary: str | None = None, markdown: bool
         got = _page_write(path, content, summary, author, markdown, _base(path, base_version))
     except WikiError as error:
         _explain(error, path)
+        _note_error(error, path)
         raise
     _remember(path, got, summary)
-    return {**got, "path": path, "url": _url(path)} if isinstance(got, dict) else got
+    note = _core_note(path)
+    return {**got, "path": path, "url": _url(path), **({"core_wiki": note} if note else {})} if isinstance(got, dict) else got
 
 
 def edit(name: str, edits, *, summary: str | None = None, base_version: int | None = None, author: str | None = None,
          again: str | None = None) -> dict:
-    """Exact-string edits to a page: [(old, new), ...] or [{old_string, new_string, replace_all?}]; base_version and again work as in write."""
+    """The core wiki (apps/, domains/, projects/, experiments/) holds only how a system works now, a decision, a runbook or an index.
+    A one-off study, survey, answer to one question, job report or plan stays in your job folder or agents/<you>/notes/ (SKILL.md rule 3).
+
+    Exact-string edits to a page: [(old, new), ...] or [{old_string, new_string, replace_all?}]; base_version and again work as in write.
+    """
     path = _path(name)
     summary = _dream_summary(path, summary, again)
     rows = [e if isinstance(e, dict) else {"old_string": e[0], "new_string": e[1]} for e in edits]
@@ -346,13 +381,20 @@ def edit(name: str, edits, *, summary: str | None = None, base_version: int | No
             error.args = (f"{error.args[0]} Copy old strings from wiki.read(path, html=True), the stored HTML with its "
                           "<!--wiki {json}--> header; the default markdown view shows that header as YAML.",)
         _explain(error, path)
+        _note_error(error, path)
         raise
     _remember(path, got, summary)
-    return {**got, "path": path, "url": _url(path)}
+    note = _core_note(path)
+    return {**got, "path": path, "url": _url(path), **({"core_wiki": note} if note else {})}
 
 
 def put(name: str, file: str | os.PathLike) -> dict:
-    """Upload a file that is not a page (a screenshot, data, a script, a log) into the workspace or at a full path."""
+    """The core wiki (apps/, domains/, projects/, experiments/) holds only how a system works now, a decision, a runbook or an index.
+    A one-off study, survey, answer to one question, job report or plan stays in your job folder or agents/<you>/notes/ (SKILL.md rule 3).
+
+    Upload a file that is not a page (a screenshot, data, a script, a log) into the workspace or at a full path. A core folder holds
+    only a file a current page shows or reads.
+    """
     path = _path(name)
     source = Path(file).expanduser()
     boundary = uuid.uuid4().hex
@@ -360,8 +402,13 @@ def put(name: str, file: str | os.PathLike) -> dict:
     body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\n{path}\r\n"
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{source.name}\"\r\n"
             f"Content-Type: {kind}\r\n\r\n").encode() + source.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
-    got = _call("POST", "/wiki/api/agent/assets", raw=body, content_type=f"multipart/form-data; boundary={boundary}")
-    return {**got, "path": path, "url": _url(path)}
+    try:
+        got = _call("POST", "/wiki/api/agent/assets", raw=body, content_type=f"multipart/form-data; boundary={boundary}")
+    except WikiError as error:
+        _note_error(error, path)
+        raise
+    note = _core_note(path)
+    return {**got, "path": path, "url": _url(path), **({"core_wiki": note} if note else {})}
 
 
 def _session_call(verb: str, body: dict, author: str | None) -> dict:
@@ -392,7 +439,11 @@ def close(outcome: str, graduated_to: list[str] | None = None, gaps_created: lis
 
 def publish(path: str, html: str, *, summary: str | None = None, base_version: int | None = None, author: str | None = None,
             again: str | None = None) -> dict:
-    """Write a curated page (apps/, domains/, projects/, experiments/) and run the verify gate; close() lists it in graduated_to."""
+    """The core wiki (apps/, domains/, projects/, experiments/) holds only how a system works now, a decision, a runbook or an index.
+    A one-off study, survey, answer to one question, job report or plan stays in your job folder or agents/<you>/notes/ (SKILL.md rule 3).
+
+    Write a curated page there and run the verify gate; close() lists it in graduated_to.
+    """
     if path.lstrip("/") != HOME and (path.lstrip("/").split("/")[0] not in SPACES or path.lstrip("/").startswith(("sessions/", "agents/"))):
         raise ValueError(f"{path}: publish() writes a curated page such as apps/<app>/index.html; write() takes workspace pages.")
     path = path.lstrip("/")
@@ -443,6 +494,17 @@ def _version(path: str) -> int | None:
     except WikiError:
         return None
     return got.get("version") if isinstance(got, dict) and isinstance(got.get("version"), int) else None
+
+
+def move(old: str, new: str, *, author: str | None = None) -> dict:
+    """Move a page or any other file (an image, .csv, .jsonl, .txt) to a new path, the one way to move one; never write a copy.
+
+    A moved page leaves a redirect at its old path. A moved file leaves none, so the call repoints every current page that names it.
+    Either way the pages that linked it link the new path, except pages inside job and session folders, which stay as written.
+    """
+    who = _author(author) if not conversation() else author or f"conversation {conversation()}"
+    got = _call("POST", "/wiki/api/agent/move", {"path": _path(old), "to": _path(new), "author": who})
+    return {**got, "path": _path(new), "url": _url(_path(new))} if isinstance(got, dict) else got
 
 
 def supersede(old: str, new: str, *, summary: str | None = None, author: str | None = None) -> dict:

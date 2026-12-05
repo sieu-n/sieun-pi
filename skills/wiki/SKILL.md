@@ -1,6 +1,6 @@
 ---
 name: wiki
-description: Use at session start, for every artifact you write, and to record or look up project knowledge. The pre-imported `wiki` module opens your job's workspace folder and reads and writes wiki pages through :5184, plus the rules for session folders and curated pages.
+description: Use at session start, for every artifact you write, to record or look up project knowledge, and before you write or move a page into apps/, domains/, projects/ or experiments/. The pre-imported `wiki` module opens your job's workspace folder and reads and writes wiki pages through :5184, plus the rules for session folders and curated pages.
 ---
 
 # Wiki
@@ -18,23 +18,28 @@ The API leaves each curated page read-only, so a direct write such as Python's `
 This list is the single source for these rules.
 
 1. At the start of every substantive session, open your workspace with `wiki.workspace()`.
-2. Put drafts, plans, analysis, reviews, scripts, data dumps and screenshots in that folder with `wiki.write` and `wiki.put`, never in `/tmp`, which other agents cannot see and a reboot deletes.
-3. Never write a work-in-progress page in `apps/`, `domains/`, `projects/` or `experiments/` mid-thread.
+2. Put drafts, plans, analysis, reviews, scripts, data dumps, probe output and screenshots in that folder with `wiki.write` and `wiki.put`, never in `/tmp`, which other agents cannot see and a reboot deletes.
+3. The core wiki is `apps/`, `domains/`, `projects/` and `experiments/`, and a page there says how an app or system works now, records a decision, is a runbook or is an index, and under `experiments/` a page may also be the record of a named experiment.
+   Anything else is an agent leftover, such as a one-off study, a survey of competitors, an answer to one question such as "is X safe", a job report, a plan, or a data file such as a dump, probe output or transcript that no current page reads. An experiment page's own run data may sit under it.
+   A leftover stays in your job or session folder, or in `agents/<you>/notes/` when you keep it or a core page links it (rule 17), and you never write or move one into the core wiki, finished or not.
+   Before you move a leftover out, put each fact on it that is still true and that no core page holds on the current page that should hold it.
+   Gathering "all docs of an app in one folder" means its current pages only, and a study stays out of that folder.
+   Under `apps/` and `domains/`, name a new page for its subject with no date in its path, because the page API refuses a dated one with 422, and put the date inside the page. A dated record goes under `experiments/` or your own folder.
 4. Append every user request, verbatim, to `requests.html` in your folder as it arrives.
 5. Present a plan, review, findings or comparison as a page in your folder (`plan.html`, `findings.html`) and link its URL, so the chat message stays a summary.
-6. When you find a stale page or learn something new, fix the page now, and when substantial work lands, put its facts on the owning app or domain page.
+6. When you find a stale page, fix it now. When work changes how an app works, put the new facts on that app's current page, and keep the job's report in your folder.
 7. Edit the existing page instead of adding a second one, and place it by topic, with its type in the `kind:` frontmatter.
 8. End every wiki update with a tree sweep: search the topic, merge or retire each overlapping page (`status: superseded`, or `archive/` with `archived_reason`), and prune the hub to one page per topic.
    Repoint or drop every hub link to a page before you give it a retired status, and change its meta title and first `<h1>` together, because the page API refuses either half-done write.
 9. Two pages that answer one question are a defect to fix before you close the folder.
-10. Write a curated page (`apps/`, `domains/`, `projects/`, `experiments/`) with `wiki.publish` at wrap-up or once the knowledge is settled, through the gate in `references/verification-algorithm.md`.
-11. Query through the API instead of raw file reads, cite the pages you used, and write the page for any question the wiki could not answer.
+10. Write a core page of a kind rule 3 names with `wiki.publish` once the code or decision it describes has landed, through the gate in `references/verification-algorithm.md`.
+11. Query through the API instead of raw file reads, cite the pages you used, and put a fact the wiki lacked on the current page that should hold it, or start that page when none exists.
 12. Write pages as HTML (`<!--wiki {json}-->`, one `<h1>`, `<wiki-tldr>`, or an intro `<p>` on a documentation page) per `references/page-authoring.md`, and always set `description`.
-13. Never edit `@code/` (the read-only repo mirror), another agent's folder or a closed log.
+13. Never edit `@code/` (the read-only repo mirror), another agent's folder or a closed log. The one exception is a wiki tidy duty that moves a leftover out of the core wiki into its writer's `agents/<agent>/notes/`.
 14. Every wiki path starts at the content root, such as `sessions/...`, `agents/...` or `apps/...`, and the API answers 400 to a path that starts with a disk prefix such as `content/` or the old repo folder.
 15. Mask a raw `ps` capture or any command output before you save it, because app command lines carry keys, and the page API refuses a page that betterleaks flags.
 16. Close with `wiki.close(outcome, ...)`, which needs `graduated_to`, `gaps_created` or `no_durable_knowledge`, and a closed folder answers 403 to every write except `supersede`.
-17. A curated page links a workspace log (`index.html`) or a page it graduated, never another file in a folder, so move a fact you need from such a file into the page and link the log. The prose lint rule `session-link` refuses such a link into `sessions/`, and `job-folder-link` warns on one into a job folder and names its log.
+17. A curated page links a workspace log (`index.html`), a page it graduated or a page in an agent's `agents/<agent>/notes/`, never another file in a folder, so move a fact you need from such a file into the page and link the log. The prose lint rule `session-link` refuses such a link into `sessions/`, and `job-folder-link` warns on one into a job folder and names its log.
 
 ## The kernel module
 
@@ -52,10 +57,11 @@ wiki.read("apps/search/index.html")          # markdown made from the stored HTM
 wiki.search("crawler frontier", agent="vent")
 wiki.publish("apps/search/index.html", html) # a curated page plus the verify gate; close() lists it in graduated_to
 wiki.supersede(old_path, new_path)
+wiki.move(old_path, "agents/<you>/notes/x.html")  # moves a page; its old path redirects
 wiki.close("what changed", no_durable_knowledge=True)  # or graduated_to=[...] or gaps_created=[...]
 ```
 
-`read`, `write`, `edit`, `put` and `supersede` take the same names.
+`read`, `write`, `edit`, `put`, `move` and `supersede` take the same names.
 A bare or relative name such as `check.html` or `notes/check.html` is a page in your workspace folder.
 A name that starts with `sessions/`, `agents/`, `apps/`, `domains/`, `projects/`, `experiments/`, `archive/` or `@code/` is that page at the content root, and a leading `/` also starts at the root, so the home page is `/index.html`.
 

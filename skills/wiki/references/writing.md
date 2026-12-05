@@ -54,6 +54,8 @@ Its paragraphs of 3 and 4 sentences, the 4-sentence paragraph before its first d
 
 The owner's words, #dev-crawler p23 on 2026-11-24: "sessions/ under에 적는건 적는건 알아서 하는데, apps/domains 등에 들어가는건 핵심, 확인 가능한 실질적인 레이어 (flow/call stack, tables, fields) 만 따로 말해".
 
+Before you write or rewrite a page here, ask whether it belongs by rule 3 of `SKILL.md`. A one-off study, survey, answer to one question or job report moves to the writer's own folder whole, and is never cut down to its layers in place.
+
 1. A curated page under `apps/` or `domains/` holds only the layers a reader can check against the system: the flow or call stack, the tables and the fields.
 2. Each layer names the real things as the code spells them, such as the service, port, database, table and column, after a plain word for what each one is, and a table says where each one lives, by host, container or file.
 3. Keep the page near 800 words outside link-only lines, and the lint warns with `core-length` past that. 800 is the design page size the owner accepted under c201, and `domains/devops/clickhouse-layout.html` had 1,761 words in 10 sections when he called it far too long. The page API answers 422 on a write that takes a page from 800 words or fewer past the line or creates one past it, and a page already past the line saves with the warning, so a writer cuts it in a later write.
@@ -117,7 +119,7 @@ Every documentation page has these parts.
 10. The page ends with links to the next pages, each named by its title.
 
 A diagram box or a count alone does not show such a set. On 2026-11-28 the owner read the API portal architecture page, whose diagram held one box named "v2 and MCP routes", and wrote (#dev-api-portal p62): "exposed api routes같은건 실제로 bullet point로 리스트업해줘. so i can get a grasp."
-API portal's [Architecture questions](wiki:apps/api-portal/architecture-questions.html) page now lists all 425 routes, one bullet each, in 26 folds under 5 groups, and each bullet is a sentence that opens with the route, such as "`GET /v1/jobs/{job_id}` is free and had 6,968 requests in 1 day."
+Such a list holds one bullet per route in folds by group, and each bullet is a sentence that opens with the route, such as "`GET /v1/jobs/{job_id}` is free and had 6,968 requests in 1 day."
 
 | `doc_kind`    | The reader                             | Sections, in order                                                                 |
 | ------------- | -------------------------------------- | ---------------------------------------------------------------------------------- |
@@ -335,6 +337,7 @@ These lines held the spec-report skill's rules until 2026-11-17, when that skill
 12. A status page names the final state, what is true today with its check, and the next steps in order.
 13. The page is ready when a reader can say what the user wants to finish, why today's flow fails, which facts changed the plan and how each step gets proven.
 14. A design page for the owner's decision sets `"doc_kind": "design"`, and the lint rule `design-length` refuses one over 800 words.
+15. A plan, design or status page stays in the writer's own folder, and only the decision it led to goes on a core page, as rule 3 of `SKILL.md` says.
 
 ## Tables and bold
 

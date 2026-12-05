@@ -126,13 +126,15 @@ lint on a draft, read its findings and fixed one of them.</p>
 
 ## Current state only
 
-A curated page describes the system as it is now.
+A curated page describes the system as it is now, and a one-off study, survey, answer to one question, job report or plan stays in the writer's own folder (rule 3 of `SKILL.md`).
 
 1. Replace an execution ledger of finished work ("step 1 done, step 2 done") with one line and a link to the curated page that graduated from that work.
 2. Never link a curated page to a session artifact, because only the `index.html` log of a folder is the durable record, and the backup keeps no file over 1 MB, and `GET /api/agent/lint` lists such links under `sessionLinks`.
 3. Delete a page of dead content or move it to `archive/` with `archived_reason`, instead of putting a SUPERSEDED banner over it.
-4. Keep a point-in-time census on its owning page only, dated and with its reproduce command, and link to it from the other pages.
+4. Keep a point-in-time census, such as one day's counts, on a page in your `agents/<agent>/notes/`, and keep on the owning core page only the command that reproduces it and what that command measures, because a dated count on a core page is a leftover part.
 5. Delete or archive a plan that was carried out differently, because the code and the project page are the record.
+6. A dated part inside a current page, such as one day's review or a study section, is a leftover part, so move it to the writer's `agents/<agent>/notes/` and keep the page.
+7. When a page nears the 64 KiB read cap, move its dated parts out first, and split the rest only into child pages named for their subject, never into a new dated core page.
 
 ## Skeleton
 

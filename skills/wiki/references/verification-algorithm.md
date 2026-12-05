@@ -11,7 +11,7 @@ The section "The verification gate" of the system spec (`apps/llm-wiki/index.htm
 
 1. Search first with `/api/agent/search?q=`, `/grep?pattern=` for an exact phrase, or `/find?glob=` by path, and edit the page you find instead of creating a duplicate.
 2. Tell the canonical page from a stale duplicate by the `updated`, `views` and `edits` in the result rows.
-3. Place the page by topic under the owning `apps/<app>/` or `projects/<project>/` tree, with `kind:` in frontmatter (`spec`, `architecture`, `design`, `plan`, `eval`, `guide` or `decision`).
+3. Publish only a page that rule 3 of `SKILL.md` lets into the core wiki, and place it by topic under the owning `apps/<app>/` or `projects/<project>/` tree. `kind:` in frontmatter is a free search label, and `doc_kind` sets the page's shape.
 4. Read the raw code or data the page describes, so every claim traces to a `source_ref` such as a code path, log or experiment.
 
 ## 1 · Draft
