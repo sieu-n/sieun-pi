@@ -108,16 +108,28 @@ test("errors read as their count with one item that quotes the first 5 lines and
 const AT = "2026-12-02T05:22:00.000Z";
 const NOW = Date.parse(AT) + 86_400_000;
 const SPEC_LABEL = "spec files red alone in the daily spec run";
+const FLAKED_LABEL = "spec files that fail only in the full daily spec run";
 const specRun = (specs: SpecRun["specs"], at = AT): SpecRun => ({ release: "b4572c3", at, ms: 1_456_000, specs });
 
 test("spec files red alone in the last daily run read red with one item that names each file and its failed tests, and a file that passed alone only counts as flaked", () => {
   const review = specRunReview("ag_agent-factory", specRun({ ran: 768, failed: [{ file: "channel/kept-pages.spec.ts", tests: ["a reload shows the room"] }], flaked: ["shell/sidebar-sections.spec.ts"] }), "started", NOW);
   assert.deepEqual(review.metrics, { spec_files_red: 1, spec_files_flaked: 1, spec_run_s: 1456 });
-  assert.deepEqual(review.lights, [{ label: SPEC_LABEL, value: 1, target: "at most 0", color: "red" }]);
-  assert.deepEqual(review.flagged.map(flag => [flag.kind, flag.sig]), [["spec_files_red", "ag_agent-factory:spec_files_red:b4572c3"]]);
+  assert.deepEqual(review.lights, [{ label: SPEC_LABEL, value: 1, target: "at most 0", color: "red" }, { label: FLAKED_LABEL, value: 1, target: "at most 0", color: "red" }]);
+  assert.deepEqual(review.flagged.map(flag => [flag.kind, flag.sig]), [["spec_files_red", "ag_agent-factory:spec_files_red:b4572c3"], ["spec_files_flaked", "ag_agent-factory:spec_files_flaked:b4572c3"]]);
   assert.match(review.flagged[0]!.excerpt, /^1 spec file under apps\/chat\/test has a test that fails when its file runs alone on release b4572c3, in the daily spec run of 2026-12-02T05:22:00\.000Z, of 768 tests run: channel\/kept-pages\.spec\.ts \(a reload shows the room\)\. /);
   const flakedOnly = specRunReview("ag_agent-factory", specRun({ ran: 768, failed: [], flaked: ["shell/sidebar-sections.spec.ts"] }), "started", NOW);
-  assert.deepEqual([flakedOnly.metrics, flakedOnly.lights[0]!.color, flakedOnly.flagged], [{ spec_files_red: 0, spec_files_flaked: 1, spec_run_s: 1456 }, "green", []]);
+  assert.deepEqual([flakedOnly.metrics, flakedOnly.lights.map(one => one.color), flakedOnly.flagged.map(flag => flag.kind)], [{ spec_files_red: 0, spec_files_flaked: 1, spec_run_s: 1456 }, ["green", "red"], ["spec_files_flaked"]]);
+  const clean = specRunReview("ag_agent-factory", specRun({ ran: 768, failed: [], flaked: [] }), "started", NOW);
+  assert.deepEqual([clean.lights.map(one => one.color), clean.flagged], [["green", "green"], []]);
+});
+
+test("a file that failed only in the full run is named with its first error and the box's load over the run", () => {
+  const error = { run: "folder" as const, file: "channel/drafts.spec.ts", test: "a half-written message marks its room", error: "Error: expect(locator).toBeVisible() failed", where: "channel/drafts.spec.ts:41", code: null, ms: 7_700, start: 60_000 };
+  const run = { ...specRun({ ran: 768, failed: [], flaked: ["channel/drafts.spec.ts"], errors: [error] }), load: [212, 777, 340] };
+  const [item] = specRunReview("ag_agent-factory", run, "started", NOW).flagged;
+  assert.equal(item!.kind, "spec_files_flaked");
+  assert.match(item!.excerpt, /^1 spec file under apps\/chat\/test failed in the daily spec run of 2026-12-02T05:22:00\.000Z on release b4572c3 and passed when it ran alone: channel\/drafts\.spec\.ts \(a half-written message marks its room: Error: expect\(locator\)\.toBeVisible\(\) failed at channel\/drafts\.spec\.ts:41\)\. The box's 1-minute load during the run went from 212 to 777\. /);
+  assert.match(item!.excerpt, /never with a longer limit/);
 });
 
 test("the spec light is amber, never green, while the last review's run still runs, and when the last run is missing, failed or two days old", () => {
@@ -131,12 +143,12 @@ test("the spec light is amber, never green, while the last review's run still ru
   for (const [run, state, reason] of cases) {
     const review = specRunReview("ag_agent-factory", run, state, NOW);
     assert.deepEqual(review.metrics, {});
-    assert.deepEqual(review.lights, [{ label: SPEC_LABEL, value: "not measured", target: "at most 0", color: "amber" }]);
+    assert.deepEqual(review.lights, [{ label: SPEC_LABEL, value: "not measured", target: "at most 0", color: "amber" }, { label: FLAKED_LABEL, value: "not measured", target: "at most 0", color: "amber" }]);
     assert.deepEqual(review.flagged.map(flag => [flag.kind, flag.sig]), [["source_error", "ag_agent-factory:spec_files_red:not_measured"]]);
     assert.match(review.flagged[0]!.excerpt, reason);
   }
   const notStarted = specRunReview("ag_agent-factory", green, { notRead: "systemd-run apps-chat-spec-run failed: no bus" }, NOW);
-  assert.deepEqual([notStarted.lights[0]!.color, notStarted.flagged.map(flag => flag.sig)], ["green", ["ag_agent-factory:spec_run:not_started"]]);
+  assert.deepEqual([notStarted.lights.map(one => one.color), notStarted.flagged.map(flag => flag.sig)], [["green", "green"], ["ag_agent-factory:spec_run:not_started"]]);
 });
 
 test("a spec run's file reads back as the run, and a missing or foreign file is not measured", () => {

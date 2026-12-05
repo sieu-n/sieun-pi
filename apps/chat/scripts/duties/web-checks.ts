@@ -30,7 +30,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { homedir, loadavg, tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Light } from "../../web/src/lib/api/shared/duty.ts";
@@ -55,8 +55,12 @@ export interface SpecFailures { ran: number; failed: { file: string; tests: stri
 /** A check's result, or why it could not run. A reason never becomes a number: the review leaves the metric's key out, so it reads not measured. */
 export type Measured<T> = T | { notMeasured: string };
 export interface WebChecks { release: string; types: Measured<TypeErrors> }
-/** One ended run of every spec on a release (`runSpecRun`), as `SPEC_RUN.file` holds it: the release, when it started and how long it took. */
-export interface SpecRun { release: string; at: string; ms: number; specs: Measured<SpecFailures> }
+/**
+ * One ended run of every spec on a release (`runSpecRun`), as `SPEC_RUN.file` holds it: the release, when it started and how long it took.
+ * `load` is the box's 1-minute load at the start and each minute after, since 12-05: the run of 12-04 ran at box load 200 to 777 and had
+ * 110 files fail only in the folder run, where the two runs before it, at load 10 to 60, had 7 and 10.
+ */
+export interface SpecRun { release: string; at: string; ms: number; specs: Measured<SpecFailures>; load?: number[] }
 /**
  * The daily spec run: its systemd user unit and its result file under the home folder. The review starts the unit, and the unit writes the
  * file when its run ends, so a review reads the run the review before it started.
@@ -199,11 +203,13 @@ export type SpecRunState = "running" | "started" | { notRead: string };
  * The light "spec files red alone in the daily spec run", with its numbers and items, from the last ended run and the unit's state. While
  * the unit still runs, the light is amber "not measured" and says since when, so a run that never ends never reads green. A missing,
  * unreadable or failed run, and a run older than two days, are amber too. Otherwise the light counts the files red alone, and one item
- * names each with its failed tests and the run's release.
+ * names each with its failed tests and the run's release. A second light counts the files that failed in the folder run and passed alone
+ * (`flaked`), with one item that names each with its first error and the box's load over the run (p595, 12-05: 110 such files on 12-04).
  */
 export function specRunReview(agentId: string, run: Measured<SpecRun>, state: SpecRunState, now = Date.now()): { metrics: Record<string, number>; flagged: Flag[]; lights: Light[] } {
   const label = "spec files red alone in the daily spec run";
-  const amber = (reason: string) => ({ metrics: {}, lights: [light(label, undefined, "<=", 0)], flagged: [{ kind: "source_error", sig: `${agentId}:spec_files_red:not_measured`, excerpt: cut(`spec_files_red was not measured: ${reason}`, 600) }] });
+  const flakedLabel = "spec files that fail only in the full daily spec run";
+  const amber = (reason: string) => ({ metrics: {}, lights: [light(label, undefined, "<=", 0), light(flakedLabel, undefined, "<=", 0)], flagged: [{ kind: "source_error", sig: `${agentId}:spec_files_red:not_measured`, excerpt: cut(`spec_files_red was not measured: ${reason}`, 600) }] });
   if (state === "running") return amber(`the unit ${SPEC_RUN.unit} still runs the specs the last review started, and its result reads at the next review`);
   if ("notMeasured" in run) return amber(run.notMeasured);
   const { specs, release, at, ms } = run;
@@ -219,10 +225,24 @@ export function specRunReview(agentId: string, run: Measured<SpecRun>, state: Sp
         `Fix each one today: the page when the spec is right, and the spec when the page changed on purpose. Then release. ${SPEC_RUN.file} under the home folder holds every failed test.`,
     });
   }
+  const flaked = specs.flaked ?? [];
+  if (flaked.length) {
+    const firstError = (file: string) => specs.errors?.find(error => error.run === "folder" && error.file === file);
+    const names = flaked.slice(0, QUOTED).map(file => {
+      const error = firstError(file);
+      return error ? `${file} (${cut(error.test, 120)}: ${cut(error.error, 160)}${error.where ? ` at ${error.where}` : ""})` : file;
+    }).join("; ");
+    const load = run.load?.length ? ` The box's 1-minute load during the run went from ${Math.min(...run.load)} to ${Math.max(...run.load)}.` : "";
+    flagged.push({
+      kind: "spec_files_flaked", sig: `${agentId}:spec_files_flaked:${release}`,
+      excerpt: `${some(flaked.length, "spec file")} under apps/chat/test failed in the daily spec run of ${at} on release ${release} and passed when ${flaked.length === 1 ? "it" : "each"} ran alone: ${names}.${load} ` +
+        `Fix each at its cause, such as state another spec file shares or a wait on wall time, and never with a longer limit. ${SPEC_RUN.file} under the home folder holds every failed test's first error.`,
+    });
+  }
   if (typeof state === "object") flagged.push({ kind: "source_error", sig: `${agentId}:spec_run:not_started`, excerpt: cut(`the next daily spec run did not start: ${state.notRead}`, 600) });
   return {
-    metrics: { spec_files_red: specs.failed.length, spec_files_flaked: specs.flaked?.length ?? 0, spec_run_s: Math.round(ms / 1000) },
-    lights: [light(label, specs.failed.length, "<=", 0)],
+    metrics: { spec_files_red: specs.failed.length, spec_files_flaked: flaked.length, spec_run_s: Math.round(ms / 1000) },
+    lights: [light(label, specs.failed.length, "<=", 0), light(flakedLabel, flaked.length, "<=", 0)],
     flagged,
   };
 }
@@ -564,8 +584,11 @@ async function inScratch<T>(work: (scratch: string) => Promise<T>): Promise<T> {
 export async function runSpecRun(folder = LIVE_RELEASE(), file = join(homedir(), SPEC_RUN.file)): Promise<SpecRun> {
   const release = realpathSync(folder);
   const at = new Date();
+  const load = [Math.round(loadavg()[0]!)];
+  const sample = setInterval(() => load.push(Math.round(loadavg()[0]!)), 60_000);
   const specs = await inScratch(scratch => specFailures(release, scratch)).catch((error: unknown) => ({ notMeasured: `the spec run did not start: ${error instanceof Error ? error.message : String(error)}` }));
-  const run: SpecRun = { release: basename(release).replace(/^release-/, ""), at: at.toISOString(), ms: Date.now() - at.getTime(), specs };
+  clearInterval(sample);
+  const run: SpecRun = { release: basename(release).replace(/^release-/, ""), at: at.toISOString(), ms: Date.now() - at.getTime(), specs, load };
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(`${file}.tmp`, `${JSON.stringify(run, null, 1)}\n`);
   renameSync(`${file}.tmp`, file);
