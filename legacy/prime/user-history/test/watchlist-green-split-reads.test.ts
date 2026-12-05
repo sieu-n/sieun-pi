@@ -3,7 +3,7 @@
 // its own source.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PROD_ROW_PARTS, READ_WINDOW_MS, RECEIPTS_SQL, measure, prodRowsSql, report, type WatchData } from "../scripts/duties/watchlist-green.ts";
+import { PROD_ROW_PARTS, READ_WINDOW_MS, RECEIPTS_SQL, measure, prodRowsSql, report, watchGroupId, type WatchData } from "../scripts/duties/watchlist-green.ts";
 
 test("the prod rows slices cover every hash value once", () => {
   const slices = Array.from({ length: PROD_ROW_PARTS }, (_, part) => / and \(hashtext\(w\.target\) & (\d+)\) = (\d+)$/.exec(prodRowsSql(part))!);
@@ -71,4 +71,25 @@ test("claims_stopped skips due rows only the crawl gate or a hold keeps, and fla
   const stalled = report(data(900), metrics);
   assert.equal(stalled.metrics.prod_read_error_pct, 999_999);
   assert.ok(stalled.flagged!.some(flag => flag.kind === "claims_stopped"));
+});
+
+test("a watch its workspace paused reads Off and is not scored, while an unpushed watch still misses (prod 12-05, asupprimee)", async () => {
+  const metrics = [{ key: "owner_green_pct", op: ">=", target: 100 }] as never;
+  const series = [{ schema: { fields: [{ name: "time" }, { name: "value", labels: { kind: "posts", tier: "monitor" } }] }, data: { values: [[0], [30]] } }];
+  const query = (async (body: { expr?: string }) => body.expr ? series : [{ schema: { fields: [{ name: "value" }] }, data: { values: [[]] } }]) as never;
+  const now = Date.parse("2026-12-05T21:28:00Z");
+  const ok = ["instagram", "posts", "a", "f", "ok", String(now - 3_600_000), "", "", "f", "0", "", String(now - 3_600_000), String(now - 30 * 86_400_000), "f", "f", "", "f"].join("\t");
+  const org = "org_3MYD5fcJ009L0tpITjFw33vJCqD";
+  const run = (owners: Record<string, string[]>) => measure({
+    query, authError: null, now,
+    live: async () => [{ org, grp: watchGroupId(org), targets: 2 }],
+    keys: async () => ["instagram:account:a", "tiktok:account:asupprimee"], stagingWorkspaces: async () => [], screen: async () => [],
+    rows: async () => ok, receipts: async () => "", staging: async () => "",
+    owners: async keys => new Map(keys.map(key => [key, owners[key] ?? []])),
+  });
+  const paused = report(await run({}), metrics);
+  assert.equal(paused.metrics.owner_green_pct, 100);
+  assert.match(paused.flagged!.find(flag => flag.kind === "owner_watchlist")!.excerpt, /1 watches their workspace paused read Off/);
+  const unpushed = report(await run({ "tiktok:account:asupprimee": [watchGroupId(org)] }), metrics);
+  assert.equal(unpushed.metrics.owner_green_pct, 50);
 });

@@ -108,14 +108,44 @@ export async function workspaceKeys(live: readonly LiveWorkspace[], read: (ws: L
   return out;
 }
 
+/** Keys one search/watchTargets:resolveKeys call folds (RESOLVE_CHUNK in auto-sns-agent convex/search/watchTargets.ts). */
+export const RESOLVE_CHUNK = 250;
+/** Each Convex watch key's owners: the watch group ids of the orgs with an unpaused watch on it, from its resolveKeys fold. */
+export type KeyOwners = (keys: string[]) => Promise<Map<string, string[]>>;
+/** The part of one resolveKeys fold KeyOwners reads. */
+interface ResolvedKey { key: string; op: "put" | "delete"; config?: { owners?: { grp: string }[] } }
+/**
+ * The workspaces without the watches each one paused itself, and how many it left out. A key with no unpaused prod row whose fold names no owner
+ * from the workspace's watch group is a watch that workspace paused, which the Watchlist draws Off (words.ts watchWordsOf, intent.paused), so it
+ * is neither green nor a miss (p396: d2 reads what the screen draws). On prod on 12-05 org_3MYD5fcJ009L0tpITjFw33vJCqD's paused TikTok
+ * account watch asupprimee read "posts no unpaused monitor row". A key the fold still names this workspace on stays, so a watch the crawler
+ * never got still reads as a miss.
+ */
+export async function withoutPaused(workspaces: readonly Workspace[], byId: ReadonlyMap<string, WatchRow>, owners: KeyOwners): Promise<{ workspaces: Workspace[]; paused: number }> {
+  const unread = (key: string): boolean => { const want = rowKeyOf(key); return !!want && !byId.has(id(want)); };
+  const asked = [...new Set(workspaces.flatMap(ws => ws.keys.filter(unread)))];
+  const owned = new Map<string, string[]>();
+  for (let i = 0; i < asked.length; i += RESOLVE_CHUNK) for (const [key, grps] of await owners(asked.slice(i, i + RESOLVE_CHUNK))) owned.set(key, grps);
+  const missing = asked.filter(key => !owned.has(key));
+  if (missing.length) throw new Error(`resolveKeys answered no fold for ${missing.length} keys, such as ${missing[0]}`);
+  let paused = 0;
+  const out = workspaces.map(ws => {
+    const grp = watchGroupId(ws.org);
+    const keys = ws.keys.filter(key => !unread(key) || (owned.get(key) ?? []).includes(grp));
+    paused += ws.keys.length - keys.length;
+    return { ...ws, keys };
+  });
+  return { workspaces: out, paused };
+}
+
 /** The unread-records fill of a stream's byte cap that the bus-unread-near-cap alert fires at (crawler-bus-retention.yaml, 2b5d936b50). */
 export const BUS_FILL_LIMIT = 0.8;
 
-export type Source = "workspaces" | "grafana auth" | "prod gauges" | "prod config" | "convex keys" | "prod rows" | "prod receipts" | "staging rows" | "prod streams" | "screen read" | "staging keys" | "group read" | "prod hold" | "staging hold" | "prod claims";
+export type Source = "workspaces" | "grafana auth" | "prod gauges" | "prod config" | "convex keys" | "convex owners" | "prod rows" | "prod receipts" | "staging rows" | "prod streams" | "screen read" | "staging keys" | "group read" | "prod hold" | "staging hold" | "prod claims";
 export const NEEDS: Readonly<Record<string, readonly Source[]>> = {
-  owner_green_pct: ["workspaces", "convex keys", "prod rows", "prod hold"], staging_green_pct: ["staging rows", "staging hold"],
+  owner_green_pct: ["workspaces", "convex keys", "convex owners", "prod rows", "prod hold"], staging_green_pct: ["staging rows", "staging hold"],
   prod_read_error_pct: ["prod receipts", "grafana auth", "prod gauges", "prod config", "prod claims"],
-  watchlist_risks: ["workspaces", "convex keys", "prod rows", "grafana auth", "prod streams", "screen read", "group read"],
+  watchlist_risks: ["workspaces", "convex keys", "convex owners", "prod rows", "grafana auth", "prod streams", "screen read", "group read"],
 };
 
 /** One watch_targets monitor row: platform, kind (posts, tagged, post, ads), lower-case target, its last run, and whether the crawler holds
@@ -159,6 +189,8 @@ export interface WatchData {
   /** The biggest workspace's group pages on prod, read in order twice: `first` is each page's first read of the run, `warm` the read right after. */
   group?: GroupReads;
   hold?: HoldRead; stagingHold?: HoldRead; claims?: ClaimsRead;
+  /** Prod watches their own workspace paused (pausedWatches), left out of `workspaces`. */
+  pausedWatches?: number;
   errors: { source: Source; message: string }[];
 }
 
@@ -400,6 +432,7 @@ export function report(data: WatchData, dutyMetrics: readonly DutyMetric[]): Pre
     detail.owner_stopped_watches = owner.stopped;
     detail.owner_hidden_watches = owner.hidden;
     detail.owner_need_look = owner.needLook;
+    if (data.pausedWatches !== undefined) detail.owner_paused_watches = data.pausedWatches;
     detail.workspaces_scored = each.length;
     detail.workspaces_all_green = each.filter(ws => ws.accounts && ws.green === ws.accounts).length;
     flagged.push({ at, kind: "owner_hidden", excerpt: `${owner.hidden} hidden by Instagram: watches that read Stopped because Instagram hides the account, kept Stopped by the owner's t31 answer and counted green; a wave of them can mean a dead doc_id, F16` });
@@ -415,7 +448,8 @@ export function report(data: WatchData, dutyMetrics: readonly DutyMetric[]): Pre
         + `; ${groupSlow ? 1 : 0} biggest workspace group read slow or failing (${groupTimes})). Risk page: wiki apps/crawler-v3/engage-reads-and-watchlist-risks.`).slice(0, 1200) });
     }
     flagged.push({ at, kind: "owner_watchlist", excerpt: `${owner.green} of ${owner.accounts} accounts green on prod, summed over the ${each.length} workspaces the crawl gate admits with live watches (${detail.workspaces_all_green} all green); ${owner.needLook} need a look as the Watchlist foot counts them (a Stopped, private or hidden watch); ${owner.pushed} of ${owner.collabs} collab watches have an unpaused prod tagged monitor row` +
-      (owner.why.length ? `; watches not green: ${listWhy(owner.why)}` : "") + (owner.unread ? `; ${owner.unread} keys not in platform:kind:target form` : "") });
+      (owner.why.length ? `; watches not green: ${listWhy(owner.why)}` : "") + (owner.unread ? `; ${owner.unread} keys not in platform:kind:target form` : "") +
+      (data.pausedWatches ? `; ${data.pausedWatches} watches their workspace paused read Off on the Watchlist and are not scored` : "") });
     for (const ws of each) {
       if (!ws.accounts) { flagged.push({ at, kind: "no_keys", excerpt: `Convex pageKeys returned no watch key for ${ws.org}, whose watch group wants crawler targets` }); continue; }
       if (ws.green < ws.accounts) flagged.push({ at, kind: "workspace_watchlist", excerpt: `${ws.org}: ${ws.green} of ${ws.accounts} accounts green on prod; ${ws.needLook} need a look; ${ws.pushed} of ${ws.collabs} collab watches have an unpaused prod tagged monitor row; watches not green: ${listWhy(ws.why)}`.slice(0, 1200) });
@@ -767,7 +801,7 @@ const RENAMED_SQL = "case when w.platform <> 'instagram' or w.last_batch_id is n
 /** Prod reads unpaused rows alone, through the partial index ix_watch_targets_monitor_due: prod watch_targets holds 13.0 M rows (6.0 GB) since the census
  *  tier, and the tier filter alone seq-scans it, which ran past the 30 s statement_timeout at 09:23Z on 2026-10-29 while census and meta-ads writers held
  *  88 backends in DataFileRead. The offset 0 above keeps the renamed check a per-row pk lookup instead of a hashed seq scan of crawl_batch_targets (1.2 GB).
- *  The read took 3.8 to 4.6 s this way against 5.6 to 13.6 s before. Prod held 13 paused monitor rows then; a paused owner watch reads "no unpaused monitor row".
+ *  The read took 3.8 to 4.6 s this way against 5.6 to 13.6 s before. Prod held 13 paused monitor rows then; withoutPaused leaves a watch its workspace paused out.
  *  Staging's read (1.5 M rows, 981 MB) timed out in the same minute, so it reads unpaused rows the same way (2.6 s for 940 rows). */
 /** The offset 0 in ROWS_SQL's private check keeps it a per-row username lookup. Without it staging planned a hashed parallel seq scan of
  *  instagram_accounts for is_private, and the staging read took 23.6 s against 2.4 s with it at 23:30Z on 2026-10-31, past the 30 s
@@ -845,6 +879,8 @@ export interface WatchDeps {
   /** What holds each tier's watching (readHold) and the newest prod claim (CLAIMS_SQL lines); absent, the run reads no hold. */
   hold?: (tier: keyof typeof CRAWLER_BASE) => Promise<HoldRead>;
   claims?: () => Promise<string>;
+  /** The owners of prod watch keys (KeyOwners); absent, the run scores every watch key, paused ones too. */
+  owners?: KeyOwners;
 }
 
 export async function measure(deps: WatchDeps): Promise<WatchData> {
@@ -883,10 +919,13 @@ export async function measure(deps: WatchDeps): Promise<WatchData> {
   ]);
   const rows = prodText === undefined ? undefined : parseRows(prodText);
   const staging = stagingText === undefined ? undefined : parseRows(stagingText);
+  const unpaused = workspaces && rows && deps.owners
+    ? await step("convex owners", () => withoutPaused(workspaces, rowIndex(rows), deps.owners!)) : undefined;
+  if (unpaused) data.pausedWatches = unpaused.paused;
   if (rows && !rows.length) data.errors.push({ source: "prod rows", message: "the estate_pg_prod read returned no prod watch_targets monitor row" });
   if (staging && !staging.length) data.errors.push({ source: "staging rows", message: "estate_pg_stg returned no staging watch_targets monitor row" });
   if (screen && !screen.length) data.errors.push({ source: "screen read", message: "the screen read sent no chunk to crawler.virev.ai" });
-  Object.assign(data, workspaces && { workspaces }, screen?.length && { screen }, group?.first.length && { group }, rows?.length && { rows }, receiptText !== undefined && receiptFields(parseReceipts(receiptText)), staging?.length && { staging }, stagingWorkspaces?.length && { stagingWorkspaces },
+  Object.assign(data, workspaces && { workspaces: unpaused?.workspaces ?? workspaces }, screen?.length && { screen }, group?.first.length && { group }, rows?.length && { rows }, receiptText !== undefined && receiptFields(parseReceipts(receiptText)), staging?.length && { staging }, stagingWorkspaces?.length && { stagingWorkspaces },
     prod && { prod }, pause !== undefined && { pauseWatch: pause }, streams && { streams });
   return data;
 }
@@ -921,6 +960,10 @@ async function main(): Promise<void> {
   const data = await measure({ query, authError, now,
     live: () => live("production"),
     keys: async ws => convexKeys(fetch, await backend("production"), signal, ws.org),
+    owners: async keys => {
+      const folds = await adminQuery(await backend("production"), fetch, signal)<ResolvedKey[]>("search/watchTargets:resolveKeys", { keys });
+      return new Map(folds.map(fold => [fold.key, fold.op === "put" ? (fold.config?.owners ?? []).map(owner => owner.grp) : []]));
+    },
     stagingWorkspaces: async () => {
       const key = await readCrawlerKey("apps/crawler-v3/.env.staging");
       return workspaceKeys(await live("staging"), ws => groupKeys(fetch, key, ws.grp, signal));
