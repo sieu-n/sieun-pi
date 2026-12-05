@@ -64,14 +64,19 @@ const STAMP = "01a1a46e-26ad-734a-aad4-73b0078131fd";
 PARKS[CUTS] = [["03:31:09", "03:38:00"], ["03:38:00", "03:46:00"]];
 PARKS[STAMP] = PARKS[CUTS];
 
-test("a subagent parked on a cell past the lead stops, so it no longer holds its idle chat attached", async () => {
+test("a subagent parked on a cell past the lead stops once it answered its task, so it no longer holds its idle chat attached", async () => {
   // metal01 cpu cuts sat attached and idle from 02:56Z until 03:48Z, held by its job stamp-match, asleep in the tree's pi-pool wait from
   // 03:31:09Z, which the unload stopped only at 03:46:59Z (service.log); d7 read the chat as a lingering session, idle 52 min.
+  // A subagent still on its task keeps its wait (`openTask`, test/idle-unload-open-task.test.ts): its parent reads a stop as its end.
   const now = at("03:40:30");
   const chat = { ...row(CUTS, now), activity: "idle", isSessionActive: false, lastActivityAt: iso(at("02:56:08")), workerPid: 3820082 } as SessionSummary;
-  const stamp = { ...row(STAMP, now), runtimeKind: "subagent", parentSessionId: CUTS, attachedClients: 0, workerPid: 3820082 } as unknown as SessionSummary;
-  const rows = [chat, stamp];
-  const input = { attached: new Set([CUTS]), pool: new Set<string>(), now, idleMs: QUIET, chats: new Set([CUTS]) };
-  const held = await providerWaits(retryCandidates(rows, input), now, QUIET, reads(rows, now));
-  assert.deepEqual(unloadPlan(rows, { ...input, held }).map(planned => planned.sessionId), [STAMP], "its 03:46:00Z cell is 5.5 min ahead");
+  const stops = async (replied: boolean) => {
+    const stamp = { ...row(STAMP, now), runtimeKind: "subagent", parentSessionId: CUTS, attachedClients: 0, workerPid: 3820082, repliedSinceTask: replied } as unknown as SessionSummary;
+    const rows = [chat, stamp];
+    const input = { attached: new Set([CUTS]), pool: new Set<string>(), now, idleMs: QUIET, chats: new Set([CUTS]) };
+    const held = await providerWaits(retryCandidates(rows, input), now, QUIET, reads(rows, now));
+    return unloadPlan(rows, { ...input, held }).map(planned => planned.sessionId);
+  };
+  assert.deepEqual(await stops(true), [STAMP], "its 03:46:00Z cell is 5.5 min ahead");
+  assert.deepEqual(await stops(false), []);
 });

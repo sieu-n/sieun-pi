@@ -182,13 +182,24 @@ export interface PlanInput { attached: ReadonlySet<string>; pool: ReadonlySet<st
   sessionsDir?: string }
 
 /**
+ * A subagent that has not answered its task yet. Its parent's spawn run awaits the turn, so a kill there reads to the parent as the child's
+ * end: Prime (agent-session.ts, the spawn run after `promptAndWait`) sees the aborted turn, finds no credential park, and tells the parent
+ * "[child-exited: no-reply ...]". On 12-05 the unload stopped the 21 wiki dream writers dream-stale-329 to 349 as pool waits at 23:27:11Z and
+ * 23:28:11Z, each asleep in its first credential wait (unload-receipts.jsonl). Their parent 01a241d1 got 20 no-reply notices and one
+ * "RLM quiescence wait cancelled" when it loaded again at 23:34:15Z, and deleted all 21 while the restored writers were redoing their pages.
+ * Such a subagent keeps its in-turn wait and asks pi-pool again by itself. A wait as long as idleEvictionMinutes becomes Prime's own credential
+ * park, which records the parent's durable await, and the unload stops it then as a quota park.
+ */
+export const openTask = (row: SessionSummary): boolean => row.runtimeKind === "subagent" && row.repliedSinceTask !== true;
+
+/**
  * The rows that may be asleep in Prime's provider retry (`retrying`), quiet ENDED_MS since their last failed attempt with nothing at work below
- * them, for the caller to check against their transcripts and pi-pool. Idle eviction off gives none.
+ * them and no task still open (`openTask`), for the caller to check against their transcripts and pi-pool. Idle eviction off gives none.
  */
 export function retryCandidates(rows: readonly SessionSummary[], input: PlanInput): SessionSummary[] {
   if (input.idleMs === null) return [];
   const busy = busyAncestors(rows);
-  return rows.filter(row => retrying(row, input) && !busy.has(row.sessionId) && input.now - Date.parse(row.lastActivityAt ?? "") >= ENDED_MS);
+  return rows.filter(row => retrying(row, input) && !openTask(row) && !busy.has(row.sessionId) && input.now - Date.parse(row.lastActivityAt ?? "") >= ENDED_MS);
 }
 
 /**

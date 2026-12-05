@@ -46,7 +46,8 @@ test("the 01:11Z rows: each session asleep in its provider retry on a pool hold 
   const candidates = retryCandidates(day.rows, input);
   const waiting = Object.keys(day.tails);
   assert.equal(waiting.length, 176);
-  assert.ok(candidates.length >= 160, `${candidates.length} candidates`);
+  // 141 since 12-05: the 32 subagents still on their task keep their in-turn wait (`openTask`).
+  assert.ok(candidates.length >= 140, `${candidates.length} candidates`);
   assert.ok(candidates.every(row => row.attachedClients <= (chats.has(row.sessionId) ? 1 : 0) && !row.isStreaming && !row.isRunningTools),
     "no client but the service's own attach on a chat, and no turn at work");
   const held = await providerWaits(candidates, at, TEN_MIN, reads());
@@ -54,7 +55,7 @@ test("the 01:11Z rows: each session asleep in its provider retry on a pool hold 
     const waited = at - Date.parse(byId.get(id)!.lastActivityAt!);
     assert.ok(until === null ? waited >= TEN_MIN : until > at && (until > at + POOL_LEAD_MS || waited >= TEN_MIN), id);
   }
-  assert.ok(held.size >= 140, `${held.size} held`);
+  assert.ok(held.size >= 135, `${held.size} held`);
   const before = unloadPlan(day.rows, input);
   const after = unloadPlan(day.rows, { ...input, held });
   assert.ok(!before.some(row => held.has(row.sessionId)), "the unload stopped none of them before");
