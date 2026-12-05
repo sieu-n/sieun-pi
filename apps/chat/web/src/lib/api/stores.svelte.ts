@@ -712,6 +712,7 @@ class Global {
 
   openAfter(read: Promise<void>): void {
     this.listsRead = read.catch(() => undefined);
+    live.waitForHolding();
   }
 
   start(): void {

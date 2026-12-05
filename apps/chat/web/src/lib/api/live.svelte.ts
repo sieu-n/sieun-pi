@@ -136,9 +136,25 @@ class Live {
   private reads = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   private readId = 0;
 
+  /**
+   * Set from the page load's start until the lists' store names what the page holds (`holding`): a start in between opens no socket until
+   * then. Since 2c710ff31 the views mount before the kept hello lists are read, and the open room's watch opened the socket naming no list,
+   * so each reload's first hello carried every job and conversation whole (test/channel/kept-lists-after-mount.spec.ts).
+   */
+  private unnamed = false;
+
+  /** Holds every socket open until `holding` names what the page holds (stores.svelte.ts `restorePages`). */
+  waitForHolding(): void {
+    if (!this.started) this.unnamed = true;
+  }
+
   start(): void {
     if (this.started || typeof WebSocket === "undefined") return;
     this.started = true;
+    if (!this.unnamed) this.begin();
+  }
+
+  private begin(): void {
     this.tryOpen();
     addEventListener("online", () => this.check());
     document.addEventListener("visibilitychange", () => {
@@ -329,6 +345,9 @@ class Live {
   /** Names what the page holds of the hello's lists for each try to open the socket. */
   holding(held: () => Record<string, string | readonly string[]>): void {
     this.held = held;
+    if (!this.unnamed) return;
+    this.unnamed = false;
+    if (this.started) this.begin();
   }
 
   /** Puts back the parts a hello left out or sent in part (`same`, `delta`, shared/hello-parts.ts); the page that names their digests sets it. */

@@ -6,7 +6,10 @@ import { expect, test } from "@playwright/test";
  * day, and read with the pages they held the mount until that read ended; his Mac app's loads spent 239 to 292 ms between main.ts's first
  * line and its kept pages on 12-03 and 12-05. The socket still waits for the lists, so its first hello is a partial one.
  *
- * The test holds the lists' IndexedDB read 2.5 s past its end and checks that the mount came first.
+ * The test holds the lists' IndexedDB read until the mount's mark, so the order comes from the code and not from the box's speed; a load
+ * that finds no kept lists is not held. A mount that waits for the lists gets them after 20 s and fails the order check.
+ * A view the mount starts may ask for the socket before the lists are read: on 12-05 the room's watch opened it naming no list, and each
+ * reload's first hello carried both lists whole (live.svelte.ts `waitForHolding`).
  */
 type Hello = { type: "hello"; partial?: { jobs?: number[]; conversations?: number[] } };
 
@@ -20,10 +23,23 @@ test("a load mounts before the kept hello lists are read, and its socket still n
         const tx = this.transaction;
         let handler: ((this: IDBTransaction, ev: Event) => unknown) | null = null;
         Object.defineProperty(tx, "oncomplete", { configurable: true, get: () => handler, set: (next: typeof handler) => void (handler = next) });
-        tx.addEventListener("complete", event => setTimeout(() => {
-          (window as unknown as { listsReadAt?: number }).listsReadAt ??= performance.now();
-          handler?.call(tx, event);
-        }, 2_500));
+        tx.addEventListener("complete", event => {
+          // A first load reads no lists, and its hello must come to keep them.
+          if (!request.result?.length) return void handler?.call(tx, event);
+          let done = false;
+          const release = () => {
+            if (done) return;
+            done = true;
+            observer.disconnect();
+            (window as unknown as { listsReadAt?: number }).listsReadAt ??= performance.now();
+            handler?.call(tx, event);
+          };
+          const mounted = () => performance.getEntriesByName("main:mount").length > 0;
+          const observer = new PerformanceObserver(() => void (mounted() && setTimeout(release, 0)));
+          observer.observe({ type: "mark" });
+          if (mounted()) setTimeout(release, 0);
+          setTimeout(release, 20_000);
+        });
       }
       return request;
     };
