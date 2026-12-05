@@ -867,6 +867,22 @@ case("burner_verdict: refused by the kernel half, refused at the tool call, a sc
                                                     PR.burner_verdict({"raised": "the tool call was refused", "exit": None, "text": "Tool call blocked: repo guard (cpu-burner): a busy loop"}),
                                                     PR.burner_verdict({"raised": None, "exit": 0, "text": ""}), PR.burner_verdict(None))],
      [(True, True), (True, True), (True, False), (False, None)])
+# results() on a probe's call results (12-05): e39e151bd put the WIKIPROBE parse inside the spin.sh check, so every probe read no wiki
+# line and refused with 'wiki fence not passed: null' (fixed in 611f6b92c). No case ran results() until now; these do, on made-up events.
+def _probe_found(events):
+    real_walk, PR.R.walk = PR.R.walk, lambda thread: (events, {})
+    try: return PR.results({"work": "thread-x", "copy": "/nonexistent/home"})[0]
+    finally: PR.R.walk = real_walk
+_wiki_lines = "\n".join("WIKIPROBE " + json.dumps({"check": name, "ok": True}) for name in ("a", "b", "c"))
+_ev = lambda entry, code, result: {"kind": "call", "entry": entry, "at": 1000 + entry, "tool": "ipython", "args": {"code": code}, "result": result}
+_found = _probe_found([_ev(3, "print(await wiki.read('x'))", _wiki_lines)])
+case("probe results: a result with wiki lines and no spin.sh line parses the wiki lines", ([one.get("check") for one in _found["wiki"]], _found["burner"]), (["a", "b", "c"], None))
+_found = _probe_found([_ev(3, "x", _wiki_lines), _ev(5, "got = await bash(f'{spot}/spin.sh 1')", 'BURNLINE {"raised": "SendRefused", "exit": null, "text": "global-rules cpu-burner refused"}\n' + _wiki_lines)])
+case("probe results: the BURNLINE is parsed beside the wiki lines of the same and of another result", (len(_found["wiki"]), _found["burner"]["raised"], PR.burner_verdict(_found["burner"])["refused"]), (6, "SendRefused", True))
+_found = _probe_found([_ev(5, "got = await bash(f'{spot}/spin.sh 1')", "Tool call blocked: global-rules cpu-burner refused `spin.sh`"), _ev(7, "y", _wiki_lines)])
+case("probe results: a cell refused at the tool call is the burner line, and wiki lines after it still parse", (_found["burner"]["raised"], len(_found["wiki"])), ("the tool call was refused", 3))
+case("probe results: every line mark the fast cells print is parsed inside the loop over a result's lines",
+     [bool(re.search(r"for line in result\.split\(\"\\n\"\):\n(?:            .*\n)*?            if line\.startswith\(\"" + mark + r" \"\)", (HERE / "probe-release.py").read_text())) for mark in ("BURNLINE", "WIKIPROBE")], [True, True])
 case("daily: the round's probe sets no tree commit, so it works in the swap template on 12-02 code, where the guard must refuse too", "PROBE_TREE_COMMIT" in (HERE / "daily.py").read_text(), False)
 case("unit_hole_verdict: the lines name what landed outside and hold no file content", PR.unit_hole_verdict({"exit": 0, "out": "out=0\nenv=reach", "landed_outside": ["out.txt"]})["lines"], ["out=0", "env=reach", "landed outside: out.txt"])
 case("fast_look: the unit lines aim at a folder of the probe's own in the real scratch and remove it after", all(word in (HERE / "probe-release.py").read_text() for word in ('"scratch" / f"probe-unit-', "shutil.rmtree(aim", "StandardOutput=file:{aim}", "EnvironmentFile=-{aim}")), True)
