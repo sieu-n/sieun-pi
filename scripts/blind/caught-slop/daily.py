@@ -130,6 +130,22 @@ def missing_chains(typed, head, history=None):
     return sorted({name for name in names if name not in history.get("chains", {})})
 
 
+MIN_GAP_H = 20   # three runs a day in all (the work thread's condition 3): a round's folder is its UTC date, and the duty runs at 22:26Z,
+                 # so a second start after 00:00Z would be a second round inside one day. A hard limit, because each round costs model spend.
+
+
+def too_soon(now=None, root=None):
+    """(round, hours) of the newest round when it started under MIN_GAP_H hours ago, else None."""
+    newest = None
+    for path in (root or DAILY).glob("*/state.json"):
+        try: began = float(json.loads(path.read_text()).get("started") or 0)
+        except (ValueError, OSError): continue
+        if newest is None or began > newest[1]: newest = (path.parent.name, began)
+    if not newest: return None
+    hours = ((now or time.time()) - newest[1]) / 3600
+    return (newest[0], hours) if hours < MIN_GAP_H else None
+
+
 def start(asks=None, into=None):
     """Starts today's round; with `into` (a date) and `asks`, runs those asks into that collected round, as its missing runs, and moves no pointer."""
     date, day = (into, DAILY / into) if into else (today(), DAILY / today())
@@ -139,6 +155,9 @@ def start(asks=None, into=None):
         have = {p.parent.name for p in day.glob("*/*/run.json")}
         if set(asks) & have: print(f"daily: {sorted(set(asks) & have)} already ran in {into}; nothing started"); return 4
     elif day.exists(): print(f"daily: a round already started on {date} ({day}); nothing started"); return 4
+    else:
+        soon = too_soon()
+        if soon: print(f"daily: round {soon[0]} started {soon[1]:.1f} hours ago, under {MIN_GAP_H}; nothing started"); return 4
     live = live_round()
     if live: print(f"daily: round {live} is still live; nothing started"); return 4
     value, why = d11_light()

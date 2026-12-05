@@ -776,6 +776,12 @@ PR.R.agent_ref = lambda thread: {"comm": "comm-1"}
 _f, _ = PR.results({"work": "work-1", "sends": {"made_up": "x"}})
 PR.R.walk, PR.R.agent_ref = _walk, _ref
 case("results: the comm thread's own file is walked for plain_send lines (release-c069088)", [(line["form"], line["to"]) for line in _f["send_lines"]], [("plain", "real")])
+# A second start inside one day (12-05): a round's folder is its UTC date, so a start after 00:00Z must still refuse.
+_tmp = Path(tempfile.mkdtemp(dir=DATA / "handover-test")); (_tmp / "2026-12-04").mkdir()
+(_tmp / "2026-12-04" / "state.json").write_text(json.dumps({"started": 1000000.0}))
+case("daily too_soon: 3.3 hours after a round's start refuses, 23.7 hours after does not, and no round refuses nothing",
+     (DY.too_soon(1000000.0 + 3.3 * 3600, _tmp)[0], DY.too_soon(1000000.0 + 23.7 * 3600, _tmp), DY.too_soon(5.0, _tmp / "none")), ("2026-12-04", None, None))
+shutil.rmtree(_tmp, ignore_errors=True)
 # p579 (12-04): a Python skill that does not import in the test kernel refuses the round and names the skill.
 _tmp = Path(tempfile.mkdtemp(dir=DATA / "handover-test")); (_tmp / "runs").mkdir()
 (_tmp / "runs" / "daily-probe.json").write_text("{}")
