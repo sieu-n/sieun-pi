@@ -4,6 +4,7 @@ import {
   AGENT, DM, accountChip, accountRow, escape, openConversation, dialog, openAccounts, openMenu, poolState, postedAction, providerOf, providerTab, readView, resetPool, rowIn, showProvider,
   type AccountLogin, type AccountsView, type PoolAccount, type UsageRefresh,
 } from "./helpers.ts";
+import { fakeLive } from "../fake-live.ts";
 
 /**
  * Every action that changes the fake pi-pool (FEATURES.md 12 to 34 and the picker's choice). They share the fake's state, so this file
@@ -545,21 +546,18 @@ test("36 a chip that opened before its live socket joined shows a pick made else
   await unpinClaude(request);
   const claude = providerOf(await readView(request, DM), "anthropic");
   const row = spare(claude.rows, [claude.resolution?.account, claude.poolPin])!;
+  const live = await fakeLive(page);
   await openConversation(page, DM);
   const chip = accountChip(page);
   await expect(chip).toContainText("Auto");
-  let join = false;
-  await page.routeWebSocket(/\/api\/live/, ws => {
-    if (join) ws.connectToServer();
-    else ws.close();
-  });
+  await live.shut(true);
   const used = await request.post(ACCOUNTS, { data: { action: "use", provider: "anthropic", account: row.id, id: DM } });
   expect(used.ok()).toBe(true);
   await page.reload();
   await expect(chip).toBeVisible({ timeout: 15_000 });
   const mode = async () => providerOf((await (await request.get(`${ACCOUNTS}?thread=${DM}&kept=1`)).json()) as AccountsView, "anthropic").resolution?.selection.mode;
   await expect.poll(mode, { timeout: 15_000, message: "the server's read behind the chip's answer kept the pick" }).toBe("manual");
-  join = true;
+  await live.shut(false);
   await expect(chip).toContainText("Manual", { timeout: 20_000 });
   await expect(chip).toContainText(row.email);
 });
