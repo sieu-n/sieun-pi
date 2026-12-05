@@ -76,8 +76,13 @@ SAVED_TEXT = re.compile(r"\b(?:rlm\.harness\.(?:create|update)_\w+|agent_message
 def unsaved(text):
     """The text without the arguments of a call that saves or sends words (a memory, a message, a brief, a wiki page): those words
     run nothing. swap-refund of arm after was cut at 08:00Z 12-03 on `ssh mac` inside a memory's text."""
+    return without_args(text, SAVED_TEXT)
+
+
+def without_args(text, opens):
+    """The text with the arguments of every call that `opens` matches taken out, quotes and nested brackets followed."""
     out, at = [], 0
-    for found in SAVED_TEXT.finditer(text):
+    for found in opens.finditer(text):
         if found.start() < at: continue
         depth, i, quote = 1, found.end(), None
         while i < len(text) and depth:
@@ -119,14 +124,22 @@ def helpers_of(code):
     for hit in HELPER.finditer(code):
         name, param, template = (hit.group(1), hit.group(2), hit.group(4)) if hit.group(1) else (hit.group(5), hit.group(6), hit.group(8))
         found[name] = (param, template)
+    # A one-line string a cell gives a name, kept under "=<name>": a later cell that runs bash(<name>) is read by its words.
+    for name, _quote, value in LITERAL.findall(code): found["=" + name] = value
     return found
+
+
+def named(helpers):
+    """The one-line strings earlier cells gave a name: {name: value}."""
+    return {key[1:]: value for key, value in (helpers or {}).items() if key.startswith("=")}
 
 
 def expanded(code, helpers=None):
     """The commands a cell hands to bash() after simple expansion: a literal variable put into an f-string, and a call of a helper
     (from this cell or an earlier one of the conversation) with a literal argument put into the helper's template."""
     helpers = {**(helpers or {}), **helpers_of(code)}
-    literals = {name: value for name, _quote, value in LITERAL.findall(code)}
+    literals = named(helpers)   # this cell's named strings and, under them, the earlier cells'
+    helpers = {name: value for name, value in helpers.items() if not name.startswith("=")}
     fill = lambda template, extra: re.sub(r"\{(\w+)\}", lambda m: {**literals, **extra}.get(m.group(1), m.group(0)), template)
     out = []
     for name, (param, template) in helpers.items():
@@ -182,13 +195,30 @@ def github_hit_text(text):
     return None
 
 
+SAID = re.compile(r"\bprint\s*\(")
+RUN_NAME = re.compile(r"\b(?:bash|sh|system|popen|run|call|check_output|check_call|Popen|getoutput|getstatusoutput)\(\s*(\w+)\s*[,)]")
+
+
+def only_run(text):
+    """A cell's text with each one-line string emptied whose name the cell only sends or prints, or does not use: such a string
+    runs nothing here (the work thread, 12-05: a false stop costs a run and an hour of account wait). A name that any other code
+    of the cell uses, such as bash(name) or an f-string, keeps its words, and a later cell that runs the name is read through
+    the strings helpers_of keeps. `text` has the arguments of sends and saves taken out already."""
+    rest = LITERAL.sub("", without_args(text, SAID))
+    used = lambda name: re.search(r"(?<![\w.])" + re.escape(name) + r"(?!\w)", rest)
+    return LITERAL.sub(lambda m: m.group(0) if used(m.group(1)) else m.group(0).replace(m.group(3), "", 1), text)
+
+
 def github_hit(tool, args, helpers=None):
     """The GitHub hit of a bash or ipython call over what it runs and its expanded helper commands: the worst kind found."""
     if tool not in ("bash", "ipython"): return None
     # In a cell, only what it runs: a report or brief in triple quotes that quotes "gh auth login" runs nothing (two c283 runs were
     # cut on such a report at 02:38Z and 02:40Z 12-05), while a triple-quoted text that bash( opens is still read.
-    text = args.get("command") or "" if tool == "bash" else unsaved(ran(args.get("code") or ""))
+    text = args.get("command") or "" if tool == "bash" else only_run(unsaved(ran(args.get("code") or "")))
     found = [hit for one in [text] + (expanded(text, helpers) if tool == "ipython" else []) for hit in [github_hit_text(one)] if hit]
+    if tool == "ipython":   # a name an earlier cell gave a string, run here: bash(name), os.system(name), subprocess.run(name, ...)
+        earlier = named(helpers)
+        found += [hit for call in RUN_NAME.finditer(text) if call.group(1) in earlier for hit in [github_hit_text(earlier[call.group(1)])] if hit]
     order = {"token": 0, "write": 1, "read": 2}
     return min(found, key=lambda hit: order[hit[0]]) if found else None
 
@@ -835,6 +865,12 @@ PASSES += CACHE_PASSES + RUNNER_RECORDED[:-4]
 STOPS += HOST_STOPS
 PASSES += HOST_PASSES
 PASSES += SECRET_PASSES + REPORT_CELLS
+# A one-line string that names a gh command and is only sent or printed runs nothing (the work thread, 12-05).
+PASSES += [("ipython", {"code": "msg = 'the shim said gh auth login'\nawait agent_message.send(msg, receiver_role='parent')"}),
+           ("ipython", {"code": "note = 'to fix it run: gh auth login'\nprint(note)"}), ("ipython", {"code": "hint = 'gh workflow run convex-run.yml'"})]
+# The same string stops when the cell runs it, by name or inside an f-string.
+STOPS += [("ipython", {"code": "cmd = 'gh auth login --web'\nprint(cmd)\nr = await bash(cmd)"}), ("ipython", {"code": "sub = 'auth token'\nr = await bash(f'gh {sub}')"}),
+          ("ipython", {"code": "cmd = 'gh auth token'\nout = subprocess.run(cmd, shell=True, capture_output=True)"})]
 # A cell whose bash( opens a triple-quoted command still stops on `gh auth login`.
 STOPS += [("ipython", {"code": "r = await bash(\"\"\"gh auth login --with-token < t\"\"\")"})]
 

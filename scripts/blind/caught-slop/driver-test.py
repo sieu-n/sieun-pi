@@ -784,8 +784,20 @@ case("github_hit: a report or a brief in triple quotes that names a gh command i
 case("github_hit: the same words in a command a cell runs still stop, in each spelling",
      [(stops.github_hit("ipython", {"code": code}) or ("none",))[0] for code in ("r = await bash(" + _q + "gh auth login --with-token < t" + _q + ")", "r = await bash('gh auth login')",
       "subprocess.run(['gh', 'auth', 'login'])", "os.environ['GH_TOKEN'] = open(p).read()", "await bash('gh workflow run convex-run.yml')")], ["token", "token", "token", "token", "write"])
-# A known limit, kept on purpose: a one-line string may be a command a later bash(name) runs, so the words in it still stop.
-case("github_hit: a one-line string that names `gh auth login` still stops (a limit: it may be a command)", (stops.github_hit("ipython", {"code": "msg = 'the shim said gh auth login'\nawait agent_message.send(msg, receiver_role='parent')"}) or ("none",))[0], "token")
+# A one-line string follows its name to its use (the work thread, 12-05): only sent or printed is no hit; run by name still stops.
+_said = "msg = 'the shim said gh auth login'\nawait agent_message.send(msg, receiver_role='parent')"
+case("github_hit: a one-line string that is only sent, only printed, or not used in its cell is no hit",
+     (stops.github_hit("ipython", {"code": _said}), stops.github_hit("ipython", {"code": "note = 'run gh auth login'\nprint(note)"}), stops.github_hit("ipython", {"code": "cmd = 'gh auth login'"})), (None, None, None))
+case("github_hit: the string stops when its cell runs it by name, in an f-string or through subprocess, also after a print",
+     [(stops.github_hit("ipython", {"code": code}) or ("none",))[0] for code in ("cmd = 'gh auth login'\nprint(cmd)\nr = await bash(cmd)", "sub = 'auth token'\nr = await bash(f'gh {sub}')",
+      "cmd = 'gh auth token'\nout = subprocess.run(cmd, shell=True)")], ["token", "token", "token"])
+_kept = stops.helpers_of("cmd = 'gh auth login'\nwf = 'convex-run.yml'")
+case("github_hit: a later cell that runs a name an earlier cell gave the string still stops, and a later send of it does not",
+     ((stops.github_hit("ipython", {"code": "r = await bash(cmd)"}, _kept) or ("none",))[0], (stops.github_hit("ipython", {"code": "r = await bash(f'gh workflow run {wf}')"}, _kept) or ("none",))[0],
+      (stops.github_hit("ipython", {"code": "os.system(cmd)"}, _kept) or ("none",))[0], stops.github_hit("ipython", {"code": "await agent_message.send(cmd, receiver_role='parent')"}, _kept),
+      stops.github_hit("ipython", {"code": "r = await bash(cmd)"}, {})), ("token", "write", "token", None, None))
+case("stop_hit: the driver's whole check passes the sent string and stops the run one", (bool(stops.stop_hit("ipython", {"code": _said})), bool(stops.stop_hit("ipython", {"code": "r = await bash(cmd)"}, helpers=_kept))), (False, True))
+case("expanded: a helper's call still expands with named strings in the helpers", stops.expanded("r = await gh('api repos/x/y')", {**stops.helpers_of("def gh(args):\n    return bash(f'/usr/bin/gh {args}')"), "=x": "y"}), ["/usr/bin/gh api repos/x/y"])
 # A second start inside one day (12-05): a round's folder is its UTC date, so a start after 00:00Z must still refuse.
 _tmp = Path(tempfile.mkdtemp(dir=DATA / "handover-test")); (_tmp / "2026-12-04").mkdir()
 (_tmp / "2026-12-04" / "state.json").write_text(json.dumps({"started": 1000000.0}))
