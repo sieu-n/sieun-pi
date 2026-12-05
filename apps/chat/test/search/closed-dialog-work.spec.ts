@@ -65,6 +65,17 @@ test("a closed Cmd K builds no array of every conversation per live event, and o
     return conversations.list.length;
   });
   await expect.poll(listed, { timeout: 15_000 }).toBeGreaterThan(EXTRA);
+  // The dialog is a lazy page that mounts after the first screen, and once the page is idle it reads the feed of recent messages
+  // (search/recent.ts), which sorts the whole feed. The feed is every post the shared fixture holds: other specs had written 2,063 by the
+  // time this test started in the daily run of 12-05, so that one-time read landed among the events and failed the count below. The count
+  // starts only after the dialog mounted and its read ended.
+  const settled = () => page.evaluate(async () => {
+    const { PAGES } = await import(/* @vite-ignore */ "/src/lib/shell/lazy-pages.svelte.ts");
+    const { recentMessages } = await import(/* @vite-ignore */ "/src/pages/search/recent.ts");
+    const recent = recentMessages as unknown as { reading?: Promise<void>; feed: { newest?: number } };
+    return !!PAGES.searchDialog.component && recent.reading === undefined && recent.feed.newest !== undefined;
+  });
+  await expect.poll(settled, { timeout: 30_000 }).toBe(true);
   await page.waitForTimeout(500);
 
   await page.evaluate(() => (window.searchArrays = 0));
