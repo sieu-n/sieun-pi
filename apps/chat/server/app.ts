@@ -740,22 +740,37 @@ export class App {
     });
     let own: OwnMeili | undefined;
     let memory: Record<string, string> = {};
+    let sentAt: number | undefined;
     const file = join(config.dataDir, "search", "meili.json");
     // With the cache kind in chat.sqlite, the cursor is a cache row under the file's name.
     const { caches } = this.store;
     if (config.meili) {
       // `cursor` is this box's cursor as the file kept it before other boxes were indexed too.
-      type Saved = { v?: number; cursor?: string; cursors?: Record<string, string> };
+      type Saved = { v?: number; cursor?: string; cursors?: Record<string, string>; sent?: number };
       const saved = caches ? ((caches.read("search/meili.json") ?? {}) as Saved) : readJson<Saved>(file, {});
-      if (saved.v === SEARCH_DOC_VERSION) memory = saved.cursors ?? (saved.cursor === undefined ? {} : { [config.box]: saved.cursor });
+      if (saved.v === SEARCH_DOC_VERSION) {
+        memory = saved.cursors ?? (saved.cursor === undefined ? {} : { [config.box]: saved.cursor });
+        sentAt = saved.sent;
+      }
     }
+    const keepCursors = () => {
+      if (!config.meili) return;
+      const next = { v: SEARCH_DOC_VERSION, cursors: memory, ...(sentAt === undefined ? {} : { sent: sentAt }) };
+      if (caches) void caches.write("search/meili.json", next);
+      else writeJson(file, next);
+    };
     const cursors = {
       get: (box: string) => memory[box],
       set: (box: string, next: string) => {
         memory = { ...memory, [box]: next };
-        if (!config.meili) return;
-        if (caches) void caches.write("search/meili.json", { v: SEARCH_DOC_VERSION, cursors: memory });
-        else writeJson(file, { v: SEARCH_DOC_VERSION, cursors: memory });
+        keepCursors();
+      },
+    };
+    const sent = {
+      get: () => sentAt,
+      set: (at: number) => {
+        sentAt = at;
+        keepCursors();
       },
     };
     // The hidden threads Meilisearch holds flagged, kept for the next start; with the cursors, only for the Meilisearch that outlives the server.
@@ -789,7 +804,7 @@ export class App {
         own = await startOwnMeili();
         return own.meili;
       },
-      sources: [ownSource, ...others], cursors, flagged, scrubbed, channelCopy: likeRegex(CHANNEL_COPY_LIKE), log: this.log,
+      sources: [ownSource, ...others], cursors, sent, flagged, scrubbed, channelCopy: likeRegex(CHANNEL_COPY_LIKE), log: this.log,
       allPosts: () => [...this.groups.rows().map(row => row.id), ...this.agents.list().map(record => record.room)]
         .flatMap(room => this.agentStore.postsOf(room).flatMap(post => this.postDoc(room, post) ?? [])),
     });

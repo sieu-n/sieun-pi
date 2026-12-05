@@ -1,13 +1,14 @@
 /**
  * Search sends what agents wrote to Meilisearch at most once every `SEND_SPACING_MS`, ten minutes: with 1.8 million documents a batch took
  * 45 to 78 s whatever its size, so 60 s apart kept Meilisearch indexing 43 to 53 min of each hour on 12-04 and 5 min apart 12 to 14 (p581).
- * A waiting document Meilisearch holds no copy of stays out of the search's filter once a search has asked about it.
+ * A waiting document Meilisearch holds no copy of stays out of the search's filter once a search has asked about it. A start keeps the last
+ * server's send time and sends the posts that changed during the hand-over with its next spaced send.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none --test-timeout=120000 test/server/search-spacing.test.ts
  */
 import assert from "node:assert/strict";
 import { after, before, mock, test } from "node:test";
 import { type MeiliSearchAnswer, type OwnMeili, startOwnMeili } from "../../server/meili.ts";
-import { type EntryRow, SEND_SPACING_MS, SearchEngine } from "../../server/search-engine.ts";
+import { type EntryRow, type PostDoc, postDocId, SEND_SPACING_MS, SearchEngine } from "../../server/search-engine.ts";
 
 let own: OwnMeili;
 before(async () => {
@@ -81,4 +82,68 @@ test("a write a minute after a send waits for the send ten minutes after it, fou
   assert.equal((await one.search("wombat", entries, { sort: "recent", limit: 10 })).total, 3);
   assert.equal((await one.search("wombat", entries, { sort: "relevance", limit: 10 })).total, 3);
   one.stop();
+});
+
+
+test("a start a minute after the last server's send waits out its spacing, and the posts that changed meanwhile go with that send", async () => {
+  const rows = [row(101, "an echidna entry")];
+  const cursors = new Map<string, string>();
+  let sentAt: number | undefined;
+  let text = "the echidna post";
+  const post = (): PostDoc => ({
+    id: postDocId("ch_echidna", "p1"), source: "post", text, reactions: "", at: 700, tier: 0, author: "owner", room: "ch_echidna", post: "p1",
+    dm: false, listed: true, ownerPost: true, kind: "room.post", has: [],
+  });
+  const engine = () => new SearchEngine({
+    connect: async () => own.meili,
+    sources: [{ box: "echidna-box", atSearch: true, up: () => true, read: cursor => ({ rows: rows.slice(Number(cursor ?? 0)), cursor: String(rows.length), more: false }) }],
+    allPosts: () => [post()],
+    cursors: { get: box => cursors.get(box), set: (box, cursor) => void cursors.set(box, cursor) },
+    sent: { get: () => sentAt, set: at => void (sentAt = at) },
+    channelCopy: /^\[#/,
+    log: () => undefined,
+  });
+  const first = engine();
+  await first.settled();
+  rows.push(row(102, "a second echidna entry"));
+  first.scheduleRefresh();
+  for (const until = performance.now() + 5_000; sentAt === undefined && performance.now() < until;) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(sentAt !== undefined, "the spaced send kept its time");
+  await first.settled();
+  first.stop();
+
+  const puts: number[] = [];
+  const { put } = own.meili;
+  own.meili.put = (uid, docs) => {
+    puts.push(Date.now());
+    return put.call(own.meili, uid, docs);
+  };
+  const last = sentAt!;
+  mock.timers.enable({ apis: ["setTimeout", "Date"], now: last + 60_000 });
+  const second = engine();
+  try {
+    text = "the echidna post, edited during the hand-over";
+    rows.push(row(103, "a third echidna entry, written during the hand-over"));
+    await second.start();
+    second.scheduleRefresh();
+    mock.timers.tick(0);
+    const quiet = performance.now() + 1_000;
+    while (performance.now() < quiet) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(puts.length, 0, "the start sent nothing of its own");
+    const found = await second.search("echidna", { op: "or", conds: [entries, { op: "eq", field: "source", value: "post" }] }, { sort: "recent", limit: 10 });
+    assert.equal(found.total, 4);
+    assert.ok(found.docs.some(doc => doc.text.includes("edited during the hand-over")));
+    mock.timers.tick(SEND_SPACING_MS - 60_000);
+    for (const until = performance.now() + 3_000; !puts.length && performance.now() < until;) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(puts.length, 1, "one send, ten minutes after the last server's");
+    assert.equal(puts[0], last + SEND_SPACING_MS);
+    assert.equal(sentAt, last + SEND_SPACING_MS);
+  } finally {
+    mock.timers.reset();
+    own.meili.put = put;
+  }
+  await second.settled();
+  const held = await own.meili.fetch<{ text: string }>("search", [postDocId("ch_echidna", "p1")], ["text"]);
+  assert.equal(held[0]?.text, "the echidna post, edited during the hand-over");
+  second.stop();
 });

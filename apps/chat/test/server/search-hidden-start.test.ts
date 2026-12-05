@@ -83,6 +83,8 @@ test("a start names no flagged thread in its filter, and marks a newly hidden th
   second.meiliWaitMs = 2 ** 31 - 1;
   try {
     await second.start();
+    // The start leaves the edited post for the next spaced send; that send leaves now, so its wait in Meilisearch is the one held.
+    await second.refresh();
     const filter = filterText(entries(second));
     assert.ok(!filter.includes("t_comm"), `the start named the flagged thread: ${filter}`);
     assert.equal(await Promise.race([done(second.flagHidden()), slow.held()]), "done", "marking the newly hidden thread waited for the start's own send");
@@ -110,6 +112,7 @@ test("a send flagged before a thread became hidden is waited for before the thre
   one.hiddenThreads = () => hidden;
   try {
     await one.start();
+    await one.refresh();
     await one.flagHidden();
     hidden = ["t_work"];
     assert.equal(await Promise.race([done(one.flagHidden()), slow.held()]), "held", "the thread counted as marked before the send that flagged it otherwise landed");

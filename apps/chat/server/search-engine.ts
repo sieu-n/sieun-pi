@@ -419,6 +419,11 @@ export interface EngineDeps {
   flagged?: { get(): readonly string[]; set(threads: readonly string[]): void };
   /** `SearchEngine.scrubbedThreads` as the last server left it, and its store, so a start does not read every private thread's documents again. */
   scrubbed?: { get(): readonly string[]; set(threads: readonly string[]): void };
+  /**
+   * When the last spaced send left, kept for the next start, so a release's hand-over does not send at once and start the spacing again:
+   * each one added a batch of 45 to 164 s on 12-05 (p581).
+   */
+  sent?: { get(): number | undefined; set(at: number): void };
   channelCopy: RegExp;
   log: (line: string) => void;
 }
@@ -516,6 +521,7 @@ export class SearchEngine {
   constructor(private readonly deps: EngineDeps) {
     this.flagged = new Set(deps.flagged?.get());
     this.scrubbedThreads = new Set(deps.scrubbed?.get());
+    this.lastSend = Math.min(deps.sent?.get() ?? 0, Date.now());
   }
 
   /** Stores the flagged threads that are still hidden: a thread that left the list may get documents without `hidden` from here on. */
@@ -562,8 +568,14 @@ export class SearchEngine {
           opened();
           const openMs = Math.round(performance.now() - began);
           const changed = await this.changedPosts(posts);
-          await this.putDocs(changed.docs, { hold: true, held: changed.held });
-          this.deps.log(`search: open for searches in ${openMs} ms; the ${posts.length} posts checked and ${changed.docs.length} changed ones sent ` +
+          // The changed posts wait in memory for the next spaced send, as a post changed after the start does; a send of their own was a
+          // batch of 2 to 10 documents that cost Meilisearch 26 to 40 s at each hand-over on 12-05.
+          for (const doc of changed.docs) {
+            this.pending.set(doc.id, { doc, held: changed.held.get(doc.id), ...(this.pending.get(doc.id)?.sending ? { sending: true as const } : {}) });
+            this.unsent.set(doc.id, doc);
+          }
+          if (changed.docs.length) this.scheduleRefresh();
+          this.deps.log(`search: open for searches in ${openMs} ms; the ${posts.length} posts checked and ${changed.docs.length} changed ones wait for the next send ` +
             `${Math.round(performance.now() - began)} ms after the start`);
           void this.markSystemInputs().catch(error => this.deps.log(`search: ${String(error)}`));
         } else {
@@ -770,12 +782,16 @@ export class SearchEngine {
       .catch(error => this.deps.log(`search: ${String(error)}`));
   }
 
-  /** A `refresh` at most once per `SEND_SPACING_MS`, for a write that landed or a search; `settled` and the first start send at once. */
+  /**
+   * A `refresh` at most once per `SEND_SPACING_MS` after the last one, kept across starts (`EngineDeps.sent`), for a write that landed or a
+   * search; `settled` sends at once.
+   */
   scheduleRefresh(): void {
     if (this.sendTimer) return;
     this.sendTimer = setTimeout(() => {
       this.sendTimer = undefined;
       this.lastSend = Date.now();
+      this.deps.sent?.set(this.lastSend);
       void this.refresh().catch(error => this.deps.log(`search: ${String(error)}`));
     }, Math.max(0, this.lastSend + SEND_SPACING_MS - Date.now()));
     this.sendTimer.unref?.();
