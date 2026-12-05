@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { open } from "../channel/helpers";
+import { fakeLive } from "../fake-live.ts";
 
 /**
  * Under a shot of his Mac's memory panel the owner asked "why so fucking fat" (#sw-factory-build p267, 11-30). One cause was pixels: each
@@ -167,7 +168,7 @@ test("with the room scrolled up, the Jump to latest pill shows centered over the
     await page.mouse.wheel(0, -600);
     await expect(jump).toBeVisible({ timeout: 1000 });
   }).toPass({ timeout: 10_000 });
-  await page.keyboard.type("typed while the room is scrolled up", { delay: 20 });
+  await page.keyboard.type("typed", { delay: 20 });
   await expect(jump).toBeVisible();
 
   const pill = page.locator(".timeline > .jump");
@@ -191,14 +192,12 @@ test("with the room scrolled up, the Jump to latest pill shows centered over the
 
 test("a toast that stays holds a layer of its own size, not one across the window", async ({ page }) => {
   // Another web build's name in the hello reads as a new release, whose toast stays until the page reloads (test/shell/toaster.spec.ts).
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    const server = ws.connectToServer();
-    ws.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      const event = typeof message === "string" ? (JSON.parse(message) as { type?: string; me?: { web?: string } }) : null;
-      if (event?.type === "hello" && event.me) ws.send(JSON.stringify({ ...event, me: { ...event.me, web: "/assets/index-next.js" } }));
-      else ws.send(message);
-    });
+  await fakeLive(page, {
+    fromServer: (text) => {
+      if (!text.startsWith('{"type":"hello"')) return text;
+      const event = JSON.parse(text) as { me?: { web?: string } };
+      return event.me ? JSON.stringify({ ...event, me: { ...event.me, web: "/assets/index-next.js" } }) : text;
+    },
   });
   await page.goto("/#/settings/keyboard");
   const toast = page.getByRole("region", { name: "Notifications" }).locator(".toast").filter({ hasText: "A new version of the chat is out" });
