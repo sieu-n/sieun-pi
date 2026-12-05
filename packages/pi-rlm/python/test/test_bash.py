@@ -89,7 +89,7 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
         namespace.update(
             _IS_POSIX=False,
             signal=SimpleNamespace(SIGTERM=15),
-            asyncio=SimpleNamespace(get_running_loop=lambda: loop),
+            asyncio=SimpleNamespace(get_running_loop=lambda: loop, Event=asyncio.Event),
             __builtins__={**vars(__import__("builtins")), "__import__": isolated_import},
         )
         schedule = FunctionType(
