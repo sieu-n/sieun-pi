@@ -26,7 +26,7 @@ Run every command from `~/.local/share/sieun-pi-apps-chat/current/apps/chat`.
 
 ## Who moves a leftover
 
-The merge writes the leftover rows to `~/.pi/agent/chat/agents/ag_agent-factory/wiki-leftovers.json`, each with its `mover`. The mover is the writer when it is a sw factory agent, else the agent the reader named from the agents' briefs as the folder's owner. Each agent's Area review reads its rows there and moves those pages in its tidy.
+The merge writes the leftover rows to `~/.pi/agent/chat/agents/ag_agent-factory/wiki-leftovers.json`, each with its `mover`. The mover is the agent whose brief names that one page, else the writer when it is a sw factory agent, else the agent the reader named from the agents' briefs as the folder's owner. Each agent's Area review reads its rows there and moves those pages in its tidy.
 
 This job moves every row whose mover is empty, plus agent factory's own rows, to the row's `move_to`. When a row has `keep_facts`, put those facts on its page first, and start that page when it does not exist, then move the rest. A row with `keep_facts` stays listed after its page left the core wiki, until the page named for the facts changes. When a mover's Area review report answers such a row "none kept" with its reason, set the row's `keep_facts` to null in the ledger, and it drops out at the next merge. A page with no owner goes to `archive/<old path>`, because no agent's notes folder takes it, and propose to the work thread which agent's brief should claim its folder.
 
@@ -46,7 +46,9 @@ The rows go to the ledger's `files` list and the leftover ones to the `files` li
 
 Each agent's Area review hands its leftover files to it, one item per folder inside the red tidy item. This job moves the files whose mover is empty, with the same move call as a page.
 
-Folder claims come from `owners/<agent>.json` in the duty folder, one per agent, with each folder its brief names. Update the file when a brief claims or drops a wiki folder.
+Claims come from `owners/<agent>.json` in the duty folder, one per agent, as `{agent, claims}`. Read each live agent's brief at `http://127.0.0.1:5184/wiki/raw/agents/<slug>/brief.md`, and write one `{"folder": "<path>"}` for each wiki folder it says it owns and one `{"page": "<path>.html"}` for each single core page it says it keeps, with the brief's line as `brief_line`. Update the file when a brief claims or drops a folder or a page.
+
+A page claim wins over every folder claim and over the writer, so a page one agent keeps inside another agent's folder goes to the agent that keeps it. A file takes the claim on its own path first, then the longest claimed folder holding it.
 
 ## Where each cause gets fixed
 

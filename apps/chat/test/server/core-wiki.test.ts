@@ -5,8 +5,13 @@
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/core-wiki.test.ts
  */
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { chunkPaths, codeReads, coreLights, type DiskFile, FULL_PASS_DAYS, judgeFiles, type Ledger, leftoversOf, type LivePage, mergeRound, moverOf, planPaths, refsOf, type Row, type SourcePage, writerSlug } from "../../scripts/duties/core-wiki.ts";
+import { SAME_BYTES } from "../../scripts/duties/wiki-leftovers.ts";
+import { factsOpen } from "../../scripts/duties/wiki-leftovers.ts";
+import { chunkPaths, claimOf, codeReads, coreLights, type DiskFile, firstWriter, FULL_PASS_DAYS, judgeFiles, type Ledger, leftoversOf, type LivePage, mergeRound, moverOf, planPaths, readClaims, refsOf, type ReviewRun, type Row, sameBytesIn, type SourcePage, withToldAt, writerSlug } from "../../scripts/duties/core-wiki.ts";
 
 const now = Date.parse("2026-12-06T00:00:00Z");
 const iso = (hoursAgo: number) => new Date(now - hoursAgo * 3_600_000).toISOString();
@@ -71,7 +76,7 @@ test("merge keeps a leftover's first-seen and told days, takes the reader's fold
     { path: "apps/a/bad.html", verdict: "maybe" },
     { path: "apps/a/q.html", verdict: "current", writer: "api-portal (t:2)", kind: "current reference", why: "w.", leftover_part: "Changed since the 01:13Z review" },
   ], ["apps/a/s.html", "apps/a/n.html", "apps/a/q.html"], [page("apps/a/s.html"), page("apps/a/n.html"), page("apps/a/o.html"), page("apps/a/q.html")], at, "r2", new Set(["api-portal"]));
-  assert.deepEqual(next.rows.map(one => [one.path, one.writer, one.mover, one.first_seen_leftover, one.told_at]), [["apps/a/n.html", "unknown", "api-portal", at, at], ["apps/a/o.html", "prime", "", at, at], ["apps/a/q.html", "api-portal", "api-portal", null, null], ["apps/a/s.html", "api-portal", "api-portal", iso(30), iso(30)]]);
+  assert.deepEqual(next.rows.map(one => [one.path, one.writer, one.mover, one.first_seen_leftover, one.told_at]), [["apps/a/n.html", "unknown", "api-portal", at, null], ["apps/a/o.html", "prime", "", at, null], ["apps/a/q.html", "api-portal", "api-portal", null, null], ["apps/a/s.html", "api-portal", "api-portal", iso(30), iso(30)]]);
   assert.equal(moverOf("api-portal", "crawler-guy", new Set(["api-portal", "crawler-guy"])), "api-portal", "a writer that is an agent moves its own page");
   assert.deepEqual(next.round!.missing, []);
   const part = next.rows.find(one => one.path === "apps/a/q.html")!;
@@ -163,8 +168,80 @@ test("a leftover with facts to keep stays in the ledger and the leftovers light 
   assert.equal(lights.metrics.facts_to_keep, 1);
   assert.match(String(lights.lights[0]!.value), /^1: devops-guy 1; 1 of them are facts to keep from pages already moved;/, "inside the leftovers light, said so (c133)");
   assert.match(lights.flagged.find(one => one.kind === "facts_to_keep")!.excerpt, /Put 1 facts on domains\/devops\/komodo\/containers\.html first\./);
-  const held = mergeRound(left, [], [], [page("domains/devops/komodo/containers.html", 0)], iso(0), "r2", new Set(["devops-guy"]));
+  assert.equal(mergeRound(left, [], [], [page("domains/devops/komodo/containers.html", 0)], iso(0), "r2", new Set(["devops-guy"])).rows.length, 1, "no review has handed the row yet, so its facts stay open");
+  const told = withToldAt(left, [{ mover: "devops-guy", at: now - 1_800_000, handed: new Set([read[0]!.path].map(path => `leftover:${path}`)) }]);
+  const held = mergeRound(told, [], [], [page("domains/devops/komodo/containers.html", 0)], iso(0), "r2", new Set(["devops-guy"]));
   assert.deepEqual(held.rows, [], "the page named for the facts changed after the row was told");
   const bare = mergeRound(undefined, [{ ...read[0]!, keep_facts: null }], [read[0]!.path], [], at, "r", new Set(["devops-guy"]));
   assert.deepEqual(bare.rows, [], "a leftover with no facts to keep drops out once it left");
+});
+
+test("a page created before its first revision has an unknown writer, since that revision is a later edit by someone else", () => {
+  const fix = { author: "knowledge-manager (t:4)", ts: "2026-11-20T03:00:00Z" };
+  const late = firstWriter(fix, "2026-10-22");
+  assert.equal(late, "unknown (created 2026-10-22, before its first revision on 2026-11-20 by knowledge-manager (t:4))");
+  assert.equal(writerSlug(late), "unknown");
+  for (const created of ["2026-11-20", "2026-11-20T09:00:00+09:00", null, undefined, "not a date"]) assert.equal(firstWriter(fix, created), "knowledge-manager (t:4)", String(created));
+  assert.equal(firstWriter(undefined, "2026-10-22"), null);
+});
+
+test("a leftover file whose target already holds its bytes says to delete the core copy, and a target with other bytes or none says to move (c283)", () => {
+  const root = mkdtempSync(join(tmpdir(), "core-wiki-same-"));
+  try {
+    const put = (path: string, text: string) => { mkdirSync(join(root, path, ".."), { recursive: true }); writeFileSync(join(root, path), text); };
+    for (const name of ["same", "other", "none"]) put(`domains/d/assets/${name}.png`, "png bytes");
+    put("agents/agent-factory/notes/assets/same.png", "png bytes");
+    put("agents/agent-factory/notes/assets/other.png", "png bytez");
+    const files = ["same", "other", "none"].map(name => disk(`domains/d/assets/${name}.png`));
+    const rows = judgeFiles(files, [], [{ folder: "domains/d", agent: "agent-factory" }], new Set(["agent-factory"]), undefined, iso(0), new Map(), () => undefined, sameBytesIn(root));
+    assert.deepEqual(rows.map(one => [one.path, one.move_to]), [
+      ["domains/d/assets/none.png", { where: "writer folder", path: "agents/agent-factory/notes/assets/none.png" }],
+      ["domains/d/assets/other.png", { where: "writer folder", path: "agents/agent-factory/notes/assets/other.png" }],
+      ["domains/d/assets/same.png", { where: SAME_BYTES, path: "agents/agent-factory/notes/assets/same.png" }],
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a brief's claim on one page wins over every folder claim and the reader's folder owner, in the mover rule and in claimOf", () => {
+  const dir = mkdtempSync(join(tmpdir(), "core-wiki-claims-"));
+  try {
+    mkdirSync(join(dir, "owners"));
+    writeFileSync(join(dir, "owners", "misc.json"), JSON.stringify({ agent: "misc", claims: [{ folder: "apps/s/" }] }));
+    writeFileSync(join(dir, "owners", "one.json"), JSON.stringify({ agent: "one", claims: [{ page: "apps/s/endpoints.html" }] }));
+    writeFileSync(join(dir, "owners", "gone.json"), JSON.stringify({ agent: "gone", claims: [{ page: "apps/s/other.html" }] }));
+    const claims = readClaims(dir);
+    const agents = new Set(["misc", "one"]);
+    assert.equal(claimOf("apps/s/endpoints.html", claims, agents), "one");
+    assert.equal(claimOf("apps/s/other.html", claims, agents), "misc", "a claim by an agent that is not live falls through to the folder");
+    assert.equal(claimOf("apps/s/endpoints.png", claims, agents), "misc", "a page claim names that one path only");
+    const next = mergeRound(undefined, [
+      { path: "apps/s/endpoints.html", verdict: "current", writer: "agent", kind: "current reference", why: "w.", leftover_part: "Example calls", mover: "misc" },
+      { path: "apps/s/other.html", verdict: "leftover", writer: "agent", kind: "job report", why: "w.", mover: "misc" },
+    ], [], [page("apps/s/endpoints.html"), page("apps/s/other.html")], iso(0), "r", agents, claims);
+    assert.deepEqual(next.rows.map(one => [one.path, one.mover]), [["apps/s/endpoints.html", "one"], ["apps/s/other.html", "misc"]]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("told_at is the first Area review run that handed the row over, never the merge, and a row no review handed counts as not told (c283)", () => {
+  // Search product's review read the file at 22:12:28Z and the merge wrote its png rows at 22:12:40Z, so the next review is the first to hand them.
+  const merged = iso(48), review = (hoursAgo: number, handed: string[], mover = "api-portal"): ReviewRun => ({ mover, at: now - hoursAgo * 3_600_000, handed: new Set(handed) });
+  const page = row("apps/a/s.html", "leftover", 48, { first_seen_leftover: merged, told_at: null });
+  const part = row("apps/a/q.html", "current", 48, { leftover_part: "Review of 11-30" });
+  const file = row("apps/a/assets/one.png", "leftover", 48, { first_seen_leftover: merged, told_at: merged });
+  const runs = [review(48.01, ["leftover:apps/a/s.html", "leftover_files:apps/a/assets"]), review(24, ["leftover:apps/a/s.html", "leftover_part:apps/a/q.html", "leftover_files:apps/a/assets"]),
+    review(0.5, ["leftover:apps/a/s.html"]), review(30, ["leftover:apps/a/s.html"], "crawler-guy")];
+  const told = withToldAt(ledger([page, part, row("apps/a/x.html", "current")], 10, [file]), runs);
+  assert.deepEqual(told.rows.map(one => [one.path, one.told_at]), [["apps/a/s.html", iso(24)], ["apps/a/q.html", iso(24)], ["apps/a/x.html", null]], "the run 36 s before the merge handed nothing new");
+  assert.equal(told.files![0]!.told_at, iso(24), "a file is handed by its folder's item, and a told_at set at the merge is replaced");
+  const unhanded = withToldAt(ledger([{ ...page, mover: "" }], 10), runs);
+  assert.equal(unhanded.rows[0]!.told_at, null, "a row with no mover is handed by no review");
+  const live = [page.path].map(path => ({ path, title: path, updated: now - 100 * 3_600_000, stub: false }));
+  assert.equal(coreLights(ledger([{ ...page, told_at: null, first_seen_leftover: iso(100) }]), live, now, []).lights[1]!.value, 0, "a leftover no review handed is not counted as left in place");
+  const full = Array.from({ length: 20 }, (_, i) => review(i * 24, []));
+  assert.equal(withToldAt(ledger([{ ...page, told_at: iso(600) }]), full).rows[0]!.told_at, iso(600), "a handing that fell off the full run list keeps its told_at");
+  assert.equal(factsOpen({ told_at: null, keep_facts: { facts: ["f"], page: "apps/a/x.html" } }, new Map([["apps/a/x.html", now]])), true, "a row no review handed keeps its facts open");
 });

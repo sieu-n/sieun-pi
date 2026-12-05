@@ -10,7 +10,7 @@ The working rule (agent factory's pick, asked on For you t20): any one-off study
 
 ## Your input
 
-Your chunk file is named in your task: `<round>/chunks/<id>.json`, which `core-wiki.ts plan` wrote. It holds `pages` (each with path, title, the writer from the page's first revision, its first revision summary and last change) and `data_files` (txt, json and yaml files near those pages).
+Your chunk file is named in your task: `<round>/chunks/<id>.json`, which `core-wiki.ts plan` wrote. It holds `pages` (each with path, title, the writer from the page's first revision, or "unknown (...)" when the page's `created` day is before that revision, its first revision summary and last change) and `data_files` (txt, json and yaml files near those pages).
 
 ## How to read a page
 

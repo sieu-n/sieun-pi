@@ -13,8 +13,9 @@ import { after, test } from "node:test";
 import { runAreaReview } from "../../scripts/duties/area-review.ts";
 import { jobDefaultModel } from "../../scripts/duties/job-models.ts";
 import { agentPattern } from "../../scripts/duties/agent-boards.ts";
-import { factsOpen, type LeftoverFile, leftoverReview, readLeftoverParts, leftoversKept, livePaths, readLeftoverFiles, readLeftovers, type LeftoverRow } from "../../scripts/duties/wiki-leftovers.ts";
+import { factsOpen, type LeftoverFile, leftoverReview, readLeftoverParts, leftoversKept, livePaths, movedOutReview, readLeftoverFiles, readLeftovers, type LeftoverRow } from "../../scripts/duties/wiki-leftovers.ts";
 import { parseRed } from "../../web/src/lib/api/shared/duty.ts";
+import { SAME_BYTES } from "../../scripts/duties/wiki-leftovers.ts";
 
 const NOW = Date.parse("2026-12-05T06:50:00Z");
 const dir = mkdtempSync(join(tmpdir(), "area-review-wiki-"));
@@ -42,7 +43,8 @@ const rows: LeftoverRow[] = [
 const live = new Set(["apps/api-portal/api-landing-survey.html", "apps/api-portal/architecture-questions.html", "apps/api-portal/architecture.html",
   "apps/api-portal/old-session-report.html", "apps/api-portal/nobodys.html", "apps/api-portal/assets/ranking.txt", "apps/api-portal/reliability.html"]);
 
-type Source = { rows: () => LeftoverRow[]; live: () => Promise<Set<string> | undefined>; files?: () => LeftoverFile[]; fileStands?: (path: string) => boolean };
+type Source = { rows: () => LeftoverRow[]; live: () => Promise<Set<string> | undefined>; files?: () => LeftoverFile[]; fileStands?: (path: string) => boolean;
+  moved?: (server: string, rows: readonly LeftoverRow[]) => ReturnType<typeof movedOutReview> };
 const review = (agent: string, source: Source = { rows: () => rows, live: async () => live }) => runAreaReview({
   agent, db: join(dir, "chat.sqlite"), agentsDir: join(dir, "agents"), ledger: join(dir, "none.json"), now: NOW, ownChecks: {},
   agentModel: async () => jobDefaultModel(), jobStarts: async () => ({ jobs: [] }), leftovers: source,
@@ -190,4 +192,69 @@ test("an index page's notes target takes its folder's name", () => {
   const out = leftoverReview({ id: "ag_crawler-guy", slug: "crawler-guy" }, [{ path: "apps/crawler-v3/replay/evidence/index.html", writer: "agent", mover: "crawler-guy", why: "a study" }],
     new Map([["apps/crawler-v3/replay/evidence/index.html", 0]]));
   assert.match(out.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt, /Move it to agents\/crawler-guy\/notes\/evidence\.html\.$/);
+});
+
+test("a leftover file whose target holds the same bytes gets its own item that says to delete it, not move it (c283)", () => {
+  const files: LeftoverFile[] = [
+    { path: "domains/devops/sw-factory/design/assets/a.png", mover: "agent-factory", bytes: 1, move_to: { where: SAME_BYTES, path: "agents/agent-factory/notes/assets/a.png" } },
+    { path: "domains/devops/sw-factory/design/assets/b.png", mover: "agent-factory", bytes: 1, move_to: { where: "writer folder", path: "agents/agent-factory/notes/assets/b.png" } },
+  ];
+  const out = leftoverReview({ id: "ag_agent-factory", slug: "agent-factory" }, [], new Map(), files);
+  const items = out.flagged.filter(flag => flag.kind === "wiki_leftover_files").map(flag => flag.excerpt);
+  assert.equal(items.length, 2);
+  assert.match(items.find(one => /such as a\.png/.test(one))!, /already holds each under the same name with the same bytes, so do not move them: .*DELETE \/wiki\/api\/agent\/page\?path=<path>&author=agent-factory/);
+  assert.match(items.find(one => /such as b\.png/.test(one))!, /Move each to agents\/agent-factory\/notes\/assets\/ under the same name/);
+  assert.match(out.tidyLines, /asks for a delete instead/);
+});
+
+test("a page the agent wrote that moved out since its last review, in any job, comes back once as a cause-only item (c283)", async () => {
+  const H = 3_600_000;
+  const last = NOW - 24 * H;
+  const move = (path: string, to: string, at: number) => ({ path, ts: new Date(at).toISOString(), summary: `moved to ${to}`, author: "agent" });
+  const feed = { changes: [
+    move("apps/api-portal/moved-yesterday.html", "agents/api-portal/notes/moved-yesterday.html", last + H),
+    move("apps/api-portal/handed.html", "agents/api-portal/notes/handed.html", last + 2 * H),
+    move("apps/api-portal/merged-away.html", "agents/knowledge-manager/notes/merged-away.html", last + 3 * H),
+    move("apps/api-portal/old-session-report.html", "agents/api-portal/notes/old-session-report.html", last + 4 * H),
+    move("apps/api-portal/vents.html", "agents/vent/notes/vents.html", last + 5 * H),
+    move("apps/api-portal/built-proposal.html", "archive/apps/api-portal/built-proposal.html", last + 6 * H),
+    { path: "apps/api-portal/architecture.html", ts: new Date(last + 7 * H).toISOString(), summary: "an edit", author: "api-portal" },
+  ] };
+  const firsts: Record<string, string> = { "apps/api-portal/merged-away.html": "api-portal (6fad56ba:283916)", "apps/api-portal/vents.html": "vent (230bbdbf:63920)" };
+  const asked: string[] = [];
+  const get = (async (url: string) => {
+    const at = new URL(String(url));
+    if (at.pathname.endsWith("/changes")) {
+      asked.push(`changes ${at.searchParams.get("path")} ${at.searchParams.get("since")}`);
+      return new Response(JSON.stringify(at.searchParams.get("path") === "apps/" ? feed : { changes: [] }));
+    }
+    const path = at.searchParams.get("path")!;
+    asked.push(`history ${path}`);
+    return new Response(JSON.stringify({ revisions: [{ version: 2, author: "agent" }, { version: 1, author: firsts[path] ?? "prime" }] }));
+  }) as unknown as typeof fetch;
+  const outputs: Record<string, unknown> = { yesterday: { flagged: [{ kind: "wiki_leftover", sig: "ag_api-portal:leftover:apps/api-portal/handed.html" }] } };
+  const source = { lastRuns: [{ at: last - 24 * H }, { at: last, detail: "yesterday" }], read: (file: string) => outputs[file], get };
+  // The leftovers file still has one moved row; d13's merge dropped merged-away.html before this review read the file.
+  const out = await movedOutReview({ id: "ag_api-portal", slug: "api-portal" }, "http://127.0.0.1:1", rows, NOW, source);
+  assert.equal(out.metrics.wiki_moved_causes, 2);
+  assert.deepEqual(out.flagged.map(flag => flag.sig), ["ag_api-portal:moved_cause:apps/api-portal/moved-yesterday.html", "ag_api-portal:moved_cause:apps/api-portal/merged-away.html"]);
+  assert.ok(out.flagged.every(flag => flag.kind === "wiki_moved_cause" && flag.color === "red"), "red, so the cause reaches the duty job's brief");
+  assert.equal(out.flagged[0]!.excerpt, "You wrote apps/api-portal/moved-yesterday.html in the core wiki, and it moved to agents/api-portal/notes/moved-yesterday.html on 2026-12-04, " +
+    "so nothing is left to move. Find the line in your brief, memory or skill that made you write it there and fix it, so your next job puts such a page in your own folder agents/api-portal/. " +
+    "Agent factory's audit said: a study");
+  assert.ok(asked.includes(`changes apps/ ${new Date(last).toISOString()}`), "the feed is read from the last review run on");
+  assert.deepEqual(asked.filter(line => line.startsWith("history")).sort(), ["history apps/api-portal/merged-away.html", "history apps/api-portal/vents.html"],
+    "a page with a row takes its writer from the row, a handed page and a move to archive/ are not asked");
+  const vent = await movedOutReview({ id: "ag_vent", slug: "vent" }, "http://127.0.0.1:1", rows, NOW, source);
+  assert.deepEqual(vent.flagged.map(flag => flag.sig), ["ag_vent:moved_cause:apps/api-portal/vents.html"]);
+  const none = await movedOutReview({ id: "ag_devops-guy", slug: "devops-guy" }, "http://127.0.0.1:1", rows, NOW, source);
+  assert.deepEqual([none.metrics, none.flagged], [{}, []], "an agent that wrote none of the moved pages reads nothing");
+  const down = await movedOutReview({ id: "ag_api-portal", slug: "api-portal" }, "http://127.0.0.1:1", rows, NOW, { ...source, get: (async () => new Response("", { status: 502 })) as unknown as typeof fetch });
+  assert.ok(!("wiki_moved_causes" in down.metrics));
+  assert.match(down.flagged[0]!.excerpt, /changes feed did not answer/);
+  const wired = await review("ag_api-portal", { rows: () => rows, live: async () => live, moved: (at: string, all: readonly LeftoverRow[]) => movedOutReview({ id: "ag_api-portal", slug: "api-portal" }, at, all, NOW, source) });
+  assert.equal(wired.metrics.wiki_moved_causes, 2);
+  assert.equal(wired.metrics.wiki_leftovers, 5, "the moved pages do not count in wiki_leftovers");
+  assert.equal(wired.lights.length, 1, "it moves no light (c133)");
+  assert.deepEqual(parseRed(wired)!.rows.map(row => row.kind), ["wiki_tidy", "wiki_moved_cause", "wiki_moved_cause"]);
 });

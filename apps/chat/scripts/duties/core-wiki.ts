@@ -13,7 +13,7 @@
  *
  * Options: --dir (default /home/sieun/work/c283-core-wiki), --server (default http://127.0.0.1:5184), --leftovers (the file each agent's
  * Area review reads, default /home/sieun/.pi/agent/chat/agents/ag_agent-factory/wiki-leftovers.json), --content (the wiki's content root, read
- * only, default the contentRoot of ~/.config/sieun-pi/wiki.json). Folder claims come from <dir>/owners/<agent>.json. Without OUTPUT_FILE the lights print.
+ * only, default the contentRoot of ~/.config/sieun-pi/wiki.json). Folder and page claims come from <dir>/owners/<agent>.json. Without OUTPUT_FILE the lights print.
  * The duty's definition is core-wiki.duty.json beside this file; a set sends it whole after a GET of the live duty.
  */
 import { execFileSync } from "node:child_process";
@@ -21,9 +21,9 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSy
 import { homedir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { parseArgs } from "node:util";
-import type { Light } from "../../web/src/lib/api/shared/duty.ts";
+import { KEPT_RUNS, type Light } from "../../web/src/lib/api/shared/duty.ts";
 import { light } from "./light.ts";
-import { factsOpen, type KeepFacts } from "./wiki-leftovers.ts";
+import { factsOpen, type KeepFacts, SAME_BYTES } from "./wiki-leftovers.ts";
 import { isMain } from "./main-module.ts";
 
 export const ROOTS = ["apps", "domains", "projects", "experiments"] as const;
@@ -54,15 +54,17 @@ export interface Row {
 }
 /** `files` holds the non-page files' rows (`judgeFiles`), apart from `rows`, which a round's readers write and `mergeRound` prunes to indexed pages. */
 export interface Ledger { at: string; pages: number; round?: { at: string; dir: string; planned: number; read: number; missing: string[] }; rows: Row[]; files?: Row[]; files_at?: string }
-export interface LivePage { path: string; title: string | null; updated: number | undefined; stub: boolean }
+export interface LivePage { path: string; title: string | null; updated: number | undefined; stub: boolean; created?: string | null }
 
 const ms = (iso: string | null | undefined): number => (iso ? Date.parse(iso) : NaN);
 
 /**
- * Who moves a leftover: the writer when it is a sw factory agent; else the agent the round's reader named as the folder's owner from the
- * agents' briefs and homes (`mover` on its row), when that is a sw factory agent; else nobody (""), and agent factory's d13 job moves it.
+ * Who moves a leftover: the agent whose brief claims the page itself (`claimed`, from `pageClaimOf`); else the writer when it is a sw factory
+ * agent; else the agent the round's reader named as the folder's owner from the agents' briefs and homes (`mover` on its row), when that is a
+ * sw factory agent; else nobody (""), and agent factory's d13 job moves it.
  */
-export function moverOf(writer: string, judged: string | undefined, agents: ReadonlySet<string>): string {
+export function moverOf(writer: string, judged: string | undefined, agents: ReadonlySet<string>, claimed = ""): string {
+  if (agents.has(claimed)) return claimed;
   if (agents.has(writer)) return writer;
   return judged && agents.has(judged) ? judged : "";
 }
@@ -90,7 +92,9 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
   const livePaths = new Set(pages.map(page => page.path));
   const byPath = new Map(ledger!.rows.map(row => [row.path, row]));
   const leftovers = ledger!.rows.filter(row => row.verdict === "leftover" && keptFor(row, livePaths, updatedMap(live!)));
-  const old = leftovers.filter(row => now - ms(row.told_at) > TIDY_DAYS * DAY);
+  // told_at is when the mover's Area review first handed the row over (`withToldAt`). Null means no review has handed it yet, such as a
+  // row with no mover or one the merge wrote after that day's review, so the row is not counted here.
+  const old = leftovers.filter(row => row.told_at !== null && now - ms(row.told_at) > TIDY_DAYS * DAY);
   // A moved page whose facts wait for their page counts inside this light as its own kind (c133), so the card does not read it as a stray page.
   const factsOnly = leftovers.filter(row => !livePaths.has(row.path));
   const unread = pages.filter(page => {
@@ -188,7 +192,7 @@ const keptFor = (row: Row, livePaths: ReadonlySet<string>, updated: ReadonlyMap<
  * drops out, and a leftover keeps the day it was first seen and first listed for its writer. `missing` names planned paths no reader wrote.
  */
 export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], planned: readonly string[], live: readonly LivePage[], at: string, dir: string,
-  agents: ReadonlySet<string> = new Set()): Ledger {
+  agents: ReadonlySet<string> = new Set(), claims: readonly Claim[] = []): Ledger {
   const pages = seen(live);
   const livePaths = new Set(pages.map(page => page.path));
   const rows = new Map((old?.rows ?? []).map(row => [row.path, row]));
@@ -206,10 +210,10 @@ export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], pl
       last_change: one.last_change ?? before?.last_change ?? null, verdict: one.verdict, kind: one.kind ?? "", why: one.why ?? "",
       move_to: leftover ? one.move_to ?? null : null, cause_hint: leftover ? one.cause_hint ?? null : null, read_at: at,
       first_seen_leftover: leftover ? (wasLeftover ? before!.first_seen_leftover : at) : null,
-      told_at: leftover ? (wasLeftover ? before!.told_at ?? at : at) : null,
+      told_at: leftover && wasLeftover ? before!.told_at ?? null : null,
       leftover_part: leftover ? null : one.leftover_part?.trim() || null,
       keep_facts: leftover && one.keep_facts?.page && one.keep_facts.facts?.length ? one.keep_facts : null,
-      mover: leftover || one.leftover_part?.trim() ? moverOf(writer, one.mover, agents) : "",
+      mover: leftover || one.leftover_part?.trim() ? moverOf(writer, one.mover, agents, pageClaimOf(one.path, claims, agents)) : "",
     });
   }
   const updated = updatedMap(live);
@@ -229,7 +233,28 @@ export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], pl
 export interface DiskFile { path: string; bytes: number; mtime: number }
 /** A page whose text names files: in the core wiki now, or moved out of it (`moved`, read at `to`). `to` is where a leftover page goes. */
 export interface SourcePage { path: string; text: string; verdict: Verdict | "moved"; mover: string; to: string | null }
-export interface Claim { folder: string; agent: string }
+/** What an agent's brief claims: a wiki folder, or one page the brief names (written by the d13 job from the briefs, core-wiki.md). */
+export type Claim = { folder: string; agent: string } | { page: string; agent: string };
+
+/** The agent whose brief names this exact path as its page, else "". */
+export const pageClaimOf = (path: string, claims: readonly Claim[], agents: ReadonlySet<string>): string =>
+  claims.find(claim => "page" in claim && claim.page === path && agents.has(claim.agent))?.agent ?? "";
+
+/** The owner by brief: a claim on the path itself wins, else the agent that claims the longest folder holding it, else "". */
+export function claimOf(path: string, claims: readonly Claim[], agents: ReadonlySet<string>): string {
+  const folders = claims.flatMap(claim => "folder" in claim && path.startsWith(`${claim.folder}/`) && agents.has(claim.agent) ? [claim] : []);
+  return pageClaimOf(path, claims, agents) || ([...folders].sort((a, b) => b.folder.length - a.folder.length)[0]?.agent ?? "");
+}
+
+/** Every claim in `<dir>/owners/<agent>.json`, `{agent, claims: [{folder} | {page}]}`. */
+export function readClaims(dir: string): Claim[] {
+  return readdirSync(join(dir, "owners")).filter(name => name.endsWith(".json")).flatMap(name => {
+    const one = readJson<{ agent?: string; claims?: { folder?: string; page?: string }[] }>(join(dir, "owners", name));
+    if (!one || Array.isArray(one) || !one.agent) return [];
+    const agent = one.agent;
+    return (one.claims ?? []).flatMap((claim): Claim[] => claim.page ? [{ page: claim.page, agent }] : claim.folder ? [{ folder: claim.folder.replace(/\/+$/, ""), agent }] : []);
+  });
+}
 
 const CORE_PATH = /^(?:apps|domains|projects|experiments)\//;
 const CODE_FILE = /\.(?:py|mjs|js|ts|sh|sql|ipynb)$/i;
@@ -278,10 +303,14 @@ function fileMoveTo(path: string, owner: SourcePage | undefined, mover: string):
 
 /**
  * One row per non-page file. `old` keeps a leftover's first-seen and told days. The mover is the mover of the page the file belongs to (the
- * page that names it or whose run data it is), else the agent whose brief claims the longest folder holding it, else "".
+ * page that names it or whose run data it is), else the agent whose brief claims it (`claimOf`), else "".
+ * `sameBytes(path, target)` says whether the target already holds a file with the core file's bytes; such a row's move_to says SAME_BYTES,
+ * because the move call answers 409 "<to> exists": on 12-05 two png under domains/devops/sw-factory/design/assets/ had copies in
+ * agents/agent-factory/notes/assets/.
  */
 export function judgeFiles(files: readonly DiskFile[], pages: readonly SourcePage[], claims: readonly Claim[], agents: ReadonlySet<string>, old: readonly Row[] | undefined, at: string,
-  code: ReadonlyMap<string, string> = new Map(), readCode: (path: string) => string | undefined = () => undefined): Row[] {
+  code: ReadonlyMap<string, string> = new Map(), readCode: (path: string) => string | undefined = () => undefined,
+  sameBytes: (path: string, target: string) => boolean = () => false): Row[] {
   const rows = judgeOnce(files, pages, claims, agents, old, at, code, new Map());
   // Imports join scripts both ways. A script that an in-use script imports stays, such as run_ablation.py's `import visual_enrichment_runs`,
   // which a duty runs daily. A script that imports an in-use script of its own folder unit stays too, such as a test of an in-use module:
@@ -302,7 +331,8 @@ export function judgeFiles(files: readonly DiskFile[], pages: readonly SourcePag
       if (target) { imported.set(path, `It imports ${target}, which is in use.`); changed = true; }
     }
   }
-  return imported.size ? judgeOnce(files, pages, claims, agents, old, at, code, imported) : rows;
+  return (imported.size ? judgeOnce(files, pages, claims, agents, old, at, code, imported) : rows)
+    .map(row => row.move_to && sameBytes(row.path, row.move_to.path) ? { ...row, move_to: { where: SAME_BYTES, path: row.move_to.path } } : row);
 }
 
 /** The files a script imports: a Python `import x` or `from x import` from its folder or one above it, or a relative JavaScript import. */
@@ -326,7 +356,6 @@ function judgeOnce(files: readonly DiskFile[], pages: readonly SourcePage[], cla
   const inCore = new Map<string, SourcePage[]>();
   for (const page of pages) if (page.verdict !== "moved" && /\.(?:html|md)$/.test(page.path)) { const dir = posix.dirname(page.path); const list = inCore.get(dir); if (list) list.push(page); else inCore.set(dir, [page]); }
   const before = new Map((old ?? []).map(row => [row.path, row]));
-  const claimOf = (path: string): string => [...claims].filter(claim => path.startsWith(`${claim.folder}/`) && agents.has(claim.agent)).sort((a, b) => b.folder.length - a.folder.length)[0]?.agent ?? "";
   return [...files].sort((a, b) => a.path.localeCompare(b.path)).map(file => {
     const dirs = parentDirs(file.path);
     const naming = [...named.get(file.path) ?? [], ...dirs.filter(dir => dir.split("/").length >= 3).flatMap(dir => named.get(`${dir}/`) ?? []),
@@ -341,7 +370,7 @@ function judgeOnce(files: readonly DiskFile[], pages: readonly SourcePage[], cla
     const importer = imported.get(file.path);
     const leftover = build || (!shown && !runPage && !codePath && !importer);
     const owner = leftover ? naming.find(page => page.verdict === "leftover") ?? naming.find(page => page.verdict === "moved") ?? runPages[0] : undefined;
-    const mover = leftover ? (owner && agents.has(owner.mover) ? owner.mover : claimOf(file.path)) : "";
+    const mover = leftover ? (owner && agents.has(owner.mover) ? owner.mover : claimOf(file.path, claims, agents)) : "";
     const was = before.get(file.path);
     const ext = posix.extname(file.path).slice(1).toLowerCase();
     const why = build ? "A compiled Python file is a build leftover." : shown ? `${shown.path} names it.` : runPage ? `Run data of ${runPage.path}.`
@@ -351,10 +380,39 @@ function judgeOnce(files: readonly DiskFile[], pages: readonly SourcePage[], cla
       path: file.path, title: null, writer: "unknown", writer_raw: null, last_change: new Date(file.mtime).toISOString(), verdict: leftover ? "leftover" : "current",
       kind: `${ext || "no extension"} file`, why, move_to: leftover ? fileMoveTo(file.path, owner, mover) : null, cause_hint: null, read_at: at,
       first_seen_leftover: leftover ? (was?.verdict === "leftover" ? was.first_seen_leftover : at) : null,
-      told_at: leftover ? (was?.verdict === "leftover" ? was.told_at ?? at : at) : null,
+      told_at: leftover && was?.verdict === "leftover" ? was.told_at ?? null : null,
       mover, leftover_part: null, bytes: file.bytes,
     } satisfies Row;
   });
+}
+
+/** One listed run of an agent's Area review: its start, and the sigs of the leftover items its output flagged, with the agent id cut off. */
+export interface ReviewRun { mover: string; at: number; handed: ReadonlySet<string> }
+/** The kinds of item by which a review hands a row over (wiki-leftovers.ts `leftoverReview`). */
+export const HANDED_KINDS: ReadonlySet<string> = new Set(["wiki_leftover", "wiki_leftover_files", "wiki_leftover_part"]);
+
+/**
+ * Each leftover row's told_at: the start of the first run of its mover's Area review whose output handed the row over, at or after the row
+ * became a leftover (its first_seen_leftover, or its read for a leftover part), else null. A page goes by its path, a part by its page and a
+ * file by its folder, as the review's sigs name them. On 12-05 the merge wrote search product's 55 png rows at 22:12:40Z, 12 s after its
+ * review read the file, and they aged a day early with told_at set at the merge. A told_at older than every listed run stays when the
+ * list is full, because the run that handed it fell off the server's KEPT_RUNS.
+ */
+export function withToldAt(ledger: Ledger, runs: readonly ReviewRun[]): Ledger {
+  const byMover = new Map<string, ReviewRun[]>();
+  for (const run of [...runs].sort((a, b) => a.at - b.at)) byMover.set(run.mover, [...byMover.get(run.mover) ?? [], run]);
+  const tell = (row: Row, sig: string): Row => {
+    const list = byMover.get(row.mover) ?? [];
+    const since = ms(row.first_seen_leftover ?? row.read_at);
+    if (list.length >= KEPT_RUNS && row.told_at && ms(row.told_at) < list[0]!.at) return row;
+    const first = list.find(run => run.at >= since && run.handed.has(sig));
+    return { ...row, told_at: first ? new Date(first.at).toISOString() : null };
+  };
+  return {
+    ...ledger,
+    rows: ledger.rows.map(row => row.verdict === "leftover" ? tell(row, `leftover:${row.path}`) : row.leftover_part ? tell(row, `leftover_part:${row.path}`) : row),
+    ...ledger.files ? { files: ledger.files.map(row => row.verdict === "leftover" ? tell(row, `leftover_files:${posix.dirname(row.path)}`) : row) } : {},
+  };
 }
 
 /** Every file under the four core folders, by exact path; a symlink is no file of the wiki. */
@@ -370,6 +428,16 @@ export function walkCore(contentRoot: string): DiskFile[] {
   for (const root of ROOTS) walk(root);
   return out;
 }
+
+/** Whether a target path under the content root holds a file with the same bytes as a core file; a missing target or a folder is not. */
+export const sameBytesIn = (contentRoot: string) => (path: string, target: string): boolean => {
+  try {
+    const [a, b] = [join(contentRoot, path), join(contentRoot, target)];
+    return statSync(b).isFile() && statSync(b).size === statSync(a).size && readFileSync(b).equals(readFileSync(a));
+  } catch {
+    return false;
+  }
+};
 
 const CODE_READ = /content(?: root>)?\/((?:apps|domains|projects|experiments)\/[A-Za-z0-9_./-]*)/g;
 
@@ -421,14 +489,14 @@ async function getJson(url: string): Promise<unknown> {
 export async function livePages(server: string): Promise<LivePage[]> {
   const out: LivePage[] = [];
   for (const root of ROOTS) {
-    const found = await getJson(`${server}/wiki/api/agent/find?glob=${root}/**`) as { results: { path: string; title?: string; updated?: string; superseded_by?: string | null }[] };
+    const found = await getJson(`${server}/wiki/api/agent/find?glob=${root}/**`) as { results: { path: string; title?: string; updated?: string; created?: string | null; superseded_by?: string | null }[] };
     for (const hit of found.results) {
       let stub = false;
       if (hit.superseded_by) {
         const head = (await (await fetch(`${server}/wiki/raw/${hit.path}`, { signal: AbortSignal.timeout(60_000) })).text()).slice(0, 2000).split("-->")[0] ?? "";
         stub = head.includes('"moved_to"');
       }
-      out.push({ path: hit.path, title: hit.title ?? null, updated: hit.updated ? Date.parse(hit.updated) || undefined : undefined, stub });
+      out.push({ path: hit.path, title: hit.title ?? null, updated: hit.updated ? Date.parse(hit.updated) || undefined : undefined, stub, created: hit.created ?? null });
     }
   }
   return out;
@@ -438,16 +506,28 @@ const readJson = <T>(file: string): T | undefined => { try { return JSON.parse(r
 const writeAtomic = (file: string, data: unknown): void => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify(data, null, 1) + "\n"); renameSync(`${file}.tmp`, file); };
 
 /** The sw factory agents, from GET /api/agents, which answers a list; an archived agent runs no tidy. */
-async function agentList(server: string): Promise<{ slug: string; name: string }[]> {
+async function agentList(server: string): Promise<{ id: string; slug: string; name: string }[]> {
   const got = await getJson(`${server}/api/agents`) as { id: string; name?: string; archived?: boolean }[] | { agents?: { id: string; name?: string; archived?: boolean }[] };
-  return (Array.isArray(got) ? got : got.agents ?? []).filter(agent => !agent.archived).map(agent => ({ slug: agent.id.replace(/^ag_/, ""), name: agent.name ?? "" }));
+  return (Array.isArray(got) ? got : got.agents ?? []).filter(agent => !agent.archived).map(agent => ({ id: agent.id, slug: agent.id.replace(/^ag_/, ""), name: agent.name ?? "" }));
 }
 
-async function history(server: string, path: string): Promise<{ writer_raw: string | null; first_summary: string | null; last_change: string | null; revisions: number }> {
+/**
+ * The first revision's author, or "unknown (...)" when the page's front matter `created` day is before that revision's day: such a page was
+ * first written straight to disk, and its first revision is a later edit by someone else (apps/crawler-v3/fallback-audit-c165.html, created
+ * 2026-10-22, version 1 a fact fix by knowledge manager on 2026-11-20). writerSlug reads the "unknown (...)" form as "unknown".
+ */
+export function firstWriter(first: { author?: string; ts?: string } | undefined, created: string | null | undefined): string | null {
+  const day = first?.ts?.slice(0, 10);
+  const createdDay = /^\d{4}-\d{2}-\d{2}/.exec(created ?? "")?.[0];
+  if (createdDay && day && createdDay < day) return `unknown (created ${createdDay}, before its first revision on ${day} by ${first?.author ?? "no author"})`;
+  return first?.author ?? null;
+}
+
+async function history(server: string, path: string, created: string | null | undefined): Promise<{ writer_raw: string | null; first_summary: string | null; last_change: string | null; revisions: number }> {
   try {
     const got = await getJson(`${server}/wiki/api/agent/history?path=${encodeURIComponent(path)}`) as { revisions?: { version: number; author?: string; ts?: string; summary?: string }[] };
     const revs = [...got.revisions ?? []].sort((a, b) => a.version - b.version);
-    return { writer_raw: revs[0]?.author ?? null, first_summary: revs[0]?.summary?.slice(0, 200) ?? null, last_change: revs.at(-1)?.ts ?? null, revisions: revs.length };
+    return { writer_raw: firstWriter(revs[0], created), first_summary: revs[0]?.summary?.slice(0, 200) ?? null, last_change: revs.at(-1)?.ts ?? null, revisions: revs.length };
   } catch {
     return { writer_raw: null, first_summary: null, last_change: null, revisions: 0 };
   }
@@ -477,15 +557,22 @@ if (isMain(import.meta.url)) {
       const res = await fetch(`${server}/wiki/raw/${to}`, { signal: AbortSignal.timeout(60_000) });
       if (res.ok) pages.push({ path: stub.path, text: await res.text(), verdict: "moved", mover: /^agents\/([^/]+)\//.exec(to)?.[1] ?? "", to });
     }
-    const claims = readdirSync(join(dir, "owners")).filter(name => name.endsWith(".json")).flatMap(name => {
-      const one = readJson<{ agent?: string; claims?: { folder?: string }[] }>(join(dir, "owners", name));
-      return one && !Array.isArray(one) && one.agent ? (one.claims ?? []).flatMap(claim => claim.folder ? [{ folder: claim.folder.replace(/\/+$/, ""), agent: one.agent! }] : []) : [];
-    });
+    const claims = readClaims(dir);
     const code = new Map<string, string>();
     for (const repo of repos) codeReads(gitGrep(repo, "content( root>)?/(apps|domains|projects|experiments)/[A-Za-z0-9_./-]*"), posix.basename(repo), code);
     const readCode = (path: string): string | undefined => { try { return readFileSync(join(contentRoot, path), "utf8"); } catch { return undefined; } };
-    return { ...base, files: judgeFiles(nonPageFiles(walkCore(contentRoot), live), pages, claims, agents, base.files, at, code, readCode), files_at: at };
+    return { ...base, files: judgeFiles(nonPageFiles(walkCore(contentRoot), live), pages, claims, agents, base.files, at, code, readCode, sameBytesIn(contentRoot)), files_at: at };
   };
+  /** Every listed run of each agent's Area review with the rows its output handed over (`withToldAt`); a run whose output is gone hands none. */
+  const reviewRuns = async (list: readonly { id: string; slug: string }[]): Promise<ReviewRun[]> => (await Promise.all(list.map(async agent => {
+    const got = await getJson(`${server}/api/agents/${encodeURIComponent(agent.id)}/duties`) as { duties?: { duty?: { name?: string }; runs?: { at: number; detail?: string }[] }[] };
+    const prefix = `${agent.id}:`;
+    return (got.duties?.find(one => one.duty?.name?.trim().toLowerCase() === "area review")?.runs ?? []).map((run): ReviewRun => {
+      const output = run.detail ? readJson<{ flagged?: { kind?: string; sig?: string }[] }>(run.detail) : undefined;
+      const handed = new Set((output?.flagged ?? []).flatMap(flag => HANDED_KINDS.has(flag.kind ?? "") && flag.sig?.startsWith(prefix) ? [flag.sig.slice(prefix.length)] : []));
+      return { mover: agent.slug, at: run.at, handed };
+    });
+  }))).flat();
   if (mode === "plan") {
     const live = await livePages(server);
     const paths = planPaths(ledger, live);
@@ -496,7 +583,7 @@ if (isMain(import.meta.url)) {
     const chunks = chunkPaths(paths);
     for (const [i, chunk] of chunks.entries()) {
       const id = String(i).padStart(3, "0");
-      const rowOf = async (path: string) => ({ path, title: metaOf.get(path)?.title ?? null, ...(await history(server, path)) });
+      const rowOf = async (path: string) => ({ path, title: metaOf.get(path)?.title ?? null, ...(await history(server, path, metaOf.get(path)?.created)) });
       writeAtomic(join(round, "chunks", `${id}.json`), { chunk: id, unit: chunk.unit, agents, pages: await Promise.all(chunk.pages.map(rowOf)), data_files: await Promise.all(chunk.data.map(rowOf)) });
     }
     writeAtomic(join(round, "plan.json"), { at: new Date().toISOString(), planned: paths, chunks: chunks.length });
@@ -507,10 +594,11 @@ if (isMain(import.meta.url)) {
     if (!plan) { process.stderr.write(`core-wiki: no plan.json in ${roundArg}\n`); process.exit(2); }
     const rowsDir = join(roundArg, "rows");
     const read = readdirSync(rowsDir).filter(name => name.endsWith(".json")).flatMap(name => readJson<{ rows?: ReadRow[] }>(join(rowsDir, name))?.rows ?? []);
-    const agents = new Set((await agentList(server)).map(agent => agent.slug));
+    const list = await agentList(server);
+    const agents = new Set(list.map(agent => agent.slug));
     if (!agents.size) { process.stderr.write("core-wiki: the agent list came back empty\n"); process.exit(1); }
     const live = await livePages(server);
-    const next = await withFiles(mergeRound(ledger, read, plan.planned, live, new Date().toISOString(), roundArg, agents), live, agents);
+    const next = withToldAt(await withFiles(mergeRound(ledger, read, plan.planned, live, new Date().toISOString(), roundArg, agents, readClaims(dir)), live, agents), await reviewRuns(list));
     writeAtomic(join(roundArg, "rows.json"), next);
     writeAtomic(ledgerFile, next);
     writeAtomic(join(dir, "audit", "by-agent.json"), { at: next.at, writers: byAgent(next, "writer"), movers: byAgent(next, "mover") });
@@ -520,9 +608,10 @@ if (isMain(import.meta.url)) {
     if (next.round!.missing.length) process.stdout.write(`${next.round!.missing.join("\n")}\n`);
   } else if (mode === "files") {
     if (!ledger) { process.stderr.write(`core-wiki: no ledger at ${ledgerFile}\n`); process.exit(2); }
-    const agents = new Set((await agentList(server)).map(agent => agent.slug));
+    const list = await agentList(server);
+    const agents = new Set(list.map(agent => agent.slug));
     if (!agents.size) { process.stderr.write("core-wiki: the agent list came back empty\n"); process.exit(1); }
-    const next = await withFiles(ledger, await livePages(server), agents);
+    const next = withToldAt(await withFiles(ledger, await livePages(server), agents), await reviewRuns(list));
     writeAtomic(ledgerFile, next);
     writeAtomic(leftoversFile, leftoversOf(next));
     process.stdout.write(`${next.files!.length} files, ${next.files!.filter(row => row.verdict === "leftover").length} leftover files\n`);
