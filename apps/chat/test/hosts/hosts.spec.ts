@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { fakeLive } from "../fake-live.ts";
 
 type Status = "working" | "idle" | "sleeping" | "failed" | "away";
 type Counts = Record<Status, number>;
@@ -20,7 +21,7 @@ const isHosts = (url: URL): boolean => url.pathname === "/api/hosts";
 const noThreads = { counts: { real: noRuns(), test: noRuns() }, threads: [] };
 
 /** Keeps the live socket shut, so the page reads the hosts only over HTTP: a read at the socket's open goes over it (kept.svelte.ts `readOverSocket`). */
-const noSocket = (page: Page) => page.routeWebSocket(/\/api\/live/, () => {});
+const noSocket = (page: Page) => fakeLive(page, { shut: true });
 
 /** Serve /api/hosts as the fixture does, with `change` applied to its report and the read's query. */
 async function withHosts(page: Page, change: (data: Report, query: URLSearchParams) => Report): Promise<void> {
