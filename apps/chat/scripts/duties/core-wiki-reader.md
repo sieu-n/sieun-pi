@@ -52,7 +52,7 @@ Judge a page by the folder's purpose. Under apps/ and domains/, only how-it-work
 Pick one, and give a path.
 
 - The writer's own folder, `agents/<writer>/notes/<name>.html`, for a study, survey or answer the writer may need again.
-- Its job or session folder, when the history or the page names the job that made it.
+- Never a job or session folder: a closed one refuses the move with 403, as devops guy's move of docker-map.html into its job folder did on 12-05. A job report goes to the writer's notes folder instead, and names its job's log.
 - The archive, `archive/<old path>`, for a built or dropped proposal or an old snapshot nobody needs.
 - Fold into a current page, naming that page's path, when a few lines of it still hold and belong there.
 
@@ -98,6 +98,8 @@ Write a JSON file at `<round>/rows/<id>.json`:
 ]}
 ```
 
-For a leftover, `verdict` is "leftover", `move_to` is `{"where": "writer folder | job folder | archive | fold into", "path": "<target path>"}`, `cause_hint` is one sentence, `mover` is an agent slug or empty, and `keep_facts` is `{"facts": [...], "page": "<path>"}` or null, as "Facts that still hold" says. A current page with a leftover part sets `leftover_part` and `mover` the same way. Write one row for every page and every data file in your chunk, none skipped. Never guess a writer: keep the chunk file's value, or "unknown".
+Name a leftover's target only in `move_to`, never in `why`: on 12-05 a row's why said archive/ while its move_to said the writer's notes, and the item named both. A page whose own why keeps some sections current is a current page with a `leftover_part`, never a leftover.
+
+For a leftover, `verdict` is "leftover", `move_to` is `{"where": "writer folder | archive | fold into", "path": "<target path>"}`, `cause_hint` is one sentence, `mover` is an agent slug or empty, and `keep_facts` is `{"facts": [...], "page": "<path>"}` or null, as "Facts that still hold" says. A current page with a leftover part sets `leftover_part` and `mover` the same way. Write one row for every page and every data file in your chunk, none skipped. Never guess a writer: keep the chunk file's value, or "unknown".
 
 Then send your parent one short message with `await agent_message.send(..., receiver_role="parent")`: the rows file path, how many rows, how many leftovers, and any page you could not read.

@@ -13,7 +13,7 @@ import { after, test } from "node:test";
 import { runAreaReview } from "../../scripts/duties/area-review.ts";
 import { jobDefaultModel } from "../../scripts/duties/job-models.ts";
 import { agentPattern } from "../../scripts/duties/agent-boards.ts";
-import { factsOpen, type LeftoverFile, leftoverReview, leftoversKept, livePaths, readLeftoverFiles, readLeftovers, type LeftoverRow } from "../../scripts/duties/wiki-leftovers.ts";
+import { factsOpen, type LeftoverFile, leftoverReview, readLeftoverParts, leftoversKept, livePaths, readLeftoverFiles, readLeftovers, type LeftoverRow } from "../../scripts/duties/wiki-leftovers.ts";
 import { parseRed } from "../../web/src/lib/api/shared/duty.ts";
 
 const NOW = Date.parse("2026-12-05T06:50:00Z");
@@ -167,4 +167,27 @@ test("a leftover with facts to keep says to put them on their page first, and st
   assert.equal(factsOpen({ ...row, keep_facts: null }, undefined), false);
   const plain = leftoverReview(agent, [{ ...row, keep_facts: null }], new Map());
   assert.ok(!("wiki_leftovers" in plain.metrics) || plain.metrics.wiki_leftovers === 0, "a moved row with no facts to keep drops off");
+});
+
+test("a current page's leftover part reaches its mover's review as its own item, and a move names the agent as author (c283)", () => {
+  const file = join(dir, "parts.json");
+  writeFileSync(file, JSON.stringify({ rows: [], parts: [{ path: "apps/admin/index.html", leftover_part: "Review of 11-30", mover: "crm-developer-vp", why: "one day's review" },
+    { path: "apps/admin/x.html", leftover_part: " ", mover: "crm-developer-vp" }] }));
+  const parts = readLeftoverParts(file);
+  assert.deepEqual(parts.map(part => part.path), ["apps/admin/index.html"], "a blank part is no part");
+  const agent = { id: "ag_crm-developer-vp", slug: "crm-developer-vp" };
+  const out = leftoverReview(agent, [], new Map([["apps/admin/index.html", 0]]), [], () => true, parts);
+  assert.equal(out.metrics.wiki_leftover_parts, 1);
+  assert.match(out.flagged.find(flag => flag.kind === "wiki_tidy")!.excerpt, /^1 core wiki part you wrote or own is a leftover/);
+  assert.equal(out.flagged.find(flag => flag.kind === "wiki_leftover_part")!.excerpt,
+    'apps/admin/index.html is current, but its part "Review of 11-30" is a leftover (one day\'s review). Cut that part from the page in place, and keep what of it a reader of the page would miss.');
+  assert.match(out.tidyLines, /POST \/wiki\/api\/agent\/move \{path, to, author: "crm-developer-vp"\}/);
+  assert.deepEqual(leftoverReview(agent, [], new Map(), [], () => true, parts).flagged, [], "a part whose page left the core wiki is no item");
+  assert.deepEqual(leftoverReview({ id: "ag_vent", slug: "vent" }, [], undefined, [], () => true, parts).flagged, [], "another agent's part is no item");
+});
+
+test("an index page's notes target takes its folder's name", () => {
+  const out = leftoverReview({ id: "ag_crawler-guy", slug: "crawler-guy" }, [{ path: "apps/crawler-v3/replay/evidence/index.html", writer: "agent", mover: "crawler-guy", why: "a study" }],
+    new Map([["apps/crawler-v3/replay/evidence/index.html", 0]]));
+  assert.match(out.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt, /Move it to agents\/crawler-guy\/notes\/evidence\.html\.$/);
 });

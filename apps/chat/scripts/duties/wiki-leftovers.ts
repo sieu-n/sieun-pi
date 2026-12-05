@@ -56,6 +56,20 @@ export function readLeftovers(file = leftoversFile()): LeftoverRow[] {
 /** d13's leftover non-page files (core-wiki.ts `judgeFiles`): an image, a .jsonl or a script under a core folder that no current page names. */
 export interface LeftoverFile { path: string; mover?: string; bytes?: number; move_to?: { where?: string; path?: string } | null }
 
+/** A current page with a part a reader judged a leftover, such as a dated review or one day's numbers (core-wiki.ts `leftover_part`). */
+export interface LeftoverPart { path: string; leftover_part: string; mover?: string; why?: string }
+
+/**
+ * The current pages with a leftover part, from the file's `parts` list, or none when it is missing. Until 12-05 no review read the list:
+ * CRM developer VP's apps/admin/index.html kept its leftover part through its review (c283).
+ */
+export function readLeftoverParts(file = leftoversFile()): LeftoverPart[] {
+  if (!existsSync(file)) return [];
+  const parsed = JSON.parse(readFileSync(file, "utf8")) as { parts?: unknown };
+  return (Array.isArray(parsed?.parts) ? parsed.parts : []).filter((row): row is LeftoverPart =>
+    typeof (row as LeftoverPart)?.path === "string" && typeof (row as LeftoverPart)?.leftover_part === "string" && !!(row as LeftoverPart).leftover_part.trim());
+}
+
 /** The leftover files of the file's `files` list, or none when the file or the list is missing. */
 export function readLeftoverFiles(file = leftoversFile()): LeftoverFile[] {
   if (!existsSync(file)) return [];
@@ -91,7 +105,9 @@ function stepOf(row: LeftoverRow, slug: string, live: LiveCore | undefined): str
   const facts = keep ? `Put on ${keep.page} first each of these facts that a reader of that page would miss, starting the page when it does not exist, ` +
     `and drop the rest with one line why in your report: ${keep.facts.join("; ")}. ` : "";
   if (keep && live && !live.has(row.path)) return `${facts}The page already left the core wiki, so these facts are all that is left to do.`;
-  const own = `agents/${slug}/notes/${row.path.split("/").pop()}`;
+  // An index page takes its folder's name, so it never lands on the notes folder's own index (Crawler guy's evidence/index.html, 12-05).
+  const parts = row.path.split("/");
+  const own = `agents/${slug}/notes/${parts.at(-1) === "index.html" && parts.length > 2 ? `${parts.at(-2)}.html` : parts.at(-1)}`;
   const fold = /^fold/i.test(row.move_to?.where ?? "") ? row.move_to?.path : undefined;
   const to = (fold ? undefined : row.move_to?.path) ?? own;
   // The move call takes every kind of file (apps/wiki wiki-write.ts `movePage`), and for a data file it repoints the pages that name it.
@@ -108,7 +124,7 @@ export const FILE_LINE =
 /** The two lines on the tidy, which the review's area_review item carries only when the agent has a leftover. */
 export const TIDY_LINES = (slug: string): string =>
   ` Tidy your core wiki pages: read each wiki_leftover page, move a one-off study, survey, answer or report to your own folder agents/${slug}/ ` +
-  `with POST /wiki/api/agent/move {path, to}, which moves a data file too (a page's old path keeps a redirect, and a data file's links are repointed), and fold what is still true into the current page of that app or domain. ` +
+  `with POST /wiki/api/agent/move {path, to, author: "${slug}"}, which moves a data file too (a page's old path keeps a redirect, and a data file's links are repointed), and fold what is still true into the current page of that app or domain. ` +
   `For a page you wrote, find the line in your brief, memory or skill that made you write it in the core wiki and fix it, so your next job puts such a page in your own folder. ` +
   `A page another session wrote in a folder you own has no such line of yours: move it and say so in your report. ` +
   `When an item names facts to keep, put on the page it names each fact a reader of that page would miss, drop the rest with one line why, then move the rest of the page; ` +
@@ -124,29 +140,33 @@ export const movedBy = (row: LeftoverRow, agent: { id: string; slug: string }): 
  * so. `fileStands` says whether a file is still on disk. An agent with no row gets no key and no item.
  */
 export function leftoverReview(agent: { id: string; slug: string }, rows: readonly LeftoverRow[], live: LiveCore | undefined, files: readonly LeftoverFile[] = [],
-  fileStands: (path: string) => boolean = () => true): { metrics: Record<string, number>; flagged: Flag[]; tidyLines: string } {
+  fileStands: (path: string) => boolean = () => true, parts: readonly LeftoverPart[] = []): { metrics: Record<string, number>; flagged: Flag[]; tidyLines: string } {
   const mine = rows.filter(row => movedBy(row, agent));
   // A row whose facts wait for their page stays open after the page itself left the core wiki.
   const standing = live ? mine.filter(row => live.has(row.path) || factsOpen(row, live)) : mine;
   const myFiles = files.filter(file => [agent.slug, agent.id].includes(file.mover ?? "") && fileStands(file.path));
-  if (!mine.length && !myFiles.length) return { metrics: {}, flagged: [], tidyLines: "" };
-  const total = standing.length + myFiles.length;
+  // A part is the agent's to cut when its row names it as mover and its page still stands; with no live list every part counts.
+  const myParts = parts.filter(part => [agent.slug, agent.id].includes(part.mover ?? "") && (!live || live.has(part.path)));
+  if (!mine.length && !myFiles.length && !myParts.length) return { metrics: {}, flagged: [], tidyLines: "" };
+  const total = standing.length + myFiles.length + myParts.length;
   const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
-  const what = [standing.length ? count(standing.length, "page") : "", myFiles.length ? count(myFiles.length, "file") : ""].filter(Boolean).join(" and ");
-  const named = [standing.length ? "the wiki_leftover items" : "", myFiles.length ? "the wiki_leftover_files items" : ""].filter(Boolean).join(" and ");
+  const what = [standing.length ? count(standing.length, "page") : "", myFiles.length ? count(myFiles.length, "file") : "", myParts.length ? count(myParts.length, "part") : ""]
+    .filter(Boolean).join(" and ");
+  const named = [standing.length ? "the wiki_leftover items" : "", myFiles.length ? "the wiki_leftover_files items" : "", myParts.length ? "the wiki_leftover_part items" : ""]
+    .filter(Boolean).join(" and ");
   const folders = new Map<string, LeftoverFile[]>();
   for (const file of myFiles) {
     const key = `${posix.dirname(file.path)}\n${file.move_to?.path ? posix.dirname(file.move_to.path) : `agents/${agent.slug}/notes`}`;
     folders.set(key, [...folders.get(key) ?? [], file]);
   }
   return {
-    metrics: { ...mine.length ? { wiki_leftovers: standing.length } : {}, ...myFiles.length ? { wiki_leftover_files: myFiles.length } : {} },
+    metrics: { ...mine.length ? { wiki_leftovers: standing.length } : {}, ...myFiles.length ? { wiki_leftover_files: myFiles.length } : {}, ...myParts.length ? { wiki_leftover_parts: myParts.length } : {} },
     tidyLines: total ? TIDY_LINES(agent.slug) + (myFiles.length ? FILE_LINE : "") : "",
     flagged: total ? [
       {
         kind: "wiki_tidy", color: "red" as const, sig: `${agent.id}:wiki_tidy`,
         excerpt: `${what.replace(/^(\d+) /, "$1 core wiki ")} you wrote or own ${total === 1 ? "is a leftover" : "are leftovers"} by agent factory's audit` +
-          `${live || !standing.length ? "" : " (the wiki did not answer, so some may be moved already)"}: move each to agents/${agent.slug}/ as the area_review item says; ${named} name them.`,
+          `${live || !standing.length ? "" : " (the wiki did not answer, so some may be moved already)"}: tidy each as the area_review item says; ${named} name them.`,
       },
       ...standing.map((row): Flag => ({
         kind: "wiki_leftover", sig: `${agent.id}:leftover:${row.path}`,
@@ -157,9 +177,14 @@ export function leftoverReview(agent: { id: string; slug: string }, rows: readon
         return {
           kind: "wiki_leftover_files", sig: `${agent.id}:leftover_files:${from}`,
           excerpt: `${from}/: ${count(list.length, "file")} no current page names (${Math.round(list.reduce((sum, file) => sum + (file.bytes ?? 0), 0) / 1e5) / 10} MB), such as ${posix.basename(list[0]!.path)}. ` +
-            `Move each to ${to}/ under the same name with POST /wiki/api/agent/move {path, to}; the files list of ${leftoversFile()} has each path and its move_to.`,
+            `Move each to ${to}/ under the same name with POST /wiki/api/agent/move {path, to, author: "${agent.slug}"}; the files list of ${leftoversFile()} has each path and its move_to.`,
         };
       }),
+      ...myParts.map((part): Flag => ({
+        kind: "wiki_leftover_part", sig: `${agent.id}:leftover_part:${part.path}`,
+        excerpt: `${part.path} is current, but its part "${part.leftover_part.slice(0, 120)}" is a leftover${part.why ? ` (${part.why.replace(/\.$/, "")})` : ""}. ` +
+          `Cut that part from the page in place, and keep what of it a reader of the page would miss.`,
+      })),
     ] : [],
   };
 }
