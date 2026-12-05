@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { OWN_CHECKS, runAreaReview } from "../../scripts/duties/area-review.ts";
-import { CHAT_APP, findOnPath, liveTestsReview, parseFlakeHistory, parseSpecReport, parseSvelteCheck, parseTestReds, PI_HOST, readFlakeHistory, readSpecRun, readTestReds, runWebChecks, specRunReview, testRedsReview, webCheckReview, type SpecRun, type TestedRelease, type WebChecks } from "../../scripts/duties/web-checks.ts";
+import { CHAT_APP, findOnPath, liveTestsReview, parseFlakeHistory, parseSpecReport, parseSvelteCheck, parseTestReds, PI_HOST, readFlakeHistory, readSpecRun, readTestReds, runWebChecks, specRunReview, specRunStart, testRedsReview, webCheckReview, type SpecRun, type TestedRelease, type WebChecks } from "../../scripts/duties/web-checks.ts";
 
 const CLEAN = `1795960922446 START "/release/apps/chat/web"\n1795960922454 COMPLETED 991 FILES 0 ERRORS 0 WARNINGS 0 FILES_WITH_PROBLEMS\n`;
 const PLANTED = `1795961048459 START "/copy/apps/chat/web"
@@ -109,23 +109,26 @@ const AT = "2026-12-02T05:22:00.000Z";
 const NOW = Date.parse(AT) + 86_400_000;
 const SPEC_LABEL = "spec files red alone in the daily spec run";
 const specRun = (specs: SpecRun["specs"], at = AT): SpecRun => ({ release: "b4572c3", at, ms: 1_456_000, specs });
+/** This review started the next run, which waits for its hour. */
+const WAITS = { startsAt: NOW + 3_600_000 };
+const MADE = "at most 0, run of 12-02 14:22 KST";
 
 test("spec files red alone in the last daily run read red with one item that names each file and its failed tests, and a file that passed alone only counts as flaked", () => {
-  const review = specRunReview("ag_agent-factory", specRun({ ran: 768, failed: [{ file: "channel/kept-pages.spec.ts", tests: ["a reload shows the room"] }], flaked: ["shell/sidebar-sections.spec.ts"] }), "started", NOW);
+  const review = specRunReview("ag_agent-factory", specRun({ ran: 768, failed: [{ file: "channel/kept-pages.spec.ts", tests: ["a reload shows the room"] }], flaked: ["shell/sidebar-sections.spec.ts"] }), WAITS, NOW);
   assert.deepEqual(review.metrics, { spec_files_red: 1, spec_files_flaked: 1, spec_run_s: 1456 });
-  assert.deepEqual(review.lights, [{ label: SPEC_LABEL, value: 1, target: "at most 0", color: "red" }]);
+  assert.deepEqual(review.lights, [{ label: SPEC_LABEL, value: 1, target: MADE, color: "red" }]);
   assert.deepEqual(review.flagged.map(flag => [flag.kind, flag.sig]), [["spec_files_red", "ag_agent-factory:spec_files_red:b4572c3"], ["spec_files_flaked", "ag_agent-factory:spec_files_flaked:b4572c3"]]);
   assert.match(review.flagged[0]!.excerpt, /^1 spec file under apps\/chat\/test has a test that fails when its file runs alone on release b4572c3, in the daily spec run of 2026-12-02T05:22:00\.000Z, of 768 tests run: channel\/kept-pages\.spec\.ts \(a reload shows the room\)\. /);
-  const flakedOnly = specRunReview("ag_agent-factory", specRun({ ran: 768, failed: [], flaked: ["shell/sidebar-sections.spec.ts"] }), "started", NOW);
+  const flakedOnly = specRunReview("ag_agent-factory", specRun({ ran: 768, failed: [], flaked: ["shell/sidebar-sections.spec.ts"] }), WAITS, NOW);
   assert.deepEqual([flakedOnly.metrics, flakedOnly.lights.map(one => one.color), flakedOnly.flagged.map(flag => flag.kind)], [{ spec_files_red: 0, spec_files_flaked: 1, spec_run_s: 1456 }, ["green"], ["spec_files_flaked"]]);
-  const clean = specRunReview("ag_agent-factory", specRun({ ran: 768, failed: [], flaked: [] }), "started", NOW);
+  const clean = specRunReview("ag_agent-factory", specRun({ ran: 768, failed: [], flaked: [] }), WAITS, NOW);
   assert.deepEqual([clean.lights.map(one => one.color), clean.flagged], [["green"], []]);
 });
 
 test("a file that failed only in the full run is named with its first error and the box's load over the run", () => {
   const error = { run: "folder" as const, file: "channel/drafts.spec.ts", test: "a half-written message marks its room", error: "Error: expect(locator).toBeVisible() failed", where: "channel/drafts.spec.ts:41", code: null, ms: 7_700, start: 60_000 };
   const run = { ...specRun({ ran: 768, failed: [], flaked: ["channel/drafts.spec.ts"], errors: [error] }), load: [12, 60, 34] };
-  const [item] = specRunReview("ag_agent-factory", run, "started", NOW).flagged;
+  const [item] = specRunReview("ag_agent-factory", run, WAITS, NOW).flagged;
   assert.equal(item!.kind, "spec_files_flaked");
   assert.match(item!.excerpt, /^1 spec file under apps\/chat\/test failed in the daily spec run of 2026-12-02T05:22:00\.000Z on release b4572c3 and passed when it ran alone: channel\/drafts\.spec\.ts \(a half-written message marks its room: Error: expect\(locator\)\.toBeVisible\(\) failed at channel\/drafts\.spec\.ts:41\)\. The box's 1-minute load during the run went from 12 to 60\. /);
   assert.match(item!.excerpt, /never with a longer limit/);
@@ -133,32 +136,46 @@ test("a file that failed only in the full run is named with its first error and 
 
 test("a run at a median box load over 160 reads amber, not measured at that load, and names no file", () => {
   const busy = { ...specRun({ ran: 769, failed: [{ file: "channel/composer.spec.ts", tests: ["a send waits"] }], flaked: ["channel/drafts.spec.ts"] }), load: [212, 777, 340, 410, 150] };
-  const review = specRunReview("ag_agent-factory", busy, "started", NOW);
-  assert.deepEqual(review.lights, [{ label: SPEC_LABEL, value: "not measured", target: "at most 0", color: "amber" }]);
+  const review = specRunReview("ag_agent-factory", busy, WAITS, NOW);
+  assert.deepEqual(review.lights, [{ label: SPEC_LABEL, value: "not measured", target: MADE, color: "amber" }]);
   assert.deepEqual(review.metrics, {});
   assert.deepEqual(review.flagged.map(flag => flag.kind), ["source_error"]);
   assert.match(review.flagged[0]!.excerpt, /not measured at load 340: the run of 2026-12-02T05:22:00\.000Z on release b4572c3 ran at a median box load of 340, over 160/);
-  const calm = specRunReview("ag_agent-factory", { ...busy, load: [12, 160, 40] }, "started", NOW);
+  const calm = specRunReview("ag_agent-factory", { ...busy, load: [12, 160, 40] }, WAITS, NOW);
   assert.deepEqual(calm.lights.map(one => one.color), ["red"]);
 });
 
-test("the spec light is amber, never green, while the last review's run still runs, and when the last run is missing, failed or two days old", () => {
+test("the spec light is amber, never green, when the last run is missing, failed or two days old, and its target names when that run was made", () => {
   const green = specRun({ ran: 768, failed: [] });
-  const cases: [Parameters<typeof specRunReview>[1], Parameters<typeof specRunReview>[2], RegExp][] = [
-    [green, "running", /the unit apps-chat-spec-run still runs the specs the last review started/],
-    [{ notMeasured: "/h/work/apps-chat-spec-run/last.json is missing: no daily spec run has ended yet" }, "started", /last\.json is missing/],
-    [specRun({ notMeasured: "the spec run ran no test: Error: Timed out waiting 120000ms from config.webServer." }), "started", /the run of 2026-12-02T05:22:00\.000Z on release b4572c3: the spec run ran no test/],
-    [specRun({ ran: 768, failed: [] }, "2026-11-29T05:22:00.000Z"), "started", /more than two days ago/],
+  const cases: [Parameters<typeof specRunReview>[1], string, RegExp][] = [
+    [{ notMeasured: "/h/work/apps-chat-spec-run/last.json is missing: no daily spec run has ended yet" }, "at most 0", /last\.json is missing/],
+    [specRun({ notMeasured: "the spec run ran no test: Error: Timed out waiting 120000ms from config.webServer." }), MADE, /the run of 2026-12-02T05:22:00\.000Z on release b4572c3: the spec run ran no test/],
+    [specRun({ ran: 768, failed: [] }, "2026-11-29T05:22:00.000Z"), "at most 0, run of 11-29 14:22 KST", /more than two days ago/],
   ];
-  for (const [run, state, reason] of cases) {
-    const review = specRunReview("ag_agent-factory", run, state, NOW);
+  for (const [run, target, reason] of cases) {
+    const review = specRunReview("ag_agent-factory", run, WAITS, NOW);
     assert.deepEqual(review.metrics, {});
-    assert.deepEqual(review.lights, [{ label: SPEC_LABEL, value: "not measured", target: "at most 0", color: "amber" }]);
+    assert.deepEqual(review.lights, [{ label: SPEC_LABEL, value: "not measured", target, color: "amber" }]);
     assert.deepEqual(review.flagged.map(flag => [flag.kind, flag.sig]), [["source_error", "ag_agent-factory:spec_files_red:not_measured"]]);
     assert.match(review.flagged[0]!.excerpt, reason);
   }
   const notStarted = specRunReview("ag_agent-factory", green, { notRead: "systemd-run apps-chat-spec-run failed: no bus" }, NOW);
   assert.deepEqual([notStarted.lights.map(one => one.color), notStarted.flagged.map(flag => flag.sig)], [["green"], ["ag_agent-factory:spec_run:not_started"]]);
+  // A unit still active, waiting for its hour or running, leaves the last ended run to read.
+  assert.deepEqual(specRunReview("ag_agent-factory", green, "running", NOW).lights, [{ label: SPEC_LABEL, value: 0, target: MADE, color: "green" }]);
+  // A review whose run starts at once, since the newest result was over 26 hours old, says so on the light.
+  assert.deepEqual(specRunReview("ag_agent-factory", green, { startsAt: NOW }, NOW).lights[0]!.target, `${MADE}, newest result over 26 h old, a new run started now`);
+});
+
+test("the review's run starts at the next 11:00Z, today while that is ahead, and at once with no result or one over 26 hours old", () => {
+  const at = (iso: string) => Date.parse(iso);
+  const ended = at("2026-12-05T11:21:00.000Z");
+  assert.equal(specRunStart(at("2026-12-05T21:32:00.000Z"), ended), at("2026-12-06T11:00:00.000Z"), "the 06:32 KST review waits for the evening");
+  assert.equal(specRunStart(at("2026-12-06T08:00:00.000Z"), ended), at("2026-12-06T11:00:00.000Z"), "a review before 11:00Z runs the same day");
+  assert.equal(specRunStart(at("2026-12-06T11:00:00.000Z"), ended), at("2026-12-07T11:00:00.000Z"), "11:00Z itself is past");
+  assert.equal(specRunStart(at("2026-12-06T13:22:00.000Z"), ended), at("2026-12-06T13:22:00.000Z"), "26 h after the last run ended it runs at once");
+  assert.equal(specRunStart(at("2026-12-06T13:20:00.000Z"), ended), at("2026-12-07T11:00:00.000Z"), "under 26 h it waits");
+  assert.equal(specRunStart(at("2026-12-05T21:32:00.000Z"), null), at("2026-12-05T21:32:00.000Z"), "with no result it runs at once");
 });
 
 test("a spec run's file reads back as the run, and a missing or foreign file is not measured", () => {

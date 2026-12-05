@@ -202,13 +202,18 @@ export function webCheckReview(agentId: string, checks: WebChecks, command = `no
   return { metrics, flagged };
 }
 
-/** The spec run's unit at the review: it still ran the last review's run, this review started it, or why neither could be read or done. */
-export type SpecRunState = "running" | "started" | { notRead: string };
+/**
+ * The spec run's unit at the review: still active from an earlier call (waiting for its hour or running), started by this review with the
+ * time its run begins, or why neither could be read or done.
+ */
+export type SpecRunState = "running" | { startsAt: number } | { notRead: string };
 
 /**
- * The light "spec files red alone in the daily spec run", with its numbers and items, from the last ended run and the unit's state. While
- * the unit still runs, the light is amber "not measured" and says since when, so a run that never ends never reads green. A missing,
- * unreadable or failed run, and a run older than two days, are amber too. Otherwise the light counts the files red alone, and one item
+ * The light "spec files red alone in the daily spec run", with its numbers and items, from the last ended run and the unit's state. The
+ * light's target text names when the run it reads was made, in KST, since the run goes at 11:00Z and the review reads it at 06:32 KST the
+ * next morning, and says so when this review's run starts at once because the newest result was over 26 hours old. A missing, unreadable
+ * or failed run, and a run older than two days, are amber, so a unit that never ends lets its result age into amber. Otherwise the light
+ * counts the files red alone, and one item
  * names each with its failed tests and the run's release. The files that failed in the folder run and passed alone (`flaked`) get one item
  * of their own kind, which names each with its first error and the box's load over the run, and no light of their own: the card shows a
  * headline and 3 lights (c133). A run at a median box load over `UNREADABLE_LOAD` reads amber, "not measured at load N", red or green on
@@ -216,15 +221,20 @@ export type SpecRunState = "running" | "started" | { notRead: string };
  */
 export function specRunReview(agentId: string, run: Measured<SpecRun>, state: SpecRunState, now = Date.now()): { metrics: Record<string, number>; flagged: Flag[]; lights: Light[] } {
   const label = "spec files red alone in the daily spec run";
-  const amber = (reason: string) => ({ metrics: {}, lights: [light(label, undefined, "<=", 0)], flagged: [{ kind: "source_error", sig: `${agentId}:spec_files_red:not_measured`, excerpt: cut(`spec_files_red was not measured: ${reason}`, 600) }] });
-  if (state === "running") return amber(`the unit ${SPEC_RUN.unit} still runs the specs the last review started, and its result reads at the next review`);
+  const startsNow = typeof state === "object" && "startsAt" in state && state.startsAt <= now;
+  const target = (madeAt?: string): string =>
+    ["at most 0", ...madeAt ? [`run of ${kstStamp(Date.parse(madeAt))} KST`] : [], ...startsNow ? ["newest result over 26 h old, a new run started now"] : []].join(", ");
+  const amber = (reason: string, madeAt?: string) => ({
+    metrics: {}, lights: [{ ...light(label, undefined, "<=", 0), target: target(madeAt) }],
+    flagged: [{ kind: "source_error", sig: `${agentId}:spec_files_red:not_measured`, excerpt: cut(`spec_files_red was not measured: ${reason}`, 600) }],
+  });
   if ("notMeasured" in run) return amber(run.notMeasured);
   const { specs, release, at, ms } = run;
-  if ("notMeasured" in specs) return amber(`the run of ${at} on release ${release}: ${specs.notMeasured}`);
+  if ("notMeasured" in specs) return amber(`the run of ${at} on release ${release}: ${specs.notMeasured}`, at);
   const age = now - Date.parse(at);
-  if (!(age <= SPEC_RUN_STALE_MS)) return amber(`the last run, on release ${release}, started ${at}, more than two days ago`);
+  if (!(age <= SPEC_RUN_STALE_MS)) return amber(`the last run, on release ${release}, started ${at}, more than two days ago`, at);
   const load = run.load?.length ? [...run.load].sort((a, b) => a - b)[Math.floor(run.load.length / 2)]! : undefined;
-  if (load !== undefined && load > UNREADABLE_LOAD) return amber(`not measured at load ${load}: the run of ${at} on release ${release} ran at a median box load of ${load}, over ${UNREADABLE_LOAD}, where every page step slows and its failures say nothing of the files`);
+  if (load !== undefined && load > UNREADABLE_LOAD) return amber(`not measured at load ${load}: the run of ${at} on release ${release} ran at a median box load of ${load}, over ${UNREADABLE_LOAD}, where every page step slows and its failures say nothing of the files`, at);
   const flagged: Flag[] = [];
   if (specs.failed.length) {
     const names = specs.failed.slice(0, QUOTED).map(({ file, tests }) => `${file} (${cut(tests.join(", "), 200)})`).join("; ");
@@ -248,10 +258,10 @@ export function specRunReview(agentId: string, run: Measured<SpecRun>, state: Sp
         `Fix each at its cause, such as state another spec file shares or a wait on wall time, and never with a longer limit. ${SPEC_RUN.file} under the home folder holds every failed test's first error.`,
     });
   }
-  if (typeof state === "object") flagged.push({ kind: "source_error", sig: `${agentId}:spec_run:not_started`, excerpt: cut(`the next daily spec run did not start: ${state.notRead}`, 600) });
+  if (typeof state === "object" && "notRead" in state) flagged.push({ kind: "source_error", sig: `${agentId}:spec_run:not_started`, excerpt: cut(`the next daily spec run did not start: ${state.notRead}`, 600) });
   return {
     metrics: { spec_files_red: specs.failed.length, spec_files_flaked: flaked.length, spec_run_s: Math.round(ms / 1000) },
-    lights: [light(label, specs.failed.length, "<=", 0)],
+    lights: [{ ...light(label, specs.failed.length, "<=", 0), target: target(at) }],
     flagged,
   };
 }
@@ -268,19 +278,45 @@ export function readSpecRun(file = join(homedir(), SPEC_RUN.file)): Measured<Spe
   return { notMeasured: `${file} holds no spec run` };
 }
 
+/** The UTC hour the daily spec run starts: the box's calmest over 12-02 to 12-04 (sar, mean load 40, max 92; p595, agent factory's pick). */
+export const SPEC_RUN_HOUR_UTC = 11;
+/** A newest result older than this makes the review's run start at once instead of at the next `SPEC_RUN_HOUR_UTC`. */
+const SPEC_RUN_FRESH_MS = 26 * 3_600_000;
+
 /**
- * Starts the daily spec run in its own systemd user unit unless it still runs, and says which of the two it found. The unit runs this
- * script's `--spec-run` under `heavy 16G` (rule 6 for a whole test suite; the run of 12-02 ended under 16G), on the release `current` points at.
+ * When a run the review starts at `now` begins: at once when there is no result or the newest one ended over 26 hours ago, else at the
+ * next 11:00Z, today when that is still ahead.
  */
-export function startSpecRun(script = join(LIVE_RELEASE(), "apps/chat/scripts/duties/web-checks.ts")): SpecRunState {
+export function specRunStart(now: number, newestEnd: number | null): number {
+  if (newestEnd === null || now - newestEnd > SPEC_RUN_FRESH_MS) return now;
+  const next = new Date(now);
+  next.setUTCHours(SPEC_RUN_HOUR_UTC, 0, 0, 0);
+  if (next.getTime() <= now) next.setUTCDate(next.getUTCDate() + 1);
+  return next.getTime();
+}
+
+/** "12-05 20:00": a time in KST, as the duty card names the run its light reads. */
+const kstStamp = (ms: number): string => new Date(ms + 9 * 3_600_000).toISOString().slice(5, 16).replace("T", " ");
+
+const shellWord = (word: string): string => `'${word.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * Starts the daily spec run in its own systemd user unit unless the unit is still active, and says which it found. The unit sleeps until
+ * `specRunStart` and then runs this script's `--spec-run` under `heavy 16G` (rule 6 for a whole test suite; the run of 12-02 ended under
+ * 16G). The script's path goes through `current`, so the run tests the release live when it begins, not at the review, and last.json
+ * names that release. The wait is a plain sleep in the unit, and a unit a restart ended is started again by the next review.
+ */
+export function startSpecRun(newest: Measured<SpecRun>, now = Date.now(), script = join(LIVE_RELEASE(), "apps/chat/scripts/duties/web-checks.ts")): SpecRunState {
   const active = spawnSync("systemctl", ["--user", "is-active", "--quiet", SPEC_RUN.unit]);
   if (active.error) return { notRead: `systemctl did not run: ${active.error.message}` };
   if (active.status === 0) return "running";
+  const startsAt = specRunStart(now, "notMeasured" in newest ? null : Date.parse(newest.at) + newest.ms);
   const heavy = findOnPath("heavy");
-  const command = [...heavy ? [heavy, "16G", "--"] : [], process.execPath, script, "--spec-run"];
-  const started = spawnSync("systemd-run", ["--user", `--unit=${SPEC_RUN.unit}`, "--collect", "-E", "PATH", "-E", "HOME", ...command], { encoding: "utf8" });
+  const command = [...heavy ? [heavy, "16G", "--"] : [], process.execPath, script, "--spec-run"].map(shellWord).join(" ");
+  const shell = `sleep ${Math.max(0, Math.round((startsAt - now) / 1000))} && exec ${command}`;
+  const started = spawnSync("systemd-run", ["--user", `--unit=${SPEC_RUN.unit}`, "--collect", "-E", "PATH", "-E", "HOME", "sh", "-c", shell], { encoding: "utf8" });
   if (started.error || started.status !== 0) return { notRead: `systemd-run ${SPEC_RUN.unit} failed: ${started.error?.message ?? started.stderr.trim().slice(-300)}` };
-  return "started";
+  return { startsAt };
 }
 
 /**

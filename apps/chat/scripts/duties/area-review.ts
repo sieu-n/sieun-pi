@@ -20,8 +20,9 @@
  *     its row still expected in the old words, nothing told it, and d3 turned red at 07:31 KST on each of the three mornings.
  *   web_type_errors, spec_files_red and spec_files_flaked, for the agent whose record holds the platform role, agent factory on 12-02
  *     (`OWN_CHECKS`): what svelte-check of apps/chat/web counts
- *     on the live release, and how many spec files under test/ failed alone in the daily spec run, with a light of its own that reads amber
- *     while that run's unit still runs (web-checks.ts `specRunReview`). Nothing ran either check, and on 11-29 main had carried
+ *     on the live release, and how many spec files under test/ failed alone in the daily spec run, with a light of its own whose target
+ *     names when the run it reads was made; the review starts the next run, which waits until 11:00Z (web-checks.ts `specRunReview`,
+ *     `startSpecRun`). Nothing ran either check, and on 11-29 main had carried
  *     11 svelte-check errors and one failing spec file since 11-24. A count above 0 is one flagged item with the first lines, and a check
  *     that could not run leaves its key out, so it reads not measured, with one item that names the reason.
  *   test_files_red and pi_host_test_files_red, for agent factory only, each with a light of its own after the headline: the test files
@@ -293,7 +294,8 @@ export const OWN_CHECKS: OwnChecks = {
   platform: async agentId => {
     const web = webCheckReview(agentId, await runWebChecks());
     // The last day's spec run is read before the next one starts, so the light reads amber while the run the last review started still runs.
-    const specs = specRunReview(agentId, readSpecRun(), startSpecRun());
+    const lastRun = readSpecRun();
+    const specs = specRunReview(agentId, lastRun, startSpecRun(lastRun));
     const kernels = kernelStartReview(agentId, readKernelStarts());
     const tests = liveTestsReview(agentId);
     const emails = publicEmailReview(agentId, readPublicEmails());
