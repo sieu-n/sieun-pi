@@ -11,6 +11,7 @@
   import NoModelRoom from "./NoModelRoom.svelte";
   import PoolMeters from "./PoolMeters.svelte";
   import { accountsApi } from "./api";
+  import { replaces } from "./views";
   import {
     accountState, isManualAccount, NO_QUERY, pendingReset, plansOf, planState, POOL_PRIORITY_HINT, POOL_PRIORITY_LABEL, PROVIDER_LABEL, PROVIDER_SLUG, providerFromSlug, queryRows,
     REMOVE_UNDO_MS, resetConfirm, resolutionSentence, shownName, sortedRows, STATE_FILTERS, threadProvider, usableGrant, windowColumns, type ProviderId, type RowQuery,
@@ -84,7 +85,7 @@
     try {
       const result = await accountsApi.view({ thread, model: modelId, fresh });
       if (id !== request) return;
-      view = result;
+      if (replaces(result, view)) view = result;
       error = null;
     } catch (caught) {
       if (id === request) error = message(caught);
@@ -101,9 +102,11 @@
   /** The view the server read behind an answer it gave from what it kept, when the pool said something else (LiveEvent `accounts`). */
   $effect(() =>
     live.on((event) => {
-      if (event.type === "accounts" && event.thread === thread && event.model === modelId && acting === null) view = event.view;
+      if (event.type === "accounts" && event.thread === thread && event.model === modelId && acting === null && replaces(event.view, view)) view = event.view;
     }),
   );
+  /** Reads again each time the live socket opens, since the server may have sent the event of the last read before the socket joined. */
+  $effect(() => live.onOpen(() => void load(false, true)));
 
   /** Reload the table shortly after a read lands, at most once per 700 ms, without dimming it. */
   function reloadSoon(): void {

@@ -11,7 +11,7 @@
   import { READ_AGAIN_MS } from "$lib/api/read-ahead";
   import { accountsApi } from "./api";
   import { live } from "$lib/api/live.svelte";
-  import { accountsView, keepPushed } from "./views";
+  import { accountsView, keepPushed, replaces, type ChipRead } from "./views";
   import { PROVIDER_LABEL, resetText, resolutionSentence, resolvedAccount, shownWindows, threadProvider, windowLabel } from "./model";
   import UsageMeters from "./UsageMeters.svelte";
 
@@ -79,11 +79,12 @@
   );
   const value = $derived(choosing ? (choosingManual ? (choice?.id ?? null) : null) : selection?.mode === "manual" ? selection.account_id : null);
 
-  async function load(id: string | null, forModel: string | null, fresh = false): Promise<void> {
+  async function load(id: string | null, forModel: string | null, read: ChipRead = "held"): Promise<void> {
     try {
-      const next = await accountsView({ thread: id, model: forModel }, fresh);
+      const next = await accountsView({ thread: id, model: forModel }, read);
       // A read with no model answers the thread's own, which serves the header that names it since.
       if (id === threadId && (forModel === modelId || (forModel === null && next.model?.id === modelId))) {
+        if (viewThread === id && !replaces(next, view)) return;
         view = next;
         failed = false;
       }
@@ -120,7 +121,7 @@
       void load(id, forModel);
     }
     const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void load(id, forModel, true);
+      if (document.visibilityState === "visible") void load(id, forModel, "again");
     }, READ_AGAIN_MS);
     return () => clearInterval(timer);
   });
@@ -130,12 +131,18 @@
     live.on((event) => {
       if (event.type !== "accounts" || event.thread !== threadId || event.model !== modelId) return;
       keepPushed({ thread: event.thread, model: event.model }, event.view);
-      if (!busy) {
+      if (!busy && replaces(event.view, view)) {
         view = event.view;
         failed = false;
       }
     }),
   );
+
+  /**
+   * Each time the live socket opens the chip reads again, since the server may have sent the `accounts` event of its last read before the
+   * socket joined: a page that opened in that window kept the old view until the next read, `READ_AGAIN_MS` later (accounts/actions.spec.ts).
+   */
+  $effect(() => live.onOpen(() => void load(threadId, modelId, "again")));
 
   async function choose(next: string | null): Promise<void> {
     if (!provider) return;
@@ -150,7 +157,7 @@
         next ? { action: "use", provider: provider.provider, account: next, id: thread } : { action: "follow", provider: provider.provider, id: thread },
       );
       if (answer.notice) toast.show(answer.notice);
-      await load(thread, modelId, true);
+      await load(thread, modelId, "fresh");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "The account did not change");
     } finally {

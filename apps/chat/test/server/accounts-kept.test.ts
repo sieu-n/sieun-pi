@@ -16,7 +16,8 @@ import { start, until } from "./helpers.ts";
 
 /** How long the slow pool takes for each command, past the answer time the test allows. */
 const SLOW_POOL_SEC = 2;
-const PATH = "/api/accounts?thread=ag_vent&model=claude-opus-5-5";
+/** A chip's read, which takes a view kept before a pool change at once (`kept=1`). */
+const PATH = "/api/accounts?thread=ag_vent&model=claude-opus-5-5&kept=1";
 
 const fiveHours = (view: AccountsView, id: string): number | undefined =>
   view.providers.flatMap(entry => entry.rows).find(row => row.id === id)?.windows.find(window => window.label === "5h")?.pct;
@@ -79,22 +80,43 @@ test("after a restart a chip's read answers from the kept view at once, and the 
   }
 });
 
-test("a pick or a pin drops the kept views, so the read after it shows the change", async () => {
+test("after a pin a chip's read answers the kept view at once and the pin comes as an accounts event, while a page's read waits for it", async () => {
   const s = await start();
+  const bin = process.env.PI_POOL_BIN;
+  const slowDir = mkdtempSync(join(tmpdir(), "apps-chat-slow-pool-"));
   try {
     await s.send("POST", "/api/fixture/pi-pool/reset");
     const path = "/api/accounts?thread=dm_frontend-bro";
-    const before = await s.get<AccountsView>(path);
-    assert.deepEqual(before.providers.find(entry => entry.provider === "openai-codex")!.resolution!.selection, { mode: "auto" });
-    const used = await s.send("POST", "/api/accounts", { action: "use", provider: "openai-codex", account: "codex-ready", id: "dm_frontend-bro" });
-    assert.equal(used.status, 200);
-    const after = await s.get<AccountsView>(path);
-    assert.deepEqual(after.providers.find(entry => entry.provider === "openai-codex")!.resolution!.selection, { mode: "manual", account_id: "codex-ready" });
+    const chip = path + "&kept=1";
+    const pinOf = (view: AccountsView) => view.providers.find(entry => entry.provider === "anthropic")!.poolPin;
+    const before = await s.get<AccountsView>(chip);
+    assert.notEqual(pinOf(before), "claude-ready");
+    await s.get<AccountsView>(path);
     const pinned = await s.send<AccountsView>("POST", "/api/accounts", { action: "pin", provider: "anthropic", account: "claude-ready" });
     assert.equal(pinned.status, 200);
-    const read = await s.get<AccountsView>(path);
-    assert.equal(read.providers.find(entry => entry.provider === "anthropic")!.poolPin, "claude-ready", "a pool-wide change shows in every thread's next read");
+    assert.equal(pinOf(pinned.body), "claude-ready", "the action's own answer carries the pin");
+    // Until 12-05 the pin dropped every kept view, and a chip's read after his login on 12-04 waited 744 ms for the pool.
+    const slow = join(slowDir, "slow-pi-pool");
+    writeFileSync(slow, `#!/bin/sh\nsleep ${SLOW_POOL_SEC}\nexec '${bin}' "$@"\n`);
+    chmodSync(slow, 0o755);
+    process.env.PI_POOL_BIN = slow;
+    const live = await s.live();
+    const began = performance.now();
+    const answer = await s.get<AccountsView>(chip);
+    const ms = performance.now() - began;
+    assert.ok(ms < 1000, `the chip's read after the pin took ${Math.round(ms)} ms; it waited for the pool`);
+    assert.deepEqual(withoutTime(answer), withoutTime(before), "it answers the view kept before the pin");
+    const pushed = await live.waitFor((event: LiveEvent) => event.type === "accounts" && event.thread === "dm_frontend-bro", 20_000);
+    assert.ok(pushed.type === "accounts");
+    assert.equal(pinOf(pushed.view), "claude-ready", "the event carries the pool's view after the pin");
+    assert.ok(Date.parse(pushed.view.checkedAt) > Date.parse(answer.checkedAt), "with a newer checkedAt, the views' revision");
+    process.env.PI_POOL_BIN = bin;
+    await s.send("POST", "/api/accounts", { action: "unpin", provider: "anthropic" });
+    const page = await s.get<AccountsView>(path);
+    assert.notEqual(pinOf(page), "claude-ready", "a read with no kept=1, as the Accounts page's, waits for the pool after a change");
   } finally {
+    process.env.PI_POOL_BIN = bin;
     await s.close();
+    rmSync(slowDir, { recursive: true, force: true });
   }
 });

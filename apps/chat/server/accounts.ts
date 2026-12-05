@@ -149,15 +149,15 @@ export function accountThreads(app: App, provider: string, account: string, wind
   return out.sort((a, b) => b.at - a.at);
 }
 
-/** Where the kept answers stay across a restart: one line per thread and model, `<key>\t<checkedAt>\t<view JSON without it>`, oldest first. */
+/** Where the kept answers stay across a restart: one line per thread and model, `<key>\t<checkedAt>\t<view JSON without it>`, then `\tstale` after a pool change, oldest first. */
 export const KEPT_VIEWS_FILE = "accounts-views.ndjson";
 /** As many answers as the pool reader keeps readings (chat-pool.ts KEPT_THREADS); one is about 44 K characters (views-held.test.ts). */
 const KEPT_VIEWS = 100;
 /** How long a changed answer waits before the file is written, so answers that change close together go in one write. */
 const SAVE_AFTER_MS = 1_000;
 
-/** A kept answer: its `checkedAt` and the rest of it as JSON, which a read compares to tell a change. */
-type Kept = { at: string; body: string };
+/** A kept answer: its `checkedAt`, the rest of it as JSON, which a read compares to tell a change, and whether a pool change came since. */
+type Kept = { at: string; body: string; stale: boolean };
 /** A read behind an answer: the view it gave, and whether it differs from the answer kept before it beyond `checkedAt`. */
 export type KeptRead = { view: AccountsView; changed: boolean };
 
@@ -165,23 +165,25 @@ export type KeptRead = { view: AccountsView; changed: boolean };
  * The last pool answer of each thread and model, kept in memory and in `<dataDir>/accounts-views.ndjson`, so a chip's read answers at once
  * from it, even the first read after a restart, while the pool is read behind it. Before, a read with no pool reading waited for one: on
  * 12-03 a chip's pool read took 562 ms at 02:35:11Z, 1,631 and 855 ms at 03:25:04Z and 172 ms at 04:09:49Z, 7 s after a hand-over,
- * and his page waited 1.2 to 3.7 s. A pool change this service makes drops every answer (`clear`, at `forgetAccountReadings`), and a
- * class written on a thread's record drops that thread's (`dropTree`), so the read after his own change waits for the pool as before.
+ * and his page waited 1.2 to 3.7 s. A pool change this service makes (`poolChanged`, at `forgetAccountReadings`) or a class written on a
+ * thread's record (`treeChanged`) marks the answers `stale` and keeps them. A chip, which takes the pool's new view from the `accounts`
+ * event, still gets a stale answer at once (`kept=1`); every other read waits for the pool, as the Accounts page must show what its rows
+ * act on. Until 12-05 a change dropped the answers: on 12-04 a chip's read 9 s after his login waited 744 ms for the pool.
  */
 export class KeptViews {
   private views: Map<string, Kept> | null = null;
   private readonly reads = new Map<string, Promise<KeptRead>>();
-  /** Counts the drops, so a read that started before one keeps nothing. */
-  private drops = 0;
+  /** Counts the pool changes, so a read that started before one keeps nothing. */
+  private changes = 0;
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
   private writing: Promise<void> = Promise.resolve();
 
   constructor(private readonly file: string) {}
 
-  /** The kept answer of `key`, or undefined. */
-  get(key: string): AccountsView | undefined {
+  /** The kept answer of `key`, and whether a pool change came after it, or undefined. */
+  get(key: string): { view: AccountsView; stale: boolean } | undefined {
     const kept = this.held().get(key);
-    return kept && { ...(JSON.parse(kept.body) as AccountsView), checkedAt: kept.at };
+    return kept && { view: { ...(JSON.parse(kept.body) as AccountsView), checkedAt: kept.at }, stale: kept.stale };
   }
 
   /** Keeps `view` as the answer of `key`; true when it differs from the one kept before beyond `checkedAt`. */
@@ -190,8 +192,9 @@ export class KeptViews {
     const body = JSON.stringify({ ...view, checkedAt: "" });
     const before = views.get(key);
     views.delete(key);
-    views.set(key, { at: view.checkedAt, body });
+    views.set(key, { at: view.checkedAt, body, stale: false });
     while (views.size > KEPT_VIEWS) views.delete(views.keys().next().value!);
+    if (before?.stale) this.saveSoon();
     if (before?.body === body) return false;
     this.saveSoon();
     return true;
@@ -201,29 +204,29 @@ export class KeptViews {
   read(key: string, read: () => Promise<AccountsView>): Promise<KeptRead> {
     const out = this.reads.get(key);
     if (out) return out;
-    const drops = this.drops;
-    const reading: Promise<KeptRead> = read().then(view => ({ view, changed: drops === this.drops ? this.keep(key, view) : false }))
+    const changes = this.changes;
+    const reading: Promise<KeptRead> = read().then(view => ({ view, changed: changes === this.changes ? this.keep(key, view) : false }))
       .finally(() => { if (this.reads.get(key) === reading) this.reads.delete(key); });
     this.reads.set(key, reading);
     return reading;
   }
 
-  /** Drops the answers of the pool tree `tree` after a write to its record that drops no other reading, such as its class. */
-  dropTree(tree: string): void {
-    this.drops++;
-    const views = this.held();
-    for (const key of [...views.keys()]) if (key.startsWith(`${tree}|`)) views.delete(key);
+  /** After a write to the record of the pool tree `tree` alone, such as its class: its answers are stale and its reads on their way keep nothing. */
+  treeChanged(tree: string): void {
+    this.changes++;
+    for (const [key, kept] of this.held()) if (key.startsWith(`${tree}|`)) kept.stale = true;
     for (const key of [...this.reads.keys()]) if (key.startsWith(`${tree}|`)) this.reads.delete(key);
-    this.saveSoon();
+    this.save();
   }
 
-  /** Drops every answer, and writes the file at once, so a restart right after the change serves none of them. */
-  clear(): void {
-    this.drops++;
-    this.views = new Map();
+  /**
+   * After a pool change this service made: every answer is stale and no read on its way keeps its answer. It writes the file at once, so a
+   * restart right after the change knows them stale too.
+   */
+  poolChanged(): void {
+    this.changes++;
+    for (const kept of this.held().values()) kept.stale = true;
     this.reads.clear();
-    clearTimeout(this.saveTimer);
-    this.saveTimer = undefined;
     this.save();
   }
 
@@ -233,8 +236,8 @@ export class KeptViews {
     this.views = new Map();
     if (!existsSync(this.file)) return this.views;
     for (const line of readFileSync(this.file, "utf8").split("\n")) {
-      const [key, at, body] = line.split("\t");
-      if (key && at && body) this.views.set(decodeURIComponent(key), { at, body });
+      const [key, at, body, stale] = line.split("\t");
+      if (key && at && body) this.views.set(decodeURIComponent(key), { at, body, stale: stale === "stale" });
     }
     return this.views;
   }
@@ -249,7 +252,9 @@ export class KeptViews {
   }
 
   private save(): void {
-    const text = [...this.held()].map(([key, { at, body }]) => `${encodeURIComponent(key)}\t${at}\t${body}\n`).join("");
+    clearTimeout(this.saveTimer);
+    this.saveTimer = undefined;
+    const text = [...this.held()].map(([key, { at, body, stale }]) => `${encodeURIComponent(key)}\t${at}\t${body}${stale ? "\tstale" : ""}\n`).join("");
     this.writing = this.writing.then(async () => {
       mkdirSync(dirname(this.file), { recursive: true });
       await writeFile(this.file + ".tmp", text);
@@ -317,15 +322,16 @@ export function accountRoutes<R>(app: App, route: (method: string, path: string,
   const refreshes = new UsageRefreshes();
   const names = new AccountNames(join(app.config.dataDir, "account-names.json"));
   const kept = new KeptViews(join(app.config.dataDir, KEPT_VIEWS_FILE));
-  onForgetReadings(() => kept.clear());
+  onForgetReadings(() => kept.poolChanged());
   const accountsView = async (tree: string | null, model: string | null, fresh: boolean): Promise<AccountsView> => names.apply(await poolView(tree, model, { fresh }));
   /**
    * The view of a sw factory thread, with the model the thread runs on as its header and its card name it. A caller that asks with no model,
    * as a DM's chip does before the room's header is in, reads the pool for that model, and its chip names that provider.
    * It answers the kept view at once and reads the pool behind it, and when the pool says something else every page gets the new view in
-   * an `accounts` event for the thread and model asked. Only a thread with no kept view, or `fresh`, waits for the pool.
+   * an `accounts` event for the thread and model asked. A thread with no kept view, `fresh`, or a view kept before a pool change waits for
+   * the pool, unless the caller says with `staleOk` (`kept=1`) that it takes the new view from the event, as the chips do.
    */
-  const threadView = async (thread: string | null, asked: string | null, fresh: boolean): Promise<AccountsView> => {
+  const threadView = async (thread: string | null, asked: string | null, fresh: boolean, staleOk: boolean): Promise<AccountsView> => {
     const tree = thread ? poolTree(app, thread) : null;
     const model = thread ? app.threads.agent(thread)?.model ?? null : null;
     const modelId = asked ?? model?.id ?? null;
@@ -337,18 +343,18 @@ export function accountRoutes<R>(app: App, route: (method: string, path: string,
       return shown(view);
     }
     const held = kept.get(key);
-    if (!held) return shown((await kept.read(key, () => poolView(tree, modelId))).view);
+    if (!held || (held.stale && !staleOk)) return shown((await kept.read(key, () => poolView(tree, modelId))).view);
     kept.read(key, () => poolView(tree, modelId, { wait: true })).then(({ view, changed }) => {
       if (changed) app.broadcast({ type: "accounts", thread, model: asked, view: shown(view) });
     }, () => {});
-    return shown(held);
+    return shown(held.view);
   };
   return [
     route("GET", "/api/pool", handled(async () => noPool() ?? names.apply(await listAccounts(null)))),
     route("GET", "/api/accounts", handled(async (_r, _p, q) => {
       const absent = noPool();
       if (absent) return absent;
-      return threadView(q.get("thread") || null, optional(q.get("model") || null, "model", 256), q.get("fresh") === "1");
+      return threadView(q.get("thread") || null, optional(q.get("model") || null, "model", 256), q.get("fresh") === "1", q.get("kept") === "1");
     })),
     route("POST", "/api/accounts/name", handled(async (req, _p, _q, body) => {
       const input = await object(body);
@@ -384,7 +390,7 @@ export function accountRoutes<R>(app: App, route: (method: string, path: string,
       if (!(POOL_PRIORITIES as readonly unknown[]).includes(input.priority)) throw new PoolError(400, "priority must be high, normal or low.");
       const tree = poolTree(app, thread);
       await treeWrite(tree, () => setPoolPriority(tree, input.priority as PoolPriority));
-      kept.dropTree(tree);
+      kept.treeChanged(tree);
       app.log(`accounts: priority ${String(input.priority)} on ${thread} (${tree}) ${caller(req)}`);
       return accountsView(tree, null, false);
     })),

@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { accountState, pendingReset, POOL_PRIORITY_LABEL, REMOVE_UNDO_MS, resetConfirm, usableGrant } from "../../web/src/pages/accounts/model.ts";
 import {
   AGENT, DM, accountChip, accountRow, escape, openConversation, dialog, openAccounts, openMenu, poolState, postedAction, providerOf, providerTab, readView, resetPool, rowIn, showProvider,
-  type AccountLogin, type PoolAccount, type UsageRefresh,
+  type AccountLogin, type AccountsView, type PoolAccount, type UsageRefresh,
 } from "./helpers.ts";
 
 /**
@@ -535,6 +535,31 @@ test("36 choosing an account in the chip's picker keeps it for the thread, and A
   expect(follow.body).toMatchObject({ action: "follow", provider: "anthropic" });
   expect(providerOf(await readView(request, DM), "anthropic").resolution?.selection).toEqual({ mode: "auto" });
   await expect(chip).toContainText("Auto");
+});
+
+test("36 a chip that opened before its live socket joined shows a pick made elsewhere, not the view kept from before it", async ({ page, request }) => {
+  // The server answers a chip at once from the view it kept and sends the pool's new view in an accounts event. On the first build of
+  // p564 (12-05) a page whose socket joined after that event kept the old view until its next read, READ_AGAIN_MS, 100 s, later.
+  await unpinClaude(request);
+  const claude = providerOf(await readView(request, DM), "anthropic");
+  const row = spare(claude.rows, [claude.resolution?.account, claude.poolPin])!;
+  await openConversation(page, DM);
+  const chip = accountChip(page);
+  await expect(chip).toContainText("Auto");
+  let join = false;
+  await page.routeWebSocket(/\/api\/live/, ws => {
+    if (join) ws.connectToServer();
+    else ws.close();
+  });
+  const used = await request.post(ACCOUNTS, { data: { action: "use", provider: "anthropic", account: row.id, id: DM } });
+  expect(used.ok()).toBe(true);
+  await page.reload();
+  await expect(chip).toBeVisible({ timeout: 15_000 });
+  const mode = async () => providerOf((await (await request.get(`${ACCOUNTS}?thread=${DM}&kept=1`)).json()) as AccountsView, "anthropic").resolution?.selection.mode;
+  await expect.poll(mode, { timeout: 15_000, message: "the server's read behind the chip's answer kept the pick" }).toBe("manual");
+  join = true;
+  await expect(chip).toContainText("Manual", { timeout: 20_000 });
+  await expect(chip).toContainText(row.email);
 });
 
 test("19b a row whose refresh Anthropic refuses says what is wrong and what clears it, ahead of the old usage age", async ({ page, request }) => {

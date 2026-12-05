@@ -73,7 +73,9 @@ test("35 a DM's chip reads the pool while the room's header is still on its way,
   await headerRead;
   await page.waitForTimeout(500);
   await expect(chip).toContainText(account!.email);
-  expect(reads, "one read: the header's model is the one the pool answered").toHaveLength(1);
+  // The chip reads again when the live socket opens (AccountChip.svelte), never with the model the header named.
+  expect(reads.length).toBeGreaterThan(0);
+  expect(reads.filter(search => new URLSearchParams(search).has("model")), "no read with the header's model: it is the one the pool answered").toEqual([]);
 });
 
 test("35 a job's header has the chip too", async ({ page }) => {

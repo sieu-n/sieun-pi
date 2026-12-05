@@ -62,15 +62,38 @@ test("a read within READ_AGAIN_MS answers from the kept answer with no call, and
   assert.equal(calls.length, 2);
   clock += 2;
   await view("again-a");
-  assert.deepEqual(calls[2], { path: "/api/accounts?thread=again-a", wait: { background: "shown" } });
+  assert.deepEqual(calls[2], { path: "/api/accounts?thread=again-a&kept=1", wait: { background: "shown" } });
   assert.equal(heldViews().entries, 1, "again-b's answer, older than READ_AGAIN_MS, left at that read");
 });
 
-test("a read on its way is shared, and a fresh read goes out however new the answer is", async () => {
+test("a read on its way is shared, and a read again goes out however new the answer is", async () => {
   calls.length = 0;
   const [one, two] = await Promise.all([view("flight"), view("flight")]);
   assert.equal(one, two);
   assert.equal(calls.length, 1);
-  await accountsView({ thread: "flight", model: null }, true);
-  assert.deepEqual(calls[1], { path: "/api/accounts?thread=flight", wait: { background: "shown" } });
+  await accountsView({ thread: "flight", model: null }, "again");
+  assert.deepEqual(calls[1], { path: "/api/accounts?thread=flight&kept=1", wait: { background: "shown" } });
+});
+
+test("a fresh read after his pick asks the server to read the pool, takes no read on its way and is his wait", async () => {
+  calls.length = 0;
+  await view("picked");
+  clock += READ_AGAIN_MS;
+  const before = accountsView({ thread: "picked", model: null }, "again");
+  const after = await accountsView({ thread: "picked", model: null }, "fresh");
+  await before;
+  assert.notEqual(after, await before, "the fresh read is its own call");
+  assert.deepEqual(calls.slice(1), [
+    { path: "/api/accounts?thread=picked&kept=1", wait: { background: "shown" } },
+    { path: "/api/accounts?thread=picked&fresh=1", wait: undefined },
+  ]);
+  assert.equal(await view("picked"), after, "the page keeps the fresh answer, not the read that left before it");
+});
+
+test("an answer older than the view the page holds does not put it back, by checkedAt, the views' revision", async () => {
+  const { replaces } = await import("../../web/src/pages/accounts/views.ts");
+  const held = { sessionId: "t", model: { id: "m" }, checkedAt: "2026-12-05T00:00:02.000Z" } as never;
+  assert.equal(replaces({ sessionId: "t", model: { id: "m" }, checkedAt: "2026-12-05T00:00:01.000Z" } as never, held), false);
+  assert.equal(replaces({ sessionId: "t", model: { id: "m" }, checkedAt: "2026-12-05T00:00:03.000Z" } as never, held), true);
+  assert.equal(replaces({ sessionId: "u", model: { id: "m" }, checkedAt: "2026-12-05T00:00:01.000Z" } as never, held), true, "another tree's pool");
 });

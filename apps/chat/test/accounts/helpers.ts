@@ -102,6 +102,13 @@ export async function serveView(page: Page, view: AccountsView | ((url: URL) => 
     return route.fulfill({ contentType: "application/json", body: JSON.stringify(typeof view === "function" ? view(new URL(route.request().url())) : view) });
   };
   await page.route(url => url.pathname === "/api/accounts" || url.pathname === "/api/pool", answer);
+  // The server's accounts events carry views of the live fake, which the actions spec changes, so a fixed pool hears none of them.
+  await page.routeWebSocket(/\/api\/live/, ws => {
+    const server = ws.connectToServer();
+    server.onMessage(message => {
+      if (!String(message).startsWith('{"type":"accounts"')) ws.send(message);
+    });
+  });
   await hideOtherRuns(page);
 }
 

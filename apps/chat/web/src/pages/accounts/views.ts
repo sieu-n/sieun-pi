@@ -22,27 +22,42 @@ const entries = new Map<string, Entry>();
  */
 const answered = new Set<string>();
 
+/**
+ * How a chip reads: `held` takes the page's answer while it is under `READ_AGAIN_MS` old or the read on its way, `again` asks the server
+ * however new that answer is, as after the live socket opened, and `fresh` has the server read the pool itself, for a chip that shows the
+ * owner's own change. All but `fresh` say `kept=1`: the server answers at once the view it kept, also one from before a pool change, and
+ * sends the pool's new view in an `accounts` event.
+ */
+export type ChipRead = "held" | "again" | "fresh";
+
+/**
+ * Whether `next` may replace `held`: it is the pool of another tree or model, or the pool gave it no earlier than `held`. `checkedAt` is
+ * the views' revision, so an answer that comes after the event with a newer view, on its other connection, does not put the old one back.
+ */
+export const replaces = (next: AccountsView, held: AccountsView | null | undefined): boolean =>
+  !held || held.sessionId !== next.sessionId || held.model?.id !== next.model?.id || !(Date.parse(next.checkedAt) < Date.parse(held.checkedAt));
+
 const param = (name: string, value: string | null) => `${name}=${encodeURIComponent(value ?? "")}`;
 /** The thread's path, with no empty parameter. */
-const pathOf = ({ thread, model }: PoolOf): string => {
-  const parts = [...(thread ? [param("thread", thread)] : []), ...(model ? [param("model", model)] : [])];
-  return `/api/accounts${parts.length ? `?${parts.join("&")}` : ""}`;
+const pathOf = ({ thread, model }: PoolOf, fresh: boolean): string => {
+  const parts = [...(thread ? [param("thread", thread)] : []), ...(model ? [param("model", model)] : []), fresh ? "fresh=1" : "kept=1"];
+  return `/api/accounts?${parts.join("&")}`;
 };
 
-/** The pool for `of`; `fresh` reads it again however new the last answer is, as after the owner changed the thread's account. */
-export function accountsView(of: PoolOf, fresh = false): Promise<AccountsView> {
+/** The pool for `of`, read as `read` says. Only `held` joins a read on its way, which may have left before a change or the socket's open. */
+export function accountsView(of: PoolOf, read: ChipRead = "held"): Promise<AccountsView> {
   const key = `${of.thread ?? ""}\u0000${of.model ?? ""}`;
   const now = performance.now();
   for (const [held, { left, flight }] of entries) if (!flight && now - left >= READ_AGAIN_MS) entries.delete(held);
   let entry = entries.get(key);
   if (!entry) entries.set(key, (entry = { left: -Infinity }));
-  if (entry.flight) return entry.flight;
-  if (!fresh && entry.value && now - entry.left < READ_AGAIN_MS) return Promise.resolve(entry.value);
+  if (entry.flight && read === "held") return entry.flight;
+  if (read === "held" && entry.value && now - entry.left < READ_AGAIN_MS) return Promise.resolve(entry.value);
   const mine = entry;
   mine.left = now;
-  const wait: Wait | undefined = answered.has(key) ? { background: "shown" } : undefined;
-  const flight: Promise<AccountsView> = get<AccountsView>({ path: pathOf(of) }, wait).then(view => {
-    mine.value = view;
+  const wait: Wait | undefined = answered.has(key) && read !== "fresh" ? { background: "shown" } : undefined;
+  const flight: Promise<AccountsView> = get<AccountsView>({ path: pathOf(of, read === "fresh") }, wait).then(view => {
+    if (mine.flight === flight && replaces(view, mine.value)) mine.value = view;
     answered.add(key);
     return view;
   }).finally(() => {
@@ -58,7 +73,7 @@ export function accountsView(of: PoolOf, fresh = false): Promise<AccountsView> {
  */
 export function keepPushed(of: PoolOf, view: AccountsView): void {
   const entry = entries.get(`${of.thread ?? ""}\u0000${of.model ?? ""}`);
-  if (entry && !entry.flight) entry.value = view;
+  if (entry && !entry.flight && replaces(view, entry.value)) entry.value = view;
 }
 
 /** How many threads the page keeps an answer or a read for, and the characters of JSON its answers hold (test/accounts/views-held.test.ts). */
