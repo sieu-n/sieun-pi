@@ -1,6 +1,6 @@
 import type { Locator, Page, Request } from "@playwright/test";
-import WebSocket from "ws";
 import { postsTimingLines, timingLines } from "../channel/helpers";
+import { fakeLive } from "../fake-live";
 import { HARNESS_AGENT, expect, resetFixture, test } from "./helpers";
 
 /**
@@ -113,41 +113,29 @@ test("a Dismiss on For you shows its change with no read of For you or the board
 test("a refresh of a board the page built from a write's answer counts as no wait when the server's board is the same", async ({ page, chatServer }) => {
   // From the write on, the socket's board events, which carry the server's whole board, are held back, so the page shows only the board it
   // built itself from the write's answer. The socket goes to the worker's server, as helpers.ts sends it.
-  let holding = false;
-  await page.routeWebSocket(/\/api\/live/, route => {
-    const url = new URL(route.url());
-    url.protocol = "ws:";
-    url.host = new URL(chatServer).host;
-    const upstream = new WebSocket(url.toString());
-    const early: string[] = [];
-    upstream.on("open", () => { for (const message of early.splice(0)) upstream.send(message); });
-    upstream.on("message", data => {
-      const text = String(data);
-      if (!(holding && text.startsWith('{"type":"board"'))) route.send(text);
-    });
-    upstream.on("close", () => void route.close().catch(() => undefined));
-    route.onMessage(message => {
-      const command = JSON.parse(String(message)) as { type: string; path?: string };
-      if (command.type === "read" && command.path === `/api/agents/${HARNESS_AGENT}/board?notes=open`) socketReads += 1;
-      return upstream.readyState === WebSocket.OPEN ? upstream.send(message) : early.push(String(message));
-    });
-    route.onClose(() => upstream.close());
+  const live = await fakeLive(page, {
+    server: chatServer,
+    fromServer: (text, socket) => (socket.vars.holding === true && text.startsWith('{"type":"board"') ? null : text),
   });
-  let socketReads = 0;
+  const boardRead = `/api/agents/${HARNESS_AGENT}/board?notes=open`;
+  const socketReads = () => live.sockets.flatMap(socket => socket.sent).filter(text => {
+    const command = JSON.parse(text) as { type: string; path?: string };
+    return command.type === "read" && command.path === boardRead;
+  }).length;
   await page.goto(`/#/board/${HARNESS_AGENT}`);
   const region = page.getByRole("region", { name: "For you" });
   await expect(region).toContainText("Pick the day for the production cutover.");
   await page.waitForLoadState("networkidle");
-  holding = true;
+  await live.set("holding", true);
   await answer(page, region);
   const lines = await linesFromNow(page);
   // A reopen in the same load reads no board the socket kept current (kept.svelte.ts `open`), so a reload refreshes the kept board: over HTTP
   // as a shown refresh, or over the socket, where a board read ahead goes, with no line.
   let httpReads = 0;
   page.on("request", r => { if (r.method() === "GET" && new URL(r.url()).pathname === `/api/agents/${HARNESS_AGENT}/board`) httpReads += 1; });
-  const before = socketReads;
+  const before = socketReads();
   await page.reload();
-  await expect.poll(() => httpReads + socketReads - before).toBeGreaterThan(0);
+  await expect.poll(() => httpReads + socketReads() - before).toBeGreaterThan(0);
   await page.waitForTimeout(1_000);
   const board = (await lines()).filter(line => line.m === "GET" && line.p === `/api/agents/${HARNESS_AGENT}/board`).map(line => line.bg ?? "waited");
   expect(board).toEqual(httpReads ? ["shown"] : []);
