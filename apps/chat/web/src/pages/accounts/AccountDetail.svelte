@@ -31,7 +31,15 @@
   let threads = $state<AccountThread[] | null>(null);
   let threadsError = $state<string | null>(null);
 
+  /**
+   * The field takes the saved name when the dialog opens or the row's id or saved name changes. A new view of the same row, as the page
+   * reads after its live socket opens, keeps what a person typed.
+   */
+  let took = "";
   $effect(() => {
+    const key = JSON.stringify([open, row.id, row.name ?? null]);
+    if (key === took) return;
+    took = key;
     name = row.name ?? "";
   });
   $effect(() => {
