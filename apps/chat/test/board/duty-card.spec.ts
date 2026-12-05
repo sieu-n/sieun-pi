@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import type { DutyRow, DutyRun, Light } from "../../web/src/lib/api/shared/duty.ts";
 import { cardRow } from "../../web/src/lib/api/shared/duty-card.ts";
+import { fakeLive } from "../fake-live.ts";
 import { HARNESS, expect, test } from "./helpers";
 
 /**
@@ -60,7 +61,7 @@ async function open(page: Page, rows: DutyRow[]) {
     await page.setViewportSize({ width: 460, height: 900 });
   }
   // With no live socket the card gets only these rows, as the server answers the page's read (`cardRow`); a duties event would bring the server's own.
-  await page.routeWebSocket(/\/api\/live/, () => {});
+  await fakeLive(page, { shut: true });
   await page.route(/\/api\/(agents|threads)\/[^/]+\/duties\?view=card$/, route =>
     route.request().method() === "GET" ? route.fulfill({ contentType: "application/json", body: JSON.stringify({ duties: rows.map(cardRow) }) }) : route.fallback());
   await page.goto(`/#/board/${HARNESS}`);
