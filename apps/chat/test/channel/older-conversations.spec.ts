@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { archiveAgent, uniqueName, type Agent } from "../agents/helpers.ts";
-import { wholeHello } from "./whole-hello.ts";
+import { fakeLive } from "../fake-live.ts";
 
 /**
  * A hello's conversation list holds every room and root chat, and of the job rows only those of runs and of jobs changed in the last
@@ -18,16 +18,16 @@ test.describe.configure({ retries: 1 });
 
 /** Puts a proxy on the page's socket that leaves the job `id` out of the jobs and conversations of each hello, `lists`, `list_part` and `buckets`. */
 async function leaveOut(page: Page, id: string): Promise<void> {
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    const server = ws.connectToServer();
-    ws.onMessage((message) => server.send(message));
-    server.onMessage(wholeHello(server, (text) => {
+  await fakeLive(page, {
+    whole: true,
+    arg: id,
+    fromServer: (text, _socket, id) => {
       const type = /^\{"type":"([a-z_]+)"/.exec(text)?.[1];
-      if (type !== "hello" && type !== "lists" && type !== "list_part" && type !== "buckets") return ws.send(text);
+      if (type !== "hello" && type !== "lists" && type !== "list_part" && type !== "buckets") return text;
       const event = JSON.parse(text) as Json & { jobs?: Row[]; conversations?: Row[] };
       const keep = (rows: Row[] | undefined) => rows?.filter((row) => row.id !== id);
-      ws.send(JSON.stringify({ ...event, ...(event.jobs ? { jobs: keep(event.jobs) } : {}), ...(event.conversations ? { conversations: keep(event.conversations) } : {}) }));
-    }));
+      return JSON.stringify({ ...event, ...(event.jobs ? { jobs: keep(event.jobs) } : {}), ...(event.conversations ? { conversations: keep(event.conversations) } : {}) });
+    },
   });
 }
 
