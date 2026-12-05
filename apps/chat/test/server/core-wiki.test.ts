@@ -10,8 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { SAME_BYTES } from "../../scripts/duties/wiki-leftovers.ts";
-import { factsOpen, leftoverReview } from "../../scripts/duties/wiki-leftovers.ts";
-import { chunkPaths, claimOf, codeReads, coreLights, createdAt, type DiskFile, firstWriter, FULL_PASS_DAYS, judgeFiles, type Ledger, leftoversOf, type LivePage, mergeRound, moverOf, planPaths, readClaims, refsOf, type ReviewRun, type Row, sameBytesIn, type SourcePage, withToldAt, writerSlug } from "../../scripts/duties/core-wiki.ts";
+import { factsOpen, leftoverReview, livePaths, withRevisions } from "../../scripts/duties/wiki-leftovers.ts";
+import { changesSince, chunkPaths, claimOf, codeReads, coreLights, createdAt, type DiskFile, firstWriter, FULL_PASS_DAYS, judgeFiles, type Ledger, leftoversOf, type LivePage, mergeRound, moverOf, planPaths, readClaims, refsOf, type ReviewRun, type Row, sameBytesIn, type SourcePage, withToldAt, writerSlug } from "../../scripts/duties/core-wiki.ts";
 
 const now = Date.parse("2026-12-06T00:00:00Z");
 const iso = (hoursAgo: number) => new Date(now - hoursAgo * 3_600_000).toISOString();
@@ -168,7 +168,8 @@ test("a leftover with facts to keep stays in the ledger and the leftovers light 
   assert.equal(lights.metrics.facts_to_keep, 1);
   assert.match(String(lights.lights[0]!.value), /^1: devops-guy 1; 1 of them are facts to keep from pages already moved;/, "inside the leftovers light, said so (c133)");
   assert.match(lights.flagged.find(one => one.kind === "facts_to_keep")!.excerpt, /Put 1 facts on domains\/devops\/komodo\/containers\.html first\./);
-  assert.equal(mergeRound(left, [], [], [page("domains/devops/komodo/containers.html", 0)], iso(0), "r2", new Set(["devops-guy"])).rows.length, 1, "no review has handed the row yet, so its facts stay open");
+  assert.equal(mergeRound(left, [], [], [page("domains/devops/komodo/containers.html", 5)], iso(0), "r2", new Set(["devops-guy"])).rows.length, 1, "no review has handed the row yet and its page is as read, so its facts stay open");
+  assert.equal(mergeRound(left, [], [], [page("domains/devops/komodo/containers.html", 0)], iso(0), "r2", new Set(["devops-guy"])).rows.length, 0, "the page named for the facts changed after the read, so the reader's finding is out of date (12-06)");
   const told = withToldAt(left, [{ mover: "devops-guy", at: now - 1_800_000, handed: new Set([read[0]!.path].map(path => `leftover:${path}`)) }]);
   const held = mergeRound(told, [], [], [page("domains/devops/komodo/containers.html", 0)], iso(0), "r2", new Set(["devops-guy"]));
   assert.deepEqual(held.rows, [], "the page named for the facts changed after the row was told");
@@ -290,4 +291,28 @@ test("with a round over 36 h old, the count of new pages beside an older page re
   const got = coreLights(old, [page(owner, 300), page(sibling, 50)], now, []);
   assert.deepEqual([got.lights[0]!.value, got.lights[0]!.color], ["not measured, newest round is 40 h old", "amber"]);
   assert.equal(got.metrics.new_pages_beside_owner, undefined);
+});
+
+test("a page edited between a round's plan and its merge is read again in the next plan, since its row's read_at is the plan time (12-06)", () => {
+  // The reader reads after the plan; an edit before the merge may be newer than what it read, so its old part must not look read after it.
+  const path = "domains/devops/sw-factory/how-to/release.html";
+  const next = mergeRound(undefined, [{ path, verdict: "current", kind: "runbook", why: "w.", writer: "agent-factory (t:1)", leftover_part: "The dated readings" }],
+    [path], [page(path, 2)], iso(1), "r", new Set(["agent-factory"]), [], {}, iso(3));
+  assert.equal(next.rows[0]!.read_at, iso(3));
+  assert.equal(next.at, iso(1), "the ledger keeps its merge time");
+  assert.deepEqual(planPaths(next, [page(path, 2)]), [path]);
+});
+
+test("the revision feed sets a page's change time when an edit left its front matter updated as it was, and plan reads it again (12-06)", async () => {
+  // On 12-05 d13's job cut release.html's part at 21:27:47Z, and the page's front matter still read 14:04:35Z.
+  const path = "domains/devops/sw-factory/how-to/release.html";
+  const get = (async (url: string) => new Response(JSON.stringify(String(url).includes("/changes?") && String(url).includes("path=domains/")
+    ? { changes: [{ path, ts: iso(2) }, { path, ts: iso(30) }] } : String(url).includes("domains%2F") ? { results: [{ path, status: "current", updated: iso(14) }] } : { results: [], changes: [] }))) as unknown as typeof fetch;
+  const live = (await livePaths("http://127.0.0.1:1", get, now - 48 * 3_600_000))!;
+  assert.equal(live.get(path), now - 2 * 3_600_000);
+  assert.equal(withRevisions(now - 14 * 3_600_000, undefined), now - 14 * 3_600_000);
+  const read = ledger([row(path, "current", 3, { leftover_part: "The dated readings" })]);
+  assert.deepEqual(planPaths(read, [{ ...page(path, 14), updated: live.get(path) }]), [path]);
+  assert.equal(changesSince(read, now), Date.parse(iso(3)));
+  assert.equal(changesSince(undefined, now), now - FULL_PASS_DAYS * 24 * 3_600_000);
 });

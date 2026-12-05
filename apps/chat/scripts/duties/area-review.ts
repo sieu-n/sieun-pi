@@ -53,6 +53,8 @@
  *     light (c133). An agent with no such page gets no key and no item. wiki_leftover_files counts the files it owns there that no current
  *     page names, with one wiki_leftover_files item per folder under the same red item. The owner, c283 (#dev-api-portal p101, mx9cf0s5, 12-05): "make
  *     sure each agent has a duty setup to tidy up (“dreaming”) their relevant wiki files".
+ *     wiki_items_changed_since_read counts the leftover parts and facts to keep it did not hand, because their page changed after d13 read it,
+ *     so the agent gets no work that is already done (12-06: 21 of 21 parts handed to agent factory were cut before its review).
  *     wiki_moved_causes counts the core pages the agent wrote that moved into an agent's folder since its last review run, by any job, each
  *     a red wiki_moved_cause item that asks only for the line in its brief, memory or skill that made it write there.
  *
@@ -323,7 +325,7 @@ export async function runAreaReview(options: { agent: string; db?: string; api?:
   /** The model the agent's work thread runs, or undefined when unknown; a test passes its own. */
   agentModel?: (agentId: string) => Promise<string | undefined>;
   /** d13's leftover rows and the core pages that stand now; a test passes its own. */
-  leftovers?: { rows: () => LeftoverRow[]; live: (server: string) => Promise<LiveCore | undefined>; files?: () => LeftoverFile[]; fileStands?: (path: string) => boolean; parts?: () => LeftoverPart[];
+  leftovers?: { rows: () => LeftoverRow[]; live: (server: string, since?: number) => Promise<LiveCore | undefined>; files?: () => LeftoverFile[]; fileStands?: (path: string) => boolean; parts?: () => LeftoverPart[];
     moved?: (server: string, rows: readonly LeftoverRow[]) => ReturnType<typeof movedOutReview> } }): Promise<AreaReview & { n: number; lights: Light[] }> {
   const now = options.now ?? Date.now();
   // A test agent's review, in its fence, reads the chat through its API and opens no chat.sqlite (area-input.ts).
@@ -363,9 +365,9 @@ export async function runAreaReview(options: { agent: string; db?: string; api?:
  * and its changes feed for every agent (`movedOutReview`). A rows file that does not parse leaves the count out, with one item that names the error.
  */
 async function wikiLeftovers(agent: { id: string; slug: string }, server: string,
-  source: { rows: () => LeftoverRow[]; live: (at: string) => Promise<LiveCore | undefined>; files?: () => LeftoverFile[]; fileStands?: (path: string) => boolean; parts?: () => LeftoverPart[];
+  source: { rows: () => LeftoverRow[]; live: (at: string, since?: number) => Promise<LiveCore | undefined>; files?: () => LeftoverFile[]; fileStands?: (path: string) => boolean; parts?: () => LeftoverPart[];
     moved?: (at: string, rows: readonly LeftoverRow[]) => ReturnType<typeof movedOutReview> } =
-    { rows: () => readLeftovers(), live: (at: string) => livePaths(at), files: () => readLeftoverFiles(), fileStands: fileOnDisk(), parts: () => readLeftoverParts(),
+    { rows: () => readLeftovers(), live: (at: string, since?: number) => livePaths(at, fetch, since), files: () => readLeftoverFiles(), fileStands: fileOnDisk(), parts: () => readLeftoverParts(),
       moved: (at, all) => movedOutReview(agent, at, all, Date.now(), { lastRuns: lastRunsFromEnv(), read: file => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return undefined; } } }) }):
   Promise<ReturnType<typeof leftoverReview>> {
   let all: LeftoverRow[];
@@ -380,7 +382,11 @@ async function wikiLeftovers(agent: { id: string; slug: string }, server: string
   } catch (error) {
     return { metrics: {}, tidyLines: "", flagged: [{ kind: "source_error", sig: `${agent.id}:wiki_leftovers`, excerpt: `agent factory's wiki leftover rows did not read: ${String(error).slice(0, 200)}` }] };
   }
-  const review = leftoverReview(agent, rows, rows.length || parts.length ? await source.live(server) : undefined, files, source.fileStands, parts);
+  // Page change times reach back to the oldest read or told time among the agent's rows, so an edit after the read counts even when it left
+  // the page's front matter `updated` as it was (wiki-leftovers.ts `revisedSince`).
+  const times = [...rows, ...parts].flatMap(one => [one.read_at, "told_at" in one ? one.told_at : null]).map(at => (at ? Date.parse(at) : NaN)).filter(Number.isFinite);
+  const since = times.length ? Math.min(...times) : undefined;
+  const review = leftoverReview(agent, rows, rows.length || parts.length ? await source.live(server, since) : undefined, files, source.fileStands, parts);
   const moved = await source.moved?.(server, all) ?? { metrics: {}, flagged: [] };
   return { ...review, metrics: { ...review.metrics, ...moved.metrics }, flagged: [...review.flagged, ...moved.flagged] };
 }

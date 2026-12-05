@@ -266,3 +266,21 @@ test("a leftover part with facts to keep names them and their page in its item (
   assert.match(out.flagged.find(flag => flag.kind === "wiki_leftover_part")!.excerpt,
     /First put on apps\/crawler-v3\/find-text-query\.html each of these facts from it that a reader of that page would miss, starting the page when it does not exist: a find splits words on spaces; a quoted phrase matches as one\.$/);
 });
+
+test("a part or a fact to keep whose page changed after d13 read it is not handed, and the review counts it (12-06)", () => {
+  // On 12-06 agent factory's review handed 21 parts and 4 facts to keep that d13's own job had done minutes after the read.
+  const H = 3_600_000, read = "2026-12-05T21:22:52Z", R = Date.parse(read);
+  const agent = { id: "ag_agent-factory", slug: "agent-factory" };
+  const parts = [{ path: "domains/a/cut.html", leftover_part: "Dated readings", mover: "agent-factory", read_at: read },
+    { path: "domains/a/still.html", leftover_part: "A review of 11-30", mover: "agent-factory", read_at: read }];
+  const rows: LeftoverRow[] = [{ path: "domains/a/moved.html", writer: "agent-factory", mover: "agent-factory", read_at: read, told_at: null,
+    keep_facts: { facts: ["a fact"], page: "domains/a/target.html" } }];
+  const live = new Map([["domains/a/cut.html", R + 0.1 * H], ["domains/a/still.html", R - H], ["domains/a/target.html", R + 0.1 * H]]);
+  const out = leftoverReview(agent, rows, live, [], () => true, parts);
+  assert.deepEqual(out.flagged.filter(flag => flag.kind.startsWith("wiki_leftover")).map(flag => flag.sig), ["ag_agent-factory:leftover_part:domains/a/still.html"]);
+  assert.equal(out.metrics.wiki_items_changed_since_read, 2);
+  assert.equal(out.metrics.wiki_leftover_parts, 1);
+  assert.equal(out.metrics.wiki_leftovers, 0);
+  const allDone = leftoverReview(agent, [], live, [], () => true, parts.slice(0, 1));
+  assert.deepEqual([allDone.flagged, allDone.metrics], [[], { wiki_items_changed_since_read: 1 }], "with everything done, no red item and only the count");
+});

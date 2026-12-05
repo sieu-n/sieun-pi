@@ -23,7 +23,7 @@ import { dirname, join, posix } from "node:path";
 import { parseArgs } from "node:util";
 import { KEPT_RUNS, type Light } from "../../web/src/lib/api/shared/duty.ts";
 import { light } from "./light.ts";
-import { factsOpen, type KeepFacts, SAME_BYTES } from "./wiki-leftovers.ts";
+import { factsOpen, type KeepFacts, revisedSince, SAME_BYTES, withRevisions } from "./wiki-leftovers.ts";
 import { isMain } from "./main-module.ts";
 
 export const ROOTS = ["apps", "domains", "projects", "experiments"] as const;
@@ -213,9 +213,12 @@ const keptFor = (row: Row, livePaths: ReadonlySet<string>, updated: ReadonlyMap<
  * drops out, and a leftover keeps the day it was first seen and first listed for its writer. `missing` names planned paths no reader wrote.
  * `fresh` maps each page the plan found new (NEW_HOURS) to its created time; such a page's `covered_by` holds when it names another current
  * core page that is not newer, and the row then becomes a leftover of BESIDE_KIND that its writer supersedes to that page.
+ * `readAt` is the round's plan time, which each read row takes as its read_at: a reader reads the page after the plan, so a change after the
+ * plan may be newer than what it read, and the next plan reads that page again. Until 12-06 read_at was the merge time, so a page changed
+ * between a reader's read and the merge kept the old verdict and its leftover part as if read after the change.
  */
 export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], planned: readonly string[], live: readonly LivePage[], at: string, dir: string,
-  agents: ReadonlySet<string> = new Set(), claims: readonly Claim[] = [], fresh: Readonly<Record<string, string>> = {}): Ledger {
+  agents: ReadonlySet<string> = new Set(), claims: readonly Claim[] = [], fresh: Readonly<Record<string, string>> = {}, readAt: string = at): Ledger {
   const pages = seen(live);
   const livePaths = new Set(pages.map(page => page.path));
   const supersededTo = new Map(pages.map(page => [page.path, page.superseded_by ?? null]));
@@ -239,7 +242,7 @@ export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], pl
       path: one.path, title: one.title ?? before?.title ?? null,
       writer, writer_raw: one.writer_raw ?? one.writer ?? before?.writer_raw ?? null,
       last_change: one.last_change ?? before?.last_change ?? null, verdict: leftover ? "leftover" : "current", kind: coveredBy ? BESIDE_KIND : one.kind ?? "", why: one.why ?? "",
-      move_to: coveredBy ? { where: SUPERSEDE_TO, path: coveredBy } : leftover ? one.move_to ?? null : null, cause_hint: leftover ? one.cause_hint ?? null : null, read_at: at,
+      move_to: coveredBy ? { where: SUPERSEDE_TO, path: coveredBy } : leftover ? one.move_to ?? null : null, cause_hint: leftover ? one.cause_hint ?? null : null, read_at: readAt,
       first_seen_leftover: leftover ? (wasLeftover ? before!.first_seen_leftover : at) : null,
       told_at: leftover && wasLeftover ? before!.told_at ?? null : null,
       leftover_part: leftover ? null : one.leftover_part?.trim() || null,
@@ -519,8 +522,22 @@ async function getJson(url: string): Promise<unknown> {
   return JSON.parse((await res.text()).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, " "));
 }
 
-/** Every file under the four core folders, with a stub mark from the page head of each page that names superseded_by. */
-export async function livePages(server: string): Promise<LivePage[]> {
+/**
+ * How far back page change times are read from the wiki's revisions: the oldest read or told time in the ledger, but at most FULL_PASS_DAYS,
+ * since a verdict older than that is read again anyway. No ledger reads FULL_PASS_DAYS back.
+ */
+export function changesSince(ledger: Ledger | undefined, now: number): number {
+  const times = (ledger?.rows ?? []).flatMap(row => [row.read_at, row.told_at]).map(ms).filter(Number.isFinite);
+  return Math.max(now - FULL_PASS_DAYS * DAY, times.length ? Math.min(...times) : -Infinity);
+}
+
+/**
+ * Every file under the four core folders, with a stub mark from the page head of each page that names superseded_by. With `since`, a page's
+ * `updated` is the later of its front matter `updated` and its newest revision after `since` (wiki-leftovers.ts `revisedSince`), because an
+ * edit can leave the front matter as it was: on 12-05 domains/devops/sw-factory/how-to/release.html read 14:04:35Z after a 21:27:47Z edit.
+ */
+export async function livePages(server: string, since?: number): Promise<LivePage[]> {
+  const revised = since === undefined ? new Map<string, number>() : await revisedSince(server, since);
   const out: LivePage[] = [];
   for (const root of ROOTS) {
     const found = await getJson(`${server}/wiki/api/agent/find?glob=${root}/**`) as { results: { path: string; title?: string; updated?: string; created?: string | null; superseded_by?: string | null }[] };
@@ -530,7 +547,7 @@ export async function livePages(server: string): Promise<LivePage[]> {
         const head = (await (await fetch(`${server}/wiki/raw/${hit.path}`, { signal: AbortSignal.timeout(60_000) })).text()).slice(0, 2000).split("-->")[0] ?? "";
         stub = head.includes('"moved_to"');
       }
-      out.push({ path: hit.path, title: hit.title ?? null, updated: hit.updated ? Date.parse(hit.updated) || undefined : undefined, stub, created: hit.created ?? null, superseded_by: hit.superseded_by ?? null });
+      out.push({ path: hit.path, title: hit.title ?? null, updated: withRevisions(hit.updated ? Date.parse(hit.updated) || undefined : undefined, revised.get(hit.path)), stub, created: hit.created ?? null, superseded_by: hit.superseded_by ?? null });
     }
   }
   return out;
@@ -618,8 +635,9 @@ if (isMain(import.meta.url)) {
       return { mover: agent.slug, at: run.at, handed };
     });
   }))).flat();
+  const since = changesSince(ledger, Date.now());
   if (mode === "plan") {
-    const live = await livePages(server);
+    const live = await livePages(server, since);
     const paths = planPaths(ledger, live);
     const agents = (await agentList(server)).map(agent => ({ ...agent, brief: `agents/${agent.slug}/brief.md` }));
     const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, "");
@@ -650,8 +668,8 @@ if (isMain(import.meta.url)) {
     const list = await agentList(server);
     const agents = new Set(list.map(agent => agent.slug));
     if (!agents.size) { process.stderr.write("core-wiki: the agent list came back empty\n"); process.exit(1); }
-    const live = await livePages(server);
-    const next = withToldAt(await withFiles(mergeRound(ledger, read, plan.planned, live, new Date().toISOString(), roundArg, agents, readClaims(dir), plan.new_pages ?? {}), live, agents), await reviewRuns(list));
+    const live = await livePages(server, since);
+    const next = withToldAt(await withFiles(mergeRound(ledger, read, plan.planned, live, new Date().toISOString(), roundArg, agents, readClaims(dir), plan.new_pages ?? {}, plan.at), live, agents), await reviewRuns(list));
     writeAtomic(join(roundArg, "rows.json"), next);
     writeAtomic(ledgerFile, next);
     writeAtomic(join(dir, "audit", "by-agent.json"), { at: next.at, writers: byAgent(next, "writer"), movers: byAgent(next, "mover") });
@@ -664,13 +682,13 @@ if (isMain(import.meta.url)) {
     const list = await agentList(server);
     const agents = new Set(list.map(agent => agent.slug));
     if (!agents.size) { process.stderr.write("core-wiki: the agent list came back empty\n"); process.exit(1); }
-    const next = withToldAt(await withFiles(ledger, await livePages(server), agents), await reviewRuns(list));
+    const next = withToldAt(await withFiles(ledger, await livePages(server, since), agents), await reviewRuns(list));
     writeAtomic(ledgerFile, next);
     writeAtomic(leftoversFile, leftoversOf(next));
     process.stdout.write(`${next.files!.length} files, ${next.files!.filter(row => row.verdict === "leftover").length} leftover files\n`);
   } else {
     let live: LivePage[] | undefined;
-    try { live = await livePages(server); } catch { live = undefined; }
+    try { live = await livePages(server, since); } catch { live = undefined; }
     let disk: DiskFile[] | undefined;
     try { disk = walkCore(contentRoot); } catch { disk = undefined; }
     const json = JSON.stringify(coreLights(ledger, live, Date.now(), disk), null, 1) + "\n";
