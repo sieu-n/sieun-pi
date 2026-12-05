@@ -685,6 +685,21 @@
         ]
       }
     }
+,
+    {
+      "id": "F43",
+      "title": "Prod engage pool had no target, so only a hand write of engage.active_target refilled it",
+      "designs": [
+        "01a11bd7-072f-7591-ad1d-f123c276cde5/p407",
+        "commit:738580cd7ea424ecef9b6049c6e889a5fb59b79c"
+      ],
+      "owner": "Prospect feature bro (01a11bd7), job 'd3 prod engage target keeps itself', step p407, filed by d3 on 12-05. Prod audit 49403 (12-04 18:38Z) set engage.active_target 0 to 33 by hand after Fable's followers capacity ask, because the control default 0 made prod's pool keeper ask staging for nothing while prod fell to 13 active (9 fleet readers outside reserved 21, 33, 279 and 18). The keeper then lent prod 20 staging accounts because prod wanted them, and staging fell from 33 to 13 against the owner's 37 (t37). Commit 738580cd7e sets prod's tier default to 33 in crawler-v3 settings.py and has staging lend prod only its surplus over its own target (pool_keeper.lends), so each world keeps its target with no hand write and staging's 37 fills first. A later hand write of engage.active_target on either tier is a repeat.",
+      "match": {
+        "config_key_prefixes": [
+          "engage.active_target"
+        ]
+      }
+    }
   ],
   "exempt": {
     "config_reason_regex": "^control trial (?:start|stopped)\\b|^owner: \"|A/B|live-ab W\\d|^Owner order|the owner's order of \\d{4}-\\d{2}-\\d{2}: '|owner (?:ruling|rule) on (?:todo )?t\\d+|^Owner's [^(]{0,60}\\(todo t\\d+|\\bowner t\\d+\\b|^deploy\\.sh [0-9a-f]{12}: |\\bthe owner [a-z]+\\b[^;]{0,80}? on (?:todo )?t\\d+\\b|\\bowner (?:#[\\w-]+ )?(?:p\\d+ )?m[0-9a-z]{7}\\b",
