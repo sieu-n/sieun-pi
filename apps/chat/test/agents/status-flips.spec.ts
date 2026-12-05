@@ -1,4 +1,5 @@
-import { expect, test, type WebSocketRoute } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { fakeLive } from "../fake-live.ts";
 import { archiveAgent, uniqueName, type Agent } from "./helpers.ts";
 
 // A box with 80 busy cores slows a cold page, so each walk gets 60 s.
@@ -19,23 +20,21 @@ test("an open agent whose run flips between working and sleeping reads its accou
   // The spec plays the agent's run, so the card it sends after each hello has the status it sent last, as a server's hello has. Under load
   // the page gives up a socket that is slow to open or to answer a ping and opens the next (live.svelte.ts `tick`), whose hello lists the
   // agents anew: on 11-29 at load 190 to 310 that lost the status in 2 of 10 runs alone (~/work/p445-agents-reds/flips).
-  let played: Agent["status"] = agent.status;
-  let greeted: WebSocketRoute | undefined;
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    const server = ws.connectToServer();
-    server.onMessage((message) => {
-      const event = JSON.parse(String(message)) as { type?: string; conversation?: string };
+  // The page-side change reads the status it sent last from `socket.vars.played`, which `live.set` keeps across sockets and reloads.
+  const live = await fakeLive(page, {
+    arg: { own: [...own], card: agent },
+    fromServer: (text, socket, { own, card }) => {
+      const event = JSON.parse(text) as { type?: string; conversation?: string };
       // The page watches the work thread of each agent it lists, and the server answers a watch with the thread's status, idle here.
       // The spec plays the agent's run, so the server's word on it stays out.
-      if (event.type === "status" && own.has(event.conversation ?? "")) return;
-      ws.send(message);
-      if (event.type !== "hello") return;
+      if (event.type === "status" && own.includes(event.conversation ?? "")) return null;
+      if (event.type !== "hello") return text;
       // A hello lists no test agent, so the agent's card follows each one.
-      ws.send(JSON.stringify({ type: "agent", agent: { ...agent, status: played } }));
-      greeted = ws;
-    });
-    ws.onMessage((message) => server.send(message));
+      return [text, JSON.stringify({ type: "agent", agent: { ...card, status: socket.vars.played ?? card.status } })];
+    },
   });
+  // The newest socket that heard a hello, which the page took the card from.
+  const greeted = () => live.sockets.findLast(socket => socket.heard.some(one => one.startsWith('{"type":"hello"')) && socket.closed === undefined);
   const reads: string[] = [];
   page.on("request", (sent) => {
     const url = new URL(sent.url());
@@ -47,18 +46,18 @@ test("an open agent whose run flips between working and sleeping reads its accou
     await expect(panel.getByTestId("account-chip")).toBeVisible({ timeout: 20_000 });
     // The page draws the chip from its HTTP reads, which can land before its socket's hello, and a status that comes before the hello
     // finds no card to change, so the panel stays idle: 4 folder runs on 11-29 failed that way (~/work/p445-agents-reds/flips).
-    await expect.poll(() => greeted !== undefined).toBe(true);
-    const status = (next: Agent["status"]) => {
-      played = next;
-      greeted!.send(JSON.stringify({ type: "status", conversation: agent.id, status: next }));
+    await expect.poll(() => greeted() !== undefined).toBe(true);
+    const status = async (next: Agent["status"]) => {
+      await live.set("played", next);
+      await live.send(JSON.stringify({ type: "status", conversation: agent.id, status: next }), greeted()!.index);
     };
     // The run starts: a real change, which reads the config once.
-    status("working");
+    await status("working");
     await expect(panel.locator(".line")).toHaveAttribute("data-status", "working");
     await page.waitForTimeout(1_500);
     const before = reads.length;
     for (let flip = 1; flip <= 10; flip += 1) {
-      status(flip % 2 ? "sleeping" : "working");
+      await status(flip % 2 ? "sleeping" : "working");
       await page.waitForTimeout(200);
     }
     await expect(panel.locator(".line")).toHaveAttribute("data-status", /working|sleeping/);
