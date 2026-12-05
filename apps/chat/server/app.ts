@@ -649,7 +649,9 @@ export class App {
     this.usageAnswers.start();
     if (this.routing) this.copies.start();
     if (this.routing) this.aboutStop ??= watchAbout(this.routing, this.config.dataDir);
-    if (this.config.meili) void this.searchEngine.refresh().catch(error => this.log(`search: ${String(error)}`));
+    // The index opens now; rows written during the hand-over are found in memory and go with the spaced send the last server's time sets.
+    // A send here at each start was one more Meilisearch batch of 99 to 120 s at the 04:58Z and 05:38Z hand-overs of 12-05 (p581).
+    if (this.config.meili) void this.searchEngine.start().then(() => this.searchEngine.scheduleRefresh()).catch(error => this.log(`search: ${String(error)}`));
     return Math.round(performance.now() - began);
   }
 
