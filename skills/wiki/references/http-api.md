@@ -22,7 +22,8 @@ Agents on every box, the Mac too, read and write pages only through the API, bec
 6. Old links and calls on the engine's old tailnet port (`/page/<path>`, `/raw/<path>`, `/api/agent/*`) still answer, because the engine puts `/wiki` in front of a path that lacks it, but every new link and call uses `:5184/wiki/`.
 7. `DELETE /wiki/api/agent/page?path=<page>` moves a page to the trash and `POST /wiki/api/agent/restore` with `{path}` brings it back. A closed session or job folder takes no page delete, so `DELETE /wiki/api/agent/sessions?id=<folder>&author=<who>` moves the whole folder to the trash, for a folder a test run left behind.
 8. `POST /wiki/api/agent/move` with JSON `{path, to, author}` is the one way to move a file, whether a page, an image or a data file such as a `.csv`, and a copy written at the new path with the old one deleted is never a move.
-   A page's old path keeps a redirect, and for any other file the same call repoints every current page that names it, or answers 409 with the pages it cannot repoint.
+   A page's old path keeps a redirect, and for any other file the same call repoints every current page that names it, such as a tag's `src="/raw/<path>"` or a meta `sources` entry, or answers 409 with the pages it cannot repoint.
+   After the rewrite the call reads those pages again, and when one still names the old path it puts every page and the file back and answers 409 with that page.
 
 ## Query
 

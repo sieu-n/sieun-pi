@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -35,7 +35,7 @@ process.exit(0);
 
 const page = (title, body) => `<!--wiki ${JSON.stringify({ title, description: `${title} fixture` })}-->\n<h1>${title}</h1>\n${body}\n`;
 
-function run(t, files, calls) {
+function run(t, files, calls, readOnly = []) {
 	const root = mkdtempSync(path.join(tmpdir(), 'move-delete-'));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const content = path.join(root, 'content');
@@ -44,6 +44,7 @@ function run(t, files, calls) {
 		mkdirSync(path.dirname(path.join(content, rel)), { recursive: true });
 		writeFileSync(path.join(content, rel), text);
 	}
+	for (const rel of readOnly) chmodSync(path.join(content, rel), 0o444);
 	// The write checks worker loads scripts/write-checks.mjs from the cwd, as the engine does from apps/wiki.
 	const child = spawnSync(process.execPath, ['--import', TSX, '--input-type=module', '-e', CALLS, ENGINE, JSON.stringify(calls)], {
 		cwd: WIKI_DIR,
@@ -317,4 +318,65 @@ test('a page written just before a move is repointed too', (t) => {
 	assert.equal(answers[2].ok, true, answers[2].message);
 	assert.deepEqual(answers[2].relinked, ['exp/late.html']);
 	assert.ok(file('exp/late.html').includes('<img src="sub/chart.png">'));
+});
+
+test('a .txt cited only by a wiki-cite /raw/ URL and the meta sources list is found, and both forms name the new path', (t) => {
+	// On 2026-12-05 agent factory moved .txt files out of domains/devops/sw-factory/evidence/: the move answered relinked [] while
+	// two pages still cited them in <wiki-cite src="/raw/..."> and the meta sources list, and the old /raw/ URLs answered 404.
+	const meta = {
+		title: 'Cites',
+		description: 'Cites fixture',
+		sources: ['ev/run.txt', { path: 'ev/run.txt', note: 'a -> b' }, { url: '/raw/ev/run.txt' }, 'ev/other.txt'],
+	};
+	const CITES =
+		`<!--wiki\n${JSON.stringify(meta, null, 1)}\n-->\n<h1>Cites</h1>\n` +
+		'<p>Run 6 took 7.9 s.<wiki-cite src="/raw/ev/run.txt" note="run 6, section 1"></wiki-cite> ' +
+		'<a href="/page/ev/run.txt">log</a> <a href="/wiki/raw/ev/run.txt?x=1">raw</a> </p>\n';
+	const REL = page('Rel', '<p><wiki-cite src="../ev/run.txt"></wiki-cite></p>');
+	const { answers, file } = run(t, { 'index.html': page('Home', ''), 'docs/cites.html': CITES, 'docs/rel.html': REL, 'ev/run.txt': 'run 6\n', 'ev/other.txt': 'x\n', 'agents/x/index.html': page('Agent x', '') }, [
+		['movePage', { rawPath: 'ev/run.txt', to: 'agents/x/notes/run.txt', author: 'mover' }],
+	]);
+	assert.equal(answers[0].ok, true, answers[0].message);
+	assert.deepEqual(answers[0].relinked.sort(), ['docs/cites.html', 'docs/rel.html']);
+	assert.ok(file('docs/rel.html').includes('<wiki-cite src="../agents/x/notes/run.txt">'));
+	const after = file('docs/cites.html');
+	for (const ref of [
+		'<wiki-cite src="/raw/agents/x/notes/run.txt" note="run 6, section 1">',
+		'href="/page/agents/x/notes/run.txt"',
+		'href="/wiki/raw/agents/x/notes/run.txt?x=1"',
+	])
+		assert.ok(after.includes(ref), `${ref} missing from ${after}`);
+	assert.doesNotMatch(after, /ev\/run\.txt/);
+	const sources = JSON.parse(/<!--wiki([\s\S]*?)-->/.exec(after)[1]).sources;
+	assert.deepEqual(sources, ['agents/x/notes/run.txt', { path: 'agents/x/notes/run.txt', note: 'a -> b' }, { url: '/raw/agents/x/notes/run.txt' }, 'ev/other.txt']);
+	assert.ok(after.startsWith(`<!--wiki\n{\n "title": "Cites",`), 'the meta keeps its own layout');
+	assert.equal(file('agents/x/notes/run.txt'), 'run 6\n');
+});
+
+test('a move whose relink write fails puts every page and the file back and answers 409 with that page', (t) => {
+	const CITES = page('Cites', '<p>Run 6.<wiki-cite src="/raw/ev/run.txt" note="run 6, ev/run.txt section 1"></wiki-cite></p>');
+	const LOCKED = page('Locked', '<p><a href="/wiki/raw/ev/run.txt">log</a></p>');
+	const files = { 'index.html': page('Home', ''), 'notes/cites.html': CITES, 'notes/locked.html': LOCKED, 'ev/run.txt': 'run 6\n' };
+	const { answers, file } = run(t, files, [['movePage', { rawPath: 'ev/run.txt', to: 'kept/run.txt', author: 'mover' }]], ['notes/locked.html']);
+	assert.equal(answers[0].status, 409, answers[0].message);
+	assert.deepEqual(answers[0].extra.pages, ['notes/locked.html']);
+	assert.match(answers[0].message, /^notes\/locked\.html still names ev\/run\.txt after the move repointed its pages/);
+	assert.equal(file('ev/run.txt'), 'run 6\n', 'the file is back at its old path');
+	assert.equal(file('kept/run.txt'), null);
+	assert.equal(file('notes/cites.html'), CITES, 'a page the move wrote has its old bytes again');
+	assert.equal(file('notes/locked.html'), LOCKED);
+});
+
+test('a path in a citation note is repointed, and a CSS url() with a /raw/ URL refuses the move', (t) => {
+	const NOTE = page('Note', '<p>Run 6.<wiki-cite src="/raw/ev/run.txt" note="section 1 of ev/run.txt"></wiki-cite></p>');
+	const STYLE = page('Style', '<div style="background:url(/raw/ev/chart.png)"></div>');
+	const { answers, file } = run(t, { 'index.html': page('Home', ''), 'notes/note.html': NOTE, 'notes/style.html': STYLE, 'ev/run.txt': 'run 6\n', 'ev/chart.png': PNG }, [
+		['movePage', { rawPath: 'ev/run.txt', to: 'kept/run.txt' }],
+		['movePage', { rawPath: 'ev/chart.png', to: 'kept/chart.png' }],
+	]);
+	assert.equal(answers[0].ok, true, answers[0].message);
+	assert.ok(file('notes/note.html').includes('<wiki-cite src="/raw/kept/run.txt" note="section 1 of kept/run.txt">'), file('notes/note.html'));
+	assert.equal(answers[1].status, 409, answers[1].message);
+	assert.deepEqual(answers[1].extra.pages, ['notes/style.html']);
+	assert.equal(file('notes/style.html'), STYLE);
 });

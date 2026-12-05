@@ -154,20 +154,6 @@ export function extractHtmlHrefs(content: string): string[] {
 	return Array.from(hrefs);
 }
 
-/**
- * Raw `src` values of every tag and `href` values of every tag but `<a>`, such as an `<img>`, a `<wiki-figure>` or a `<wiki-table>`.
- * A file move (wiki-write.ts moveFile) finds the pages that show a file through them, since `searchText` holds no tag attributes.
- */
-export function extractHtmlSrcs(content: string): string[] {
-	const srcs = new Set<string>();
-	for (const [tag, name] of content.matchAll(/<([a-zA-Z][\w-]*)\b[^>]*>/g)) {
-		for (const attr of tag.matchAll(/\s(src|href)\s*=\s*["']([^"']+)["']/gi)) {
-			if (attr[1].toLowerCase() === 'src' || name.toLowerCase() !== 'a') srcs.add(attr[2]);
-		}
-	}
-	return Array.from(srcs);
-}
-
 /** A 260-char text excerpt (meta comment and tags removed). */
 export function makeHtmlExcerpt(content: string): string {
 	return stripHtmlTags(stripHtmlMeta(content)).slice(0, 260);

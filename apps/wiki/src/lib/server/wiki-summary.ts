@@ -6,10 +6,10 @@ import { parseFrontmatter } from './wiki-frontmatter';
 import {
 	extractHtmlHeadings,
 	extractHtmlHrefs,
-	extractHtmlSrcs,
 	extractHtmlTitle,
 	makeHtmlExcerpt,
 	makeSearchText,
+	META_COMMENT,
 	parseHtmlMeta,
 } from './wiki-html';
 
@@ -42,13 +42,81 @@ export function summarize(content: string, wikiPath: string, fileStat: Stats): W
 		meta,
 		firstH1Text: isHtml ? (extractHtmlTitle(content) ?? undefined) : undefined,
 	};
-	const srcs = isHtml
-		? extractHtmlSrcs(content)
-				.map((src) => normalizeLinkTarget(src, wikiPath))
-				.filter((target): target is string => Boolean(target))
-		: [];
+	const srcs = isHtml ? namedFiles(content, wikiPath) : [];
 	if (srcs.length) summary.srcs = srcs;
 	return JSON.parse(JSON.stringify(summary)) as WikiPageSummary;
+}
+
+/** A wiki URL that names a content path whole, such as `/wiki/raw/apps/x/chart.png` or `/page/apps/x/notes.html`. */
+export const WIKI_URL = /^(\/(?:wiki\/)?(?:raw|page)\/)([^?#]*)/;
+/** Attributes that hold words for a reader, so a file name there is no link, such as a figure's caption or a citation's note. */
+export const READER_TEXT_ATTRS = /\s(?:alt|title|caption|note|aria-label)\s*=\s*(?:"[^"]*"|'[^']*')/gi;
+/** A run of path characters that ends in a file extension, such as `../run/chart.png` or `/raw/ev/run.txt`. */
+const PATH_TOKEN = /[\w./%~@+-]*\.[A-Za-z][\w]*/g;
+const TAG = /<[a-zA-Z][^>]*>/g;
+
+/** The content path a link or src value opens: a `/raw/` or `/page/` URL names it whole, and any other value is read from `page`'s folder. */
+export function fileTarget(raw: string, page: string): string | null {
+	const url = WIKI_URL.exec(raw.trim());
+	if (!url) return normalizeLinkTarget(raw, page);
+	try {
+		const target = path.posix.normalize(decodeURIComponent(url[2]));
+		return target && target !== '.' && !target.startsWith('../') ? target : null;
+	} catch {
+		return null;
+	}
+}
+
+/** The content path a meta value names, read from the content root as the meta `sources` list writes it, or as a `/raw/` URL. */
+export function rootTarget(raw: string): string | null {
+	const value = raw.trim();
+	if (WIKI_URL.test(value)) return fileTarget(value, '');
+	const bare = value.replace(/[?#].*$/, '');
+	return /^[\w%~@+-][\w./%~@+-]*$/.test(bare) && !bare.split('/').includes('..') ? bare : null;
+}
+
+/** Every string in a parsed meta value, such as each entry of `sources`, also inside an object such as `{ "path": ... }`. */
+function metaStrings(value: unknown, out: string[] = []): string[] {
+	if (typeof value === 'string') out.push(value);
+	else if (Array.isArray(value)) for (const item of value) metaStrings(item, out);
+	else if (value && typeof value === 'object') for (const item of Object.values(value)) metaStrings(item, out);
+	return out;
+}
+
+/**
+ * The content paths a page names where a file move must repoint them: each path in a tag's attributes but a reader's words, as a
+ * `/raw/` or `/page/` URL or read from the page's folder, each markdown link of a markdown page, and each string of an HTML page's
+ * meta comment, such as a `sources` entry. Why: on 2026-12-05 a move of .txt files missed pages that cited them only as
+ * `<wiki-cite src="/raw/...">` and in meta `sources`, so the move answered relinked [] and the old /raw/ URLs answered 404.
+ */
+export function fileRefs(content: string, page: string): string[] {
+	const refs = new Set<string>();
+	const add = (target: string | null) => target && refs.add(target);
+	const meta = /\.html?$/i.test(page) ? META_COMMENT.exec(content) : null;
+	if (meta) {
+		try {
+			for (const value of metaStrings(JSON.parse(meta[1]))) add(rootTarget(value));
+		} catch {
+			// A meta comment that is no JSON names nothing.
+		}
+	}
+	const body = meta ? content.slice(0, meta.index) + content.slice(meta.index + meta[0].length) : content;
+	for (const [tag] of body.matchAll(TAG)) for (const [token] of tag.replace(READER_TEXT_ATTRS, ' ').matchAll(PATH_TOKEN)) add(fileTarget(token, page));
+	if (!meta && !/\.html?$/i.test(page)) for (const [, target] of body.matchAll(/\]\(([^)\s]+)/g)) add(fileTarget(target, page));
+	return [...refs];
+}
+
+/**
+ * The files other than pages that a page may name, kept in the index as `srcs` so a file move (wiki-write.ts moveFile) finds the
+ * page: fileRefs, plus each content-root path in a tag's attributes, a reader's words included, since `searchText` holds no tag attributes.
+ */
+function namedFiles(content: string, page: string): string[] {
+	const files = new Set(fileRefs(content, page));
+	for (const [tag] of content.matchAll(TAG)) for (const [token] of tag.matchAll(PATH_TOKEN)) {
+		const target = rootTarget(token);
+		if (target) files.add(target);
+	}
+	return [...files].filter((file) => !/\.html?$/i.test(file));
 }
 
 function extractTitle(content: string, relativePath: string): string {
