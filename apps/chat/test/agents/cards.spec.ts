@@ -44,21 +44,27 @@ test("a job has no card of its own and counts on the card of the agent it works 
   }
 });
 
-test("a card's jobs line sits under its status and fits a 192 px card at four-digit counts", async ({ page, request }) => {
-  const [agents, jobs] = await Promise.all([listAgents(request), listJobs(request)]);
+test("a card's jobs line sits under its status and fits a 192 px card at four-digit counts", async ({ page }) => {
+  // The card is one of the page's own hello, with the grid held, and is measured in one step in the page. At box load 330 on 12-05 one
+  // call into the page took up to 7 s, so the six calls this test made after the load ran it past its 30 s, and a job event between two of
+  // them could write the line again (p593).
+  const live = await ownGrid(page);
+  await openAgents(page);
+  const [agents, jobs] = (await Promise.all([live.agents, live.jobs])) as unknown as [Agent[], Agent[]];
   const agent = agents.find((one) => jobs.some((job) => job.agent?.id === one.id));
   test.skip(!agent, "no agent with a job on this server");
-  await openAgents(page);
   const cell = card(page, agent!);
-  const line = cell.locator("[data-jobs]");
-  await expect(line).toBeVisible();
+  await expect(cell.locator("[data-jobs]")).toBeVisible();
   // Agent factory's line on 11-29, in the narrowest card the grid draws.
-  await cell.evaluate((el) => ((el as HTMLElement).style.width = "192px"));
-  await line.evaluate((el) => (el.textContent = "1081 jobs, 13 working"));
-  const status = (await cell.locator("span[data-status]").boundingBox())!;
-  const box = (await line.boundingBox())!;
-  expect(box.y).toBeGreaterThanOrEqual(status.y + status.height - 1);
-  expect(await line.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const measured = await cell.evaluate((el) => {
+    (el as HTMLElement).style.width = "192px";
+    const line = el.querySelector("[data-jobs]")!;
+    line.textContent = "1081 jobs, 13 working";
+    const status = el.querySelector("span[data-status]")!.getBoundingClientRect();
+    return { top: line.getBoundingClientRect().top, statusBottom: status.bottom, fits: line.scrollWidth <= line.clientWidth };
+  });
+  expect(measured.top).toBeGreaterThanOrEqual(measured.statusBottom - 1);
+  expect(measured.fits).toBe(true);
 });
 
 test("the grid has Buzz's measures: a 768 px column, 192 px tracks, 244 px cards with a 24 px radius", async ({ page }) => {
@@ -81,10 +87,12 @@ test("the grid has Buzz's measures: a 768 px column, 192 px tracks, 244 px cards
 
 test("a card opens the agent's page in place of the grid, and Message opens an agent's DM or a job's pane beside its agent's DM", async ({ page, request }) => {
   // The card is of an agent of the test's own, which the grid lists: the newest agent of a list read before the load may be one another
-  // spec archives before the test clicks its card.
-  const chat = (await (await request.post("/api/agents", { data: { name: uniqueName("card opens") } })).json()) as Agent;
+  // spec archives before the test clicks its card. The job is the agent's own too: a fixture job read before the load was a check-in job
+  // that ended and was archived before the test opened it, so its page had no Message button (p593, 12-05).
+  const chat = (await (await request.post("/api/agents", { data: { name: uniqueName("card opens") } })).json()) as Agent & { thread: string };
   try {
-    const jobs = await listJobs(request);
+    const sent = await request.post(`/api/c/${chat.thread}/send`, { data: { text: "quiet spawn a job for the card test", requestId: crypto.randomUUID() } });
+    expect(sent.ok(), `send: ${sent.status()}`).toBe(true);
     await openAgents(page);
     await card(page, chat).click({ position: { x: 40, y: 120 } });
     await expect(page).toHaveURL(new RegExp(`#/agents/${chat.id}$`));
@@ -93,12 +101,13 @@ test("a card opens the agent's page in place of the grid, and Message opens an a
     await expect(page.getByTestId("side-panel")).toHaveCount(0);
     await agentPage(page).getByRole("button", { name: "Message" }).click();
     await expect(page).toHaveURL(new RegExp(`#/c/${roomOf(chat.id)}$`));
-    const job = jobs.find((entry) => entry.agent);
-    if (!job) return;
-    await page.goto(`/#/agents/${encodeURIComponent(job.id)}`);
-    await expect(agentPage(page)).toHaveAttribute("data-agent-id", job.id, { timeout: 20_000 });
+    // The job shows once the agent's turn hands the ask on; the wait ends with the test's own time.
+    let job = "";
+    await expect.poll(async () => (job = (await listJobs(request)).find((entry) => entry.agent?.id === chat.id)?.id ?? ""), { timeout: 0 }).not.toBe("");
+    await page.goto(`/#/agents/${encodeURIComponent(job)}`);
+    await expect(agentPage(page)).toHaveAttribute("data-agent-id", job, { timeout: 20_000 });
     await agentPage(page).getByRole("button", { name: "Message" }).click();
-    await expect(page).toHaveURL(new RegExp(`#/c/${roomOf(job.agent!.id)}\\?thread=${encodeURIComponent(job.id)}$`));
+    await expect(page).toHaveURL(new RegExp(`#/c/${roomOf(chat.id)}\\?thread=${encodeURIComponent(job)}$`));
   } finally {
     await archiveAgent(request, chat.id);
   }
