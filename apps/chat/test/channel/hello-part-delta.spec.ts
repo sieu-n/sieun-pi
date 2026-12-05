@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { fakeLive, type Live, type LiveSocket } from "../fake-live.ts";
 
 /**
  * A page whose socket drops names each agent's and each thread time's digest (`ae`, `te`), and the next hello carries only the agents and
@@ -10,26 +11,25 @@ import { expect, test, type Page } from "@playwright/test";
  */
 type Agent = { id: string; name: string };
 type Hello = { type: "hello"; same?: string[]; agents?: Agent[]; delta?: { agents?: (string | Agent)[] } };
-type Socket = { url: string; hello?: Hello; close: () => void };
 
-async function rig(page: Page, stale: (agents: Agent[]) => Agent[]): Promise<Socket[]> {
-  const sockets: Socket[] = [];
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    const server = ws.connectToServer();
-    const socket: Socket = { url: ws.url(), close: () => ws.close() };
-    sockets.push(socket);
-    ws.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      let text = String(message);
-      if (!socket.hello && text.startsWith('{"type":"hello"')) {
-        const hello = JSON.parse(text) as Hello;
-        socket.hello = hello;
-        if (sockets.length === 1 && hello.agents) text = JSON.stringify({ ...hello, agents: stale(hello.agents) });
-      }
-      ws.send(text);
-    });
+/** The first hello the server sent a socket, before the rig changed it. */
+const helloOf = (socket: LiveSocket): Hello | undefined => {
+  const text = socket.heard.find(one => one.startsWith('{"type":"hello"'));
+  return text ? (JSON.parse(text) as Hello) : undefined;
+};
+
+/** The page's first hello names `target` as `old`; every later hello reaches the page as the server sent it. */
+function rig(page: Page, target: Agent, old: string): Promise<Live> {
+  return fakeLive(page, {
+    arg: { id: target.id, old },
+    fromServer: (text, socket, arg) => {
+      if (socket.vars.staled || !text.startsWith('{"type":"hello"')) return text;
+      socket.vars.staled = true;
+      const hello = JSON.parse(text) as { agents?: { id: string; name: string }[] };
+      if (!hello.agents) return text;
+      return JSON.stringify({ ...hello, agents: hello.agents.map(one => (one.id === arg.id ? { ...one, name: arg.old } : one)) });
+    },
   });
-  return sockets;
 }
 
 test("a socket that opens again while the page holds one agent otherwise gets only that agent whole, and the page shows the server's", async ({ page, request }) => {
@@ -37,18 +37,19 @@ test("a socket that opens again while the page holds one agent otherwise gets on
   const agents = (await (await request.get("/api/agents")).json()) as Agent[];
   const target = agents[0]!;
   const old = `${target.name} old`;
-  const sockets = await rig(page, list => list.map(one => (one.id === target.id ? { ...one, name: old } : one)));
+  const live = await rig(page, target, old);
   await page.goto("/#/agents");
   // At box load 208 on 12-03 the first hello took over 30 s.
-  await expect.poll(() => sockets[0]?.hello !== undefined, { timeout: 60_000 }).toBe(true);
+  await expect.poll(() => live.sockets.some(socket => helloOf(socket)), { timeout: 60_000 }).toBe(true);
   await expect(page.getByText(old).filter({ visible: true }).first(), "the page holds the old name").toBeVisible({ timeout: 30_000 });
-  const opened = sockets.length;
-  sockets.at(-1)!.close();
-  await expect.poll(() => sockets.slice(opened).find(socket => socket.hello) !== undefined, { timeout: 30_000 }).toBe(true);
-  const next = sockets.slice(opened).find(socket => socket.hello)!;
+  const opened = live.sockets.length;
+  const open = live.sockets.findLast(socket => socket.opened && socket.closed === undefined)!;
+  await live.close(open.index);
+  await expect.poll(() => live.sockets.slice(opened).find(socket => helloOf(socket)) !== undefined, { timeout: 30_000 }).toBe(true);
+  const next = live.sockets.slice(opened).find(socket => helloOf(socket))!;
   const url = new URL(next.url).searchParams;
   for (const param of ["ae", "te"]) expect(url.get(param), `the reopen names ${param}`).toMatch(/^([0-9a-f]{8})+$/);
-  const hello = next.hello!;
+  const hello = helloOf(next)!;
   expect("agents" in hello, "the agents go as a delta").toBe(false);
   const entries = hello.delta?.agents ?? [];
   const full = entries.filter((entry): entry is Agent => typeof entry !== "string");
