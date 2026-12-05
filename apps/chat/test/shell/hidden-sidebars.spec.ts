@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { open } from "../channel/helpers.ts";
+import { fakeLive, type Live } from "../fake-live.ts";
 
 /**
  * A sidebar the shell keeps mounted behind another root's (lib/shell/NavPage.svelte) changes no node while it is hidden, and shows the
@@ -10,31 +11,19 @@ import { open } from "../channel/helpers.ts";
  * events, each in a task of its own. `fresh` never opened another root, so the log gives the handler time with and without hidden sidebars.
  */
 type Agent = { id: string; name: string; updatedAt: number; status: string; archived: boolean; thread?: string; preview?: string };
-type Feed = { socket?: WebSocket; changed: string[] };
+type Feed = { changed: string[] };
 const EVENTS = 100;
 
-async function feedPage(page: Page, hello: (agents: Agent[]) => void): Promise<void> {
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    const server = ws.connectToServer();
-    ws.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      const text = String(message);
-      if (text.startsWith('{"type":"hello"')) hello((JSON.parse(text) as { agents: Agent[] }).agents.filter((agent) => !agent.archived));
-      ws.send(text);
-    });
-  });
+async function feedPage(page: Page): Promise<Live> {
+  const live = await fakeLive(page);
   await page.addInitScript(() => {
-    const state: Feed = { changed: [] };
-    (window as unknown as { hiddenFeed: Feed }).hiddenFeed = state;
-    const Real = WebSocket;
-    (window as unknown as { WebSocket: unknown }).WebSocket = class extends Real {
-      constructor(url: string | URL) {
-        super(url);
-        if (new URL(url, location.href).pathname === "/api/live") state.socket = this;
-      }
-    };
+    (window as unknown as { hiddenFeed: Feed }).hiddenFeed = { changed: [] };
   });
+  return live;
 }
+
+/** The unarchived agents of the newest hello the page's socket heard. */
+const agentsOf = (live: Live): Agent[] => ((live.hellos().at(-1) as { agents?: Agent[] } | undefined)?.agents ?? []).filter((agent) => !agent.archived);
 
 const go = async (page: Page, hash: string, root: string) => {
   await page.evaluate((h) => { location.hash = h; }, hash);
@@ -65,13 +54,12 @@ const watchHidden = (page: Page) =>
   });
 
 /** Hands the page each frame in a task of its own, as its socket does, and returns the ms of each handler with the effects it queued. */
-const send = (page: Page, frames: string[]) =>
-  page.evaluate(async (list) => {
-    const { socket } = (window as unknown as { hiddenFeed: Feed }).hiddenFeed;
+const send = (live: Live, frames: string[]) =>
+  live.run(async (socket, list) => {
     const spent: number[] = [];
     for (const frame of list) {
       const start = performance.now();
-      socket!.dispatchEvent(new MessageEvent("message", { data: frame }));
+      socket.toPage(frame);
       await new Promise((resolve) => queueMicrotask(() => resolve(null)));
       spent.push(performance.now() - start);
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -92,16 +80,14 @@ const sum = (list: number[]) => list.reduce((a, b) => a + b, 0);
 
 test("a hidden sidebar changes no node under 100 agent, status and times events, and shows the newest state when it shows again", async ({ browser }) => {
   test.setTimeout(120_000);
-  let agents: Agent[] = [];
   const context = await browser.newContext();
   const [hid, shown, fresh] = [await context.newPage(), await context.newPage(), await context.newPage()];
-  await feedPage(hid, (list) => (agents = list));
-  await feedPage(shown, () => {});
-  await feedPage(fresh, () => {});
+  const [liveHid, liveShown, liveFresh] = [await feedPage(hid), await feedPage(shown), await feedPage(fresh)];
   await open(hid, "#/c/dm_vent");
   await open(fresh, "#/c/dm_vent");
   await shown.goto("/#/agents");
-  await expect.poll(() => agents.length, "the hello lists the agents").toBeGreaterThan(3);
+  await expect.poll(() => agentsOf(liveHid).length, "the hello lists the agents").toBeGreaterThan(3);
+  const agents = agentsOf(liveHid);
   await go(hid, "#/agents", "agents");
   await go(hid, "#/board", "board");
   await go(hid, "#/c/dm_vent", "messages");
@@ -117,9 +103,9 @@ test("a hidden sidebar changes no node under 100 agent, status and times events,
     frames.push(JSON.stringify({ type: "status", conversation: agent.thread ?? agent.id, status: n % 2 ? "idle" : "working" }));
   }
   frames.length = EVENTS;
-  const spentHid = await send(hid, frames);
-  const spentFresh = await send(fresh, frames);
-  await send(shown, frames);
+  const spentHid = await send(liveHid, frames);
+  const spentFresh = await send(liveFresh, frames);
+  await send(liveShown, frames);
   await hid.waitForTimeout(500);
   const changed = await hid.evaluate(() => (window as unknown as { hiddenFeed: Feed }).hiddenFeed.changed);
   const counts = new Map<string, number>();
