@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import type { AgentConfig, ConversationHeader, Item, LiveEvent, Room, Sidebar, TimelinePage } from "../../web/src/lib/api/types.ts";
 import { MAX_HOPS } from "../../server/group-rooms.ts";
 import { FIXTURE_AGENTS as agents, FIXTURE_IDS as ids, seedFixture } from "../../server/fixture/seed.ts";
@@ -23,6 +23,36 @@ const QUIET = "quiet: pick the relay protocol";
 const posts = async (s: Running, room: string): Promise<Message[]> => (await s.get<TimelinePage>(`/api/c/${room}/items?limit=200`)).items as Message[];
 const commOf = (s: Running, agent: string, room: string): string | undefined => s.app.agents.record(agent)!.comm?.[room];
 const stored = (s: Running, room: string) => s.app.agentStore.postsOf(room);
+
+/**
+ * Each test server's log, and on a failed case the lines it wrote and the deliveries of every post made during the case, so a post whose
+ * submit never reached its comm thread names its tries. On 12-04 23:56Z one case here waited 20 s for a third submit that never came, at box
+ * load 25, and the server's log went nowhere (release-7265423).
+ */
+const serverLog: string[] = [];
+const servers: Running[] = [];
+const started = async (opts: Parameters<typeof start>[0] = {}): Promise<Running> => {
+  const s = await start({ ...opts, log: line => void serverLog.push(`${new Date().toISOString()} ${line}`) });
+  servers.push(s);
+  return s;
+};
+let caseStart = { at: 0, line: 0 };
+beforeEach(() => {
+  caseStart = { at: Date.now(), line: serverLog.length };
+});
+afterEach(t => {
+  if (!("passed" in t) || t.passed) return;
+  const lines = [...serverLog.slice(caseStart.line)];
+  for (const s of servers) {
+    for (const row of s.app.groups.rows()) {
+      for (const post of s.app.agentStore.postsOf(row.id).filter(p => p.at >= caseStart.at)) {
+        const tries = (post.deliveries ?? []).map(d => `${d.target} ${d.state} tries ${d.attempts}${d.error ? ` (${d.error})` : ""}`).join("; ");
+        lines.push(`${row.id}/${post.id} by ${post.author} at ${new Date(post.at).toISOString()}: ${tries || "no delivery"}`);
+      }
+    }
+  }
+  console.log(`${t.name} failed; the server log and the case's deliveries:\n${lines.join("\n") || "(none)"}`);
+});
 
 /** A tell_owner call and its result in conversation 1 of `thread`, with `reply_to` when given. */
 function told(host: FixtureHost, thread: string, id: string, text: string, replyTo?: string): void {
@@ -46,7 +76,7 @@ describe("a Solo room", () => {
   let room: Room;
   const submits: { thread: string; input: SubmitInput }[] = [];
   before(async () => {
-    s = await start({ wordMs: 0 });
+    s = await started({ wordMs: 0 });
     host = s.host as FixtureHost;
     host.beforeSubmit = (thread, input) => void submits.push({ thread, input });
   });
@@ -179,7 +209,7 @@ describe("a channel on rooms", () => {
   let s: Running;
   let host: FixtureHost;
   before(async () => {
-    s = await start({ wordMs: 0 });
+    s = await started({ wordMs: 0 });
     host = s.host as FixtureHost;
   });
   after(async () => {
@@ -464,7 +494,7 @@ describe("the room feed across a restart", () => {
     host.wordMs = 0;
     seedFixture(host, dataDir);
     try {
-      const first = await start({ host, dataDir });
+      const first = await started({ host, dataDir });
       let room: Room;
       let comm: string;
       try {
@@ -489,7 +519,7 @@ describe("the room feed across a restart", () => {
       assert.ok(saved.commFeed[comm].entry > 0, "the comm thread's cursor is saved");
       host.beforeSubmit = undefined;
 
-      const second = await start({ host, dataDir });
+      const second = await started({ host, dataDir });
       try {
         await second.app.groups.feed(comm);
         assert.equal(stored(second, room.id).filter(p => p.requestId === `m:${comm}:t1`).length, 1, "the restart lands nothing twice");
@@ -510,7 +540,7 @@ describe("the room feed across a restart", () => {
 describe("sequence (d) on the fixture", () => {
   let s: Running;
   before(async () => {
-    s = await start({ wordMs: 0 });
+    s = await started({ wordMs: 0 });
   });
   after(async () => {
     await s.close();
