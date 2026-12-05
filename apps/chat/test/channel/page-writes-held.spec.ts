@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { fakeLive } from "../fake-live.ts";
 import { conversation, open, tag } from "./helpers";
 
 /**
@@ -166,18 +167,17 @@ test("a release reload that comes while a followed room's post waits for Indexed
   const word = tag();
   const { room } = await roomWithPost(request, `held-reload-${word}`, `first ${word}`);
   // The server names its web build in the socket's hello; another name than this page's reads as a new release (reload.ts), once.
-  let hellos = 0;
-  let arrived = false;
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    const server = ws.connectToServer();
-    ws.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      if (typeof message === "string" && message.includes(`landed ${word}`)) arrived = true;
-      const event = typeof message === "string" && message.startsWith('{"type":"hello"') ? (JSON.parse(message) as { me?: { web?: string } }) : null;
-      if (event?.me && ++hellos === 1) ws.send(JSON.stringify({ ...event, me: { ...event.me, web: "/assets/index-next.js" } }));
-      else ws.send(message);
-    });
+  // The mark sits in sessionStorage, so the page after the reload gets the server's own hello.
+  const live = await fakeLive(page, {
+    fromServer: (text) => {
+      if (!text.startsWith('{"type":"hello"') || sessionStorage.getItem("page-writes-held:renamed")) return text;
+      const event = JSON.parse(text) as { me?: { web?: string } };
+      if (!event.me) return text;
+      sessionStorage.setItem("page-writes-held:renamed", "1");
+      return JSON.stringify({ ...event, me: { ...event.me, web: "/assets/index-next.js" } });
+    },
   });
+  const arrived = () => live.sockets.some((socket) => socket.heard.some((text) => text.includes(`landed ${word}`)));
   await countWrites(page);
   await openBeside(page, room);
   await expect(page.getByText("A new version of the chat is out")).toBeVisible({ timeout: LOADED_BOX_MS });
@@ -185,7 +185,7 @@ test("a release reload that comes while a followed room's post waits for Indexed
   await holdWrites(page);
   const sent = await request.post(`/api/c/${room}/send`, { data: { text: `landed ${word}`, requestId: crypto.randomUUID() } });
   expect(sent.ok()).toBe(true);
-  await expect.poll(() => arrived, { timeout: LOADED_BOX_MS }).toBe(true);
+  await expect.poll(arrived, { timeout: LOADED_BOX_MS }).toBe(true);
   await taken(page);
   // He switches away: the page would reload now, but the post's page has not landed. Every read of the room hangs from here on, so
   // the page after the reload can show the post only from what this one kept.
