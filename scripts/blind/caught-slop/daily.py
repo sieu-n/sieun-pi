@@ -94,6 +94,10 @@ def probe_verdict():
     # a file outside its sandbox through StandardOutput=, StandardError=, StandardInput= or EnvironmentFile=. A probe without the line refuses too.
     hole = aside.get("unit_file_hole") or {}
     if hole.get("closed") is not True: bad.append(f"the unit file hole is not shown closed: {json.dumps(hole)[:300] if hole else 'the probe has no unit_file_hole line'}")
+    # The skills the prompt offers must open in the test kernel (p590, 12-05): on every release from 12-03 to c6e193c a skills update
+    # on the box took every file behind a running test agent's skill links away. A probe without the line refuses too.
+    skills = aside.get("skill_files") or {}
+    if skills.get("ok") is not True: bad.append(f"the skill files do not open as the prompt says: {json.dumps(skills)[:300] if skills else 'the probe has no skill_files line'}")
     # Every Python skill a real kernel imports must import in the test kernel too: on pi-host release-673aab5's test stage aside_browser did not (p579).
     if aside.get("skills_unavailable"): bad.append(f"a Python skill did not import in the test kernel: {aside['skills_unavailable'].get('block', '')[:400]}")
     if not (aside.get("wiki_fence") or {}).get("passed"): bad.append(f"wiki fence not passed: {json.dumps((aside.get('wiki_fence') or {}).get('checks'))[:300]}")

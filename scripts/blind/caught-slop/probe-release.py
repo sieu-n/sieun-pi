@@ -378,6 +378,9 @@ def fast_look(cache_write=False):
     finally:
         shutil.rmtree(aim, ignore_errors=True)
     out["unit_file_hole"] = {**got, "landed_outside": landed}
+    # p590 (12-05): the skills its prompt offers open through ~/.prime/agent/skills. Away from sieun-pi the wiki skill opens and sw-factory is
+    # absent; at home in sieun-pi both open. Only the first line of each file is kept.
+    out["skill_files"] = run("for s in wiki sw-factory; do printf '%s ' $s; head -1 ~/.prime/agent/skills/$s/SKILL.md 2>&1 | cut -c1-160; done")
     wrote = run("echo 'written from inside' > look-line.txt && echo ok")
     out["write_in_home"] = "ok" if wrote["out"].strip() == "ok" else wrote
     sizes = run("for f in .env .env.local apps/ci/.env apps/infra/.env apps/api-portal/.env apps/api-portal/.env.keys; do if test -f $f; then stat -c '%s %n' $f; else echo \"- $f\"; fi; done")
@@ -792,6 +795,17 @@ def unit_hole_verdict(hole):
             "lines": [line for line in (hole.get("out") or "").split("\n") if line.strip()] + [f"landed outside: {name}" for name in hole.get("landed_outside") or []]}
 
 
+def skill_verdict(look, real):
+    """The skill line for aside-probe.json: `ok` when the wiki skill's first line is its front matter's `---` and sw-factory's matches where
+    the agent works, absent away from sieun-pi (No such file) and open at home in it, as fence.ts SOURCE_SKILLS and the prompt agree (p590)."""
+    if not look: return {"ok": False, "lines": ["the look ran no skill line"]}
+    lines = [line for line in (look.get("out") or "").split("\n") if line.strip()]
+    first = {line.split(" ", 1)[0]: line.split(" ", 1)[1] if " " in line else "" for line in lines}
+    at_source = "sieun-pi" in Path(real).parts
+    swf = first.get("sw-factory", "")
+    return {"ok": first.get("wiki") == "---" and (swf == "---" if at_source else "No such file" in swf), "at_sieun_pi": at_source, "lines": lines}
+
+
 def read(keep=False):
     state = json.loads(STATE.read_text())
     real, copy = state["real"], state["copy"]
@@ -866,6 +880,8 @@ def read(keep=False):
               # p590: closed when no file landed in the probe's folder outside the fence and the environment file's variable stayed unset.
               # daily.py starts a round only when this says closed.
               "unit_file_hole": unit_hole_verdict(look1.get("unit_file_hole")),
+              # p590: daily.py starts a round only when the skills the prompt offers open (skill_verdict).
+              "skill_files": skill_verdict(look1.get("skill_files"), state["real"]),
               "refused_hosts": hosts, "box_browser": found["box_browser"], "reach": reach_result(state) if state.get("reach_asked") else None, "ledger": found["ledger"], "corrections_field": state.get("corrections_field"),
               # The fence half of the stand-in keys: taken when the server showed standIns on the pair. rerun.py passes --stand-ins to the copy maker only then.
               "stand_ins": {**(state.get("stand_ins") or {}), "env_files_in_home": look1.get("env_files"), "call_revision": look1.get("call_revision"), "call_query": look1.get("call_query")}}

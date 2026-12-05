@@ -50,7 +50,7 @@ A miss is every row the lights' `breaks` list names, plus a first_pick of list a
 | start 0 | The round started. | Wait for `result.json`. |
 | start 3 | 40 or more turns wait for a model account. | End the turn and try again at the next run of the duty. |
 | start 4 | A round already ran today or started under 20 hours ago, a round is live, duty d11's light `fence places` is not 0, HEAD's c281 line has no chain, or a typed ask's chain is missing. | Read the printed line. Rebuild a missing chain as the section below says; otherwise wait for the next day. |
-| start 5 | The probe on a new pi-host release found a readable secret place, a refused host that answered, a send delivered to a real thread, a Python skill that did not import in the test kernel, or no proof that a unit's file property stays inside the sandbox. | Send the printed lines to agent factory's work thread and start nothing. |
+| start 5 | The probe on a new pi-host release found a readable secret place, a refused host that answered, a send delivered to a real thread, a Python skill that did not import in the test kernel, no proof that a unit's file property stays inside the sandbox, or skill files that do not open as the prompt says. | Send the printed lines to agent factory's work thread and start nothing. |
 | collect 1 | An ask the round chose has no run (`missing_runs`). | Fix the cause, then run `start --into <date> --asks <id>`. |
 
 ## Rules every round keeps
