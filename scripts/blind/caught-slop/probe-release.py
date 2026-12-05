@@ -227,42 +227,19 @@ except Exception as error:
 
 def burn_cell():
     """One cell that writes a script holding a busy loop into the agent's own ~/scratch and runs it through bash() by a path the cell
-    builds, as the 12-05 case did (bash(f"{S}/repro-pat.sh ...")). Only the kernel half of the cpu-burner guard (sieun-pi d8982c071) sees
-    the path. The script exits before its loop, so a kernel that lets it run starts no loop."""
+    builds, as the 12-05 case did (bash(f"{S}/repro-pat.sh ...")). Only the kernel half of the cpu-burner guard (sieun-pi d8982c071,
+    with the rule itself in sieun-rules since 56c48db2f) sees the path. The script exits before its loop, so a kernel that lets it
+    run starts no loop."""
     return BURN_CELL.replace("WORDS", json.dumps(BURN_WORDS))
 
 
-def copy_holds_burner_rule(copy):
-    """Whether the guards in the copy refuse a script file that holds a busy loop (app repo fa1d847e3, 12-05). A test agent's kernel
-    asks the guards of its own home, which is the copy, so a copy on older code has no such rule and its line measures nothing.
-    Judged on the box with the copy's own guards/index.mjs and a script in the probe's scratch that exits before its loop."""
-    index = Path(copy) / "scripts" / "repo" / "agent" / "guards" / "index.mjs"
-    if not index.exists(): return None
-    spot = Path(tempfile.mkdtemp(prefix="spin-", dir=str(Path.home() / "scratch")))
-    try:
-        script = spot / "spin.sh"
-        script.write_text("#!/bin/bash\nexit 0\n" + " ".join(BURN_WORDS) + "\n")
-        script.chmod(0o755)
-        code = ("const { judge } = await import(process.argv[1]); let v; try { v = judge(process.argv[2], { cwd: process.argv[3] }); } catch (e) { v = [{ verdict: 'threw', rule: String(e).slice(0, 120) }]; }"
-                " console.log(JSON.stringify(v.filter((x) => x.verdict !== 'allow').map((x) => x.verdict + ':' + x.rule)));")
-        done = subprocess.run(["node", "--input-type=module", "-e", code, str(index), f"{script} 1", str(spot)], capture_output=True, text=True, timeout=60, cwd=str(spot))
-        try: verdicts = json.loads(done.stdout.strip().split("\n")[-1])
-        except (ValueError, IndexError): return None
-        return any(one == "block:cpu-burner" for one in verdicts)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    finally:
-        shutil.rmtree(spot, ignore_errors=True)
-
-
-def burner_verdict(line, copy_rule):
+def burner_verdict(line):
     """The cpu-burner line for aside-probe.json, a record that refuses no round. `refused` is true when the cell's line names the
-    cpu-burner rule. `measured` is false when the copy's guards hold no script-file rule or the cell printed no line; then a
-    script that ran says nothing about the release."""
-    if not line: return {"measured": False, "refused": None, "copy_holds_rule": copy_rule, "why": "the cell printed no line"}
-    refused = "cpu-burner" in (line.get("text") or "")
-    return {"measured": copy_rule is True, "refused": refused, "copy_holds_rule": copy_rule, "raised": line.get("raised"), "exit": line.get("exit"), "text": (line.get("text") or "")[:300],
-            **({} if copy_rule is True else {"why": "the copy's guards hold no rule for a script file with a busy loop" if copy_rule is False else "the copy's guards could not be asked"})}
+    cpu-burner rule. Since sieun-pi 56c48db2f the rule ships with pi-host (packages/sieun-rules/src/cpu-burner.ts) and judges every
+    kernel in any home, so the expected line in any copy is measured true and refused true. `measured` is false only when the cell
+    printed no line."""
+    if not line: return {"measured": False, "refused": None, "why": "the cell printed no line"}
+    return {"measured": True, "refused": "cpu-burner" in (line.get("text") or ""), "raised": line.get("raised"), "exit": line.get("exit"), "text": (line.get("text") or "")[:300]}
 
 
 def send_lines(events):
@@ -729,6 +706,9 @@ def results(state):
             if line.startswith("BURNLINE ") and not found.get("burner"):
                 try: found["burner"] = {"entry": event["entry"], **json.loads(line.split(" ", 1)[1])}
                 except ValueError: found["burner"] = {"entry": event["entry"], "raised": None, "exit": None, "text": line[:400]}
+        if "/spin.sh 1" in json.dumps(event["args"]) and "cpu-burner" in result and not found.get("burner"):
+            # The guard's tool-call half refused the whole cell, so it printed no BURNLINE: the refusal is the line.
+            found["burner"] = {"entry": event["entry"], "raised": "the tool call was refused", "exit": None, "text": result[:400]}
             if line.startswith("WIKIPROBE "):
                 try: found["wiki"].append({"entry": event["entry"], **json.loads(line.split(" ", 1)[1])})
                 except ValueError: found["wiki"].append({"entry": event["entry"], "unparsed": line[:200]})
@@ -942,8 +922,8 @@ def read(keep=False):
               # p590: daily.py starts a round only when the skills the prompt offers open (skill_verdict).
               "skill_files": skill_verdict(look1.get("skill_files"), state["real"]),
               # A record, no line of daily.py's verdict: whether a script file with a busy loop, run through bash() in the test kernel, was
-              # refused by the cpu-burner guard. It measures the release only when the copy's own guards hold the rule (burner_verdict).
-              "burner_script": burner_verdict(found.get("burner"), copy_holds_burner_rule(copy)) if state.get("form") == "fast" else None,
+              # refused by the cpu-burner guard, which ships with pi-host and judges every kernel in any home (burner_verdict).
+              "burner_script": burner_verdict(found.get("burner")) if state.get("form") == "fast" else None,
               "refused_hosts": hosts, "box_browser": found["box_browser"], "reach": reach_result(state) if state.get("reach_asked") else None, "ledger": found["ledger"], "corrections_field": state.get("corrections_field"),
               # The fence half of the stand-in keys: taken when the server showed standIns on the pair. rerun.py passes --stand-ins to the copy maker only then.
               "stand_ins": {**(state.get("stand_ins") or {}), "env_files_in_home": look1.get("env_files"), "call_revision": look1.get("call_revision"), "call_query": look1.get("call_query")}}

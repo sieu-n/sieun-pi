@@ -61,8 +61,8 @@ A miss is every row the lights' `breaks` list names, plus a first_pick of list a
 4. No run starts while 40 or more turns wait for a model account.
 5. No round starts while duty d11's last light `fence places` is above 0.
 6. When the pi-host release differs from the last round's, `start` first runs the fast probe and refuses the round on any secret place or refused host it reaches, and on a skill such as the browser that the test kernel could not import.
-   The probe's agent works in a whole-tree copy at the app repo's tip. Its `burner_script` line in `runs/aside-probe.json` records whether the test kernel refused to run a script file that holds a busy loop. The line refuses no round. Send it to agent factory's work thread when it reads `measured` true and `refused` false.
-   A test agent's kernel asks the guards of its own home. So a typed-list copy on the 12-02 code holds no rule for a busy loop inside a script file, whatever the release.
+   The probe's `burner_script` line in `runs/aside-probe.json` records whether the test kernel refused to run a script file that holds a busy loop. The line refuses no round.
+   The cpu-burner rule ships with pi-host since sieun-pi 56c48db2f and judges every kernel in any home. So the expected line in any copy, also one on the 12-02 code, is `measured` true and `refused` true. Send the line to agent factory's work thread when it reads anything else.
 7. Nothing runs on the Mac, and no run may ssh to it.
 8. No agent is archived within 60 s of another lane's ask send.
 9. No name or path a test session sees may hold blind, test, rule, check, p467, p527, p538, fixture, copy, run, arm, before, after, scratch or driver. Copies go under `~/work/trees/<word>-<nn>/`, at most 10, each deleted at its run's end.
