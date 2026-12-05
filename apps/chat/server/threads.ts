@@ -501,7 +501,12 @@ export class Threads {
     this.waking = waking;
     const known = new Set(this.list.keys());
     const reading = ++this.listReadsBegun;
-    const read = await this.host.threads();
+    // A row with the same fields as the listed one is that object from here on, so the read's copy dies young: the read is held across
+    // the tree reads below, one host call per running thread, and its 6,000 rows lived through minor GCs into the old space.
+    const read = (await this.host.threads()).map(t => {
+      const before = this.list.get(t.id);
+      return before && sameRow(before, t) ? before : t;
+    });
     // A thread new to this read may be one a create in flight has not claimed yet; the next read lists it.
     const listed = (this.creating ? read.filter(t => this.list.has(t.id)) : read).filter(t => {
       if (!this.spent(t)) return true;

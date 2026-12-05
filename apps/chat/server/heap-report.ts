@@ -194,15 +194,18 @@ export class HeapSampler {
    * allocated since. On 11-29 the live server held 230 to 250 MB of old space after each major GC and filled it to 500 to 700 MB within
    * a minute or two, and the two pauses over 100 ms (495 and 192 ms) came at such peaks (requests/memory-2026-11-29.jsonl).
    */
-  async allocated(seconds: number, count = 30): Promise<HeapHolders & { seconds: number }> {
+  async allocated(seconds: number, count = 30, promoted = false): Promise<HeapHolders & { seconds: number; promoted?: true }> {
     if (this.window) throw new Error("An allocation window already runs.");
     const run = (async () => {
       await this.post("HeapProfiler.stopSampling");
-      await this.post("HeapProfiler.startSampling", { samplingInterval: this.sampleBytes, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+      // `promoted` leaves out what a minor GC collected: what is left lived through a minor GC, so it filled the old space, and a major GC
+      // collects it or it is still alive. On live :5184 on 12-04 the old space took 150 to 210 MB of such objects a minute, and the plain
+      // window could not tell them from the 2,357 MB in 120 s that died young.
+      await this.post("HeapProfiler.startSampling", { samplingInterval: this.sampleBytes, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: !promoted });
       try {
         await new Promise(resolve => setTimeout(resolve, seconds * 1000));
         const { profile } = await this.post<{ profile: { head: HeapNode } }>("HeapProfiler.getSamplingProfile");
-        return { ...this.holders(profile.head, count, 0), seconds };
+        return { ...this.holders(profile.head, count, 0), seconds, ...(promoted ? { promoted: true as const } : {}) };
       } finally {
         await this.post("HeapProfiler.stopSampling").catch(() => undefined);
         await this.post("HeapProfiler.startSampling", { samplingInterval: this.sampleBytes }).catch(() => undefined);

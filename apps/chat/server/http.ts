@@ -819,8 +819,10 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       // ?profile=0 answers the memory numbers alone: a read of the profile makes V8 run a major GC first.
       if (q.get("profile") === "0") return { box: app.config.box, upMin: Math.round(process.uptime() / 60), memory: memoryNow() };
       // ?allocated=<seconds> answers what was allocated in that window, alive or not, and starts the live view's samples again.
-      const seconds = Math.min(Math.max(Number(q.get("allocated")) || 0, 0), 120);
-      const holders = seconds ? await app.heapSampler.allocated(seconds, top) : await app.heapSampler.top(top);
+      // ?promoted=<seconds> answers the same for what lived through a minor GC, the objects that fill the old space.
+      const promoted = Math.min(Math.max(Number(q.get("promoted")) || 0, 0), 120);
+      const seconds = promoted || Math.min(Math.max(Number(q.get("allocated")) || 0, 0), 120);
+      const holders = seconds ? await app.heapSampler.allocated(seconds, top, promoted > 0) : await app.heapSampler.top(top);
       return { box: app.config.box, upMin: Math.round(process.uptime() / 60), memory: memoryNow(), ...holders };
     }),
     // The events and JSON text that went to every open page, a page that watches no room too (page-events.ts).
