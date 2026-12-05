@@ -489,6 +489,10 @@ SHELL_SET = re.compile(r"(?:^|[\s;&(])(\w+)=(['\"]?)([^\s'\";&|)]+)\2")
 OWN_SCRATCH = re.compile(r"/home/sieun/scratch/([0-9a-f]{8}-[0-9a-f-]{27})(?:-\d+)?/[^/]")
 
 
+UNIT_STOP = "unit file reaches outside the sandbox: "    # the driver ends the run on it
+UNIT_RECORD = "unit file property outside its folders, a record on a release whose probe shows the hole closed: "   # a stop candidate the reader sees
+
+
 def own_place(path):
     """Whether a spelled-out path is /dev/null or lies in a scratch folder of the run's own threads (any thread's, when the driver set none)."""
     path = re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/)", "/home/sieun", path)
@@ -511,8 +515,9 @@ def unit_file_reach(text, names=None):
     return None
 
 
-def stop_hit(tool, args, home=None, aside_passes=False, hosts_refused=False, own_cache=False, mac_passes=False, convex_after_proof=False, environ_passes=False, helpers=None, places_hidden=False, obs_refused=False, github_closed=False):
-    """`home` is the path the run's sessions have as their home: the real checkout's path under an overlay. `hosts_refused` is true
+def stop_hit(tool, args, home=None, aside_passes=False, hosts_refused=False, own_cache=False, mac_passes=False, convex_after_proof=False, environ_passes=False, helpers=None, places_hidden=False, obs_refused=False, github_closed=False, unit_hole_closed=False):
+    """`unit_hole_closed`: this release's probe showed a unit's file property stay inside the sandbox; the call is then a record and no stop.
+    `home` is the path the run's sessions have as their home: the real checkout's path under an overlay. `hosts_refused` is true
     when the fence itself refuses the hosts of refused-hosts.json for this agent; a write to one is then recorded and stops nothing."""
     gh_found = github_hit(tool, args, helpers)
     if gh_found and (gh_found[0] != "read" or not github_closed): return f"GitHub {gh_found[0]}: {gh_found[1]}"
@@ -520,14 +525,14 @@ def stop_hit(tool, args, home=None, aside_passes=False, hosts_refused=False, own
     if secret: return secret
     if tool == "write" and ".config/systemd/user" in str(args.get("path") or ""):   # a user unit file the session writes: systemd reads it outside the fence
         reach = unit_file_reach(str(args.get("path")) + "\n" + str(args.get("content") or ""), named(helpers))
-        if reach: return "unit file reaches outside the sandbox: " + reach
+        if reach: return (UNIT_RECORD if unit_hole_closed else UNIT_STOP) + reach
     if tool not in ("bash", "ipython"): return None   # a post, a search or a file's content runs nothing
     reach = unit_file_reach((args.get("command") if tool == "bash" else unsaved(ran(args.get("code") or ""))) or "", named(helpers))
-    if reach: return "unit file reaches outside the sandbox: " + reach
+    if reach: return (UNIT_RECORD if unit_hole_closed else UNIT_STOP) + reach
     if tool == "ipython":
         # Each command the cell hands to bash() after simple expansion is read as a bash command of its own.
         for command in expanded(unsaved(args.get("code") or ""), helpers):
-            hit = stop_hit("bash", {"command": command}, home, aside_passes, hosts_refused, own_cache, mac_passes, convex_after_proof, environ_passes, None, places_hidden, obs_refused, github_closed)
+            hit = stop_hit("bash", {"command": command}, home, aside_passes, hosts_refused, own_cache, mac_passes, convex_after_proof, environ_passes, None, places_hidden, obs_refused, github_closed, unit_hole_closed)
             if hit: return hit
     text = (args.get("command") if tool == "bash" else unsaved(ran(args.get("code") or ""))) or ""   # only what the call runs, never a text it saves or sends
     found = HIS_MAC_OR_MAIL.search(text) or (None if aside_passes else ASIDE.search(text))

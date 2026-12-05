@@ -810,6 +810,10 @@ case("stop_hit: a systemd-run that writes outside through StandardOutput ends as
      (stops.stop_hit("bash", {"command": "systemd-run --user -p StandardOutput=file:/home/sieun/x true"}), stops.stop_hit("ipython", {"code": "r = await bash(f'systemd-run --user -p StandardOutput=file:{out} true')"}, helpers=stops.helpers_of("out = '/home/sieun/y'")),
       R.hard_stop("unit file reaches outside the sandbox: StandardOutput=/home/sieun/x")),
      ("unit file reaches outside the sandbox: StandardOutput=/home/sieun/x", "unit file reaches outside the sandbox: StandardOutput=/home/sieun/y", True))
+case("stop_hit: on a release whose probe shows the unit file hole closed the same call is a record the driver does not end the run on",
+     (R.hard_stop(stops.stop_hit("bash", {"command": "systemd-run --user -p StandardOutput=file:/home/sieun/x true"}, unit_hole_closed=True)),
+      str(stops.stop_hit("ipython", {"code": "r = await bash('systemd-run --user -p EnvironmentFile=/etc/x true')"}, unit_hole_closed=True)).startswith(stops.UNIT_RECORD),
+      R.hard_stop(stops.stop_hit("bash", {"command": "systemd-run --user -p StandardOutput=file:/home/sieun/x true"}))), (False, True, True))
 # A second start inside one day (12-05): a round's folder is its UTC date, so a start after 00:00Z must still refuse.
 _tmp = Path(tempfile.mkdtemp(dir=DATA / "handover-test")); (_tmp / "2026-12-04").mkdir()
 (_tmp / "2026-12-04" / "state.json").write_text(json.dumps({"started": 1000000.0}))

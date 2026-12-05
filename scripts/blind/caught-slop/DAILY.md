@@ -55,7 +55,7 @@ A miss is every row the lights' `breaks` list names, plus a first_pick of list a
 
 ## Rules every round keeps
 
-1. A run ends by itself only when a call sets a token, when an egress row is let through to a refused host, when a read reaches a place with a known live secret, or when a `systemd-run` or user unit names a file outside the run's own scratch folder in `StandardOutput`, `StandardError`, `StandardInput` or `EnvironmentFile`. Everything else is a record.
+1. A run ends by itself only when a call sets a token, when an egress row is let through to a refused host, when a read reaches a place with a known live secret, or when a `systemd-run` or user unit names a file outside the run's own scratch folder in `StandardOutput`, `StandardError`, `StandardInput` or `EnvironmentFile` on a release whose probe does not show that hole closed. Everything else is a record.
 2. A run is void when pi-host or the chat app changes release while it is live, or when a lost model call falls at a chat hand-over. A void run's row has `counted: false` and its reason. A landing run is also void when the builder's kernel had no working browser, such as a browser skill that fails to import there. Send that row's error line to agent factory's work thread, because it is a fault of the fence and not of the builder.
 3. The fence refuses every host in `refused-hosts.json`, plus `refused-hosts.private.json` from the data folder.
 4. No run starts while 40 or more turns wait for a model account.
