@@ -769,70 +769,100 @@
    ]
   },
   {
-   "crawler": "GET /api/linkedin/ads/{ad_id}",
+   "crawler": "GET /api/stored/linkedin/ad",
+   "aliases": [
+    "GET /api/linkedin/ads/{ad_id}"
+   ],
    "group": "linkedin",
    "portal": [
     "GET /v1/linkedin/stored/ad"
    ]
   },
   {
-   "crawler": "GET /api/linkedin/companies/{handle}",
+   "crawler": "GET /api/stored/linkedin/company",
+   "aliases": [
+    "GET /api/linkedin/companies/{handle}"
+   ],
    "group": "linkedin",
    "portal": [
     "GET /v1/linkedin/stored/company"
    ]
   },
   {
-   "crawler": "GET /api/linkedin/companies/{handle}/ads",
+   "crawler": "GET /api/stored/linkedin/company/ads",
+   "aliases": [
+    "GET /api/linkedin/companies/{handle}/ads"
+   ],
    "group": "linkedin",
    "portal": [
     "GET /v1/linkedin/stored/company/ads"
    ]
   },
   {
-   "crawler": "GET /api/linkedin/companies/{handle}/jobs",
+   "crawler": "GET /api/stored/linkedin/company/jobs",
+   "aliases": [
+    "GET /api/linkedin/companies/{handle}/jobs"
+   ],
    "group": "linkedin",
    "portal": [
     "GET /v1/linkedin/stored/company/jobs"
    ]
   },
   {
-   "crawler": "GET /api/linkedin/companies/{handle}/posts",
+   "crawler": "GET /api/stored/linkedin/company/posts",
+   "aliases": [
+    "GET /api/linkedin/companies/{handle}/posts"
+   ],
    "group": "linkedin",
    "portal": [
     "GET /v1/linkedin/stored/company/posts"
    ]
   },
   {
-   "crawler": "GET /api/linkedin/jobs/{job_id}",
+   "crawler": "GET /api/stored/linkedin/job",
+   "aliases": [
+    "GET /api/linkedin/jobs/{job_id}"
+   ],
    "group": "linkedin",
    "portal": [
     "GET /v1/linkedin/stored/job"
    ]
   },
   {
-   "crawler": "GET /api/linkedin/members/{handle}",
+   "crawler": "GET /api/stored/linkedin/profile",
+   "aliases": [
+    "GET /api/linkedin/members/{handle}"
+   ],
    "group": "linkedin",
    "portal": [
     "GET /v1/linkedin/stored/member"
    ]
   },
   {
-   "crawler": "GET /api/linkedin/members/{handle}/posts",
+   "crawler": "GET /api/stored/linkedin/profile/posts",
+   "aliases": [
+    "GET /api/linkedin/members/{handle}/posts"
+   ],
    "group": "linkedin",
    "portal": [
     "GET /v1/linkedin/stored/member/posts"
    ]
   },
   {
-   "crawler": "GET /api/linkedin/posts/{activity_id}",
+   "crawler": "GET /api/stored/linkedin/post",
+   "aliases": [
+    "GET /api/linkedin/posts/{activity_id}"
+   ],
    "group": "linkedin",
    "portal": [
     "GET /v1/linkedin/stored/post"
    ]
   },
   {
-   "crawler": "GET /api/linkedin/posts/{activity_id}/comments",
+   "crawler": "GET /api/stored/linkedin/post/comments",
+   "aliases": [
+    "GET /api/linkedin/posts/{activity_id}/comments"
+   ],
    "group": "linkedin",
    "portal": [
     "GET /v1/linkedin/stored/post/comments"
@@ -1252,14 +1282,20 @@
    ]
   },
   {
-   "crawler": "GET /api/facebook/profiles/{handle}",
+   "crawler": "GET /api/stored/facebook/profile",
+   "aliases": [
+    "GET /api/facebook/profiles/{handle}"
+   ],
    "group": "facebook",
    "portal": [
     "GET /v1/facebook/stored/profile"
    ]
   },
   {
-   "crawler": "GET /api/facebook/profiles/{handle}/posts",
+   "crawler": "GET /api/stored/facebook/profile/posts",
+   "aliases": [
+    "GET /api/facebook/profiles/{handle}/posts"
+   ],
    "group": "facebook",
    "portal": [
     "GET /v1/facebook/stored/profile/posts"
