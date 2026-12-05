@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { fakeLive } from "../fake-live.ts";
 import { uniqueName } from "./helpers.ts";
 
 /**
@@ -25,16 +26,16 @@ test.afterEach(({ page }) => page.unrouteAll({ behavior: "ignoreErrors" }));
  */
 async function onMac(page: Page, agent: Agent, more: Json = {}): Promise<void> {
   const move = (summary: Json): Json => (summary.id === agent.id ? { ...summary, ...MAC, ...more } : summary);
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    const server = ws.connectToServer();
-    server.onMessage((message) => {
-      const event = JSON.parse(String(message)) as Json;
-      if (event.type === "hello") ws.send(JSON.stringify({ ...event, agents: (event.agents as Json[]).map(move) }));
-      else if (event.type === "agent") ws.send(JSON.stringify({ ...event, agent: move(event.agent as Json) }));
-      else if (event.type === "status" && more.status && [agent.id, agent.thread, agent.room].includes(event.conversation as string)) ws.send(JSON.stringify({ ...event, status: more.status }));
-      else ws.send(String(message));
-    });
-    ws.onMessage((message) => server.send(message));
+  await fakeLive(page, {
+    arg: { agent, moved: { ...MAC, ...more } as Json },
+    fromServer: (text, _socket, { agent, moved }) => {
+      const move = (summary: Json): Json => (summary.id === agent.id ? { ...summary, ...moved } : summary);
+      const event = JSON.parse(text) as Json;
+      if (event.type === "hello") return JSON.stringify({ ...event, agents: (event.agents as Json[]).map(move) });
+      if (event.type === "agent") return JSON.stringify({ ...event, agent: move(event.agent as Json) });
+      if (event.type === "status" && moved.status && [agent.id, agent.thread, agent.room].includes(event.conversation as string)) return JSON.stringify({ ...event, status: moved.status });
+      return text;
+    },
   });
   await page.route(/\/api\/agents(\?.*)?$/, async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
@@ -114,29 +115,25 @@ test("an agent that worked when the Mac went away reads Paused with the Mac's la
 
 test("a hosts event dims an agent's Mac badge while the Mac is away and lights it again once it is back, with no row of the agent sent", async ({ page }) => {
   const agent = await newAgent(page, "spec mac hosts");
-  const move = (summary: Json): Json => (summary.id === agent.id ? { ...summary, host: "mac", hostState: "up" } : summary);
-  let send: (event: Json) => void = () => {};
-  let asked = "";
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    asked = ws.url();
-    const server = ws.connectToServer();
-    send = (event) => ws.send(JSON.stringify(event));
-    server.onMessage((message) => {
-      const event = JSON.parse(String(message)) as Json;
-      if (event.type === "hello") ws.send(JSON.stringify({ ...event, agents: (event.agents as Json[]).map(move) }));
-      else if (event.type === "agent") ws.send(JSON.stringify({ ...event, agent: move(event.agent as Json) }));
-      else ws.send(String(message));
-    });
-    ws.onMessage((message) => server.send(message));
+  const live = await fakeLive(page, {
+    arg: agent.id,
+    fromServer: (text, _socket, id) => {
+      const move = (summary: Json): Json => (summary.id === id ? { ...summary, host: "mac", hostState: "up" } : summary);
+      const event = JSON.parse(text) as Json;
+      if (event.type === "hello") return JSON.stringify({ ...event, agents: (event.agents as Json[]).map(move) });
+      if (event.type === "agent") return JSON.stringify({ ...event, agent: move(event.agent as Json) });
+      return text;
+    },
   });
+  const send = (event: Json) => live.send(JSON.stringify(event));
   await page.goto("/#/agents");
   const badge = page.locator(`[role="gridcell"][data-agent-id="${agent.id}"]`).getByTestId("host-badge");
   await expect(badge).toHaveText("Mac", { timeout: 20_000 });
-  expect(new URL(asked).searchParams.get("hosts")).toBe("boxes");
-  send({ type: "hosts", boxes: { mac: { state: "away", seenAt: Date.now() - 5 * 60_000 } } });
+  expect(new URL(live.sockets.at(-1)!.url).searchParams.get("hosts")).toBe("boxes");
+  await send({ type: "hosts", boxes: { mac: { state: "away", seenAt: Date.now() - 5 * 60_000 } } });
   await expect(badge).toHaveText("Mac · away");
   await expect(badge).toHaveAttribute("title", /^Runs on Mac, which is offline, last seen /);
-  send({ type: "hosts", boxes: { mac: { state: "up" } } });
+  await send({ type: "hosts", boxes: { mac: { state: "up" } } });
   await expect(badge).toHaveText("Mac");
   await expect(badge).not.toHaveAttribute("data-away", "true");
 });
