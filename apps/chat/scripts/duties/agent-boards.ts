@@ -15,8 +15,10 @@
  *    no area and is left out: on 11-26 feature probe had no brief, steps, jobs or owner post, and said it owns nothing. A board push is
  *    late when the check-in has no run in 2 of its intervals, counted from the later of its last run and the time its plan got an open
  *    step (`planOpenSince`), and empty when the board holds stuck steps and has not changed in 24 h. An agent is off the pattern too when
- *    its working-memory.md is over 12 h older than its work thread's newest finished turn (`WORKING_MEMORY_LAG_MS`), because its comm
- *    threads answer "what are you working on" from that file. An agent is off it too while a light of its duties went quiet
+ *    its working-memory.md is over 12 h older than its board's last change (`WORKING_MEMORY_LAG_MS`), because its comm threads answer
+ *    "what are you working on" from that file. The role text asks for a rewrite only after a turn that changed something, so a turn that
+ *    only took a relay or a duty note starts no clock: on 12-06 that rule flagged mcp, knowledge manager and enrichment researcher, whose
+ *    files matched their boards. An agent is off it too while a light of its duties went quiet
  *    (duty-health.ts `quietLights`): it read a number in the last 7 days and reads not measured in its 2 newest runs, and the item names the
  *    commits to the duty's helper since its last number (p569: six lights went quiet on 12-03 and 12-04 and no light of d7 changed).
  *    An agent is off it too while a core wiki leftover its Area review handed it still stands a review later (wiki-leftovers.ts
@@ -172,8 +174,6 @@ export interface AgentRead {
   pauseReasons?: Readonly<Record<string, string>>;
   /** When its working-memory.md was last written, from GET /folder; null when the file is missing. */
   workingAt?: number | null;
-  /** When its work thread's newest finished turn started, from GET /api/c/<thread>/items; null when the page holds no finished turn. */
-  turnAt?: number | null;
   /** The core wiki leftovers its Area review handed it a review ago that still stand (wiki-leftovers.ts `leftoversKept`). */
   wikiKept?: readonly string[];
 }
@@ -289,7 +289,7 @@ export function agentPattern(agents: readonly AgentRead[], areas: readonly Agent
   let quiet = 0;
   let untidied = 0;
   const everyDuty = agents.flatMap(({ agent, duties }) => duties.map(row => ({ ...row, agent })));
-  for (const { agent, duties, checkIn, stuck = 0, boardAt, planOpenAt, asks = [], pauseReasons = {}, workingAt, turnAt, wikiKept = [] } of agents) {
+  for (const { agent, duties, checkIn, stuck = 0, boardAt, planOpenAt, asks = [], pauseReasons = {}, workingAt, wikiKept = [] } of agents) {
     const flag = (kind: string, key: string, excerpt: string) => flagged.push({ kind, sig: `${agent.id}/${key}`, item: agent.id, excerpt: `${agent.name}: ${excerpt}` });
     if (wikiKept.length) {
       untidied += 1;
@@ -297,10 +297,10 @@ export function agentPattern(agents: readonly AgentRead[], areas: readonly Agent
         `${wikiKept.slice(0, 4).join(", ")}${wikiKept.length > 4 ? ` and ${wikiKept.length - 4} more` : ""}; read its review job for why and fix that cause`);
     }
     // A missing file is not stale: the comm thread's prompt then carries no working memory to answer from.
-    if (agent.hostState !== "away" && typeof workingAt === "number" && typeof turnAt === "number" && turnAt - workingAt > WORKING_MEMORY_LAG_MS) {
+    if (agent.hostState !== "away" && typeof workingAt === "number" && typeof boardAt === "number" && boardAt - workingAt > WORKING_MEMORY_LAG_MS) {
       behind += 1;
       flagged.push({ kind: "working_memory_stale", sig: `${agent.id}/working-memory`, item: agent.id,
-        excerpt: `${agent.name}'s working memory was written ${((turnAt - workingAt) / 3_600_000).toFixed(1)} h before its work thread's last turn; message its work thread to rewrite the file from its board` });
+        excerpt: `${agent.name}'s working memory was written ${((boardAt - workingAt) / 3_600_000).toFixed(1)} h before its board's last change; message its work thread to rewrite the file from its board` });
     }
     for (const ask of asks) {
       // A one-time post is dropped, and a standing ask counts only for the agent the sorted file names, not for every member of its room.
@@ -645,19 +645,16 @@ if (isMain(import.meta.url)) {
     const stray = sorted.standing.filter(entry => !known.has(entry.agent));
     if (stray.length) throw new Error(`${asksFile} gives ${stray.map(entry => `${entry.ref} to "${entry.agent}"`).join(", ")}, which names no agent: use an id or name from GET /api/agents`);
     const reads = await Promise.all(agents.map(async (agent): Promise<AgentRead & { steps: Steps; withdrawn: WithdrawnAsk[] }> => {
-      const [board, duties, folder, checkIn, steps, turnAt] = await Promise.all([
+      const [board, duties, folder, checkIn, steps] = await Promise.all([
         get<{ board?: BoardRead }>(server, `/api/agents/${agent.id}/board`).then(answer => answer.board),
         get<{ duties: DutyRow[] }>(server, `/api/agents/${agent.id}/duties`).then(answer => answer.duties),
         // A folder on a box that is away answers 503 (5180 designer's Mac at 06:33 KST 11-26, right after a chat release): read it as unknown.
         get<{ brief?: { text?: string; modifiedAt?: number | null }; workingMemory?: { exists?: boolean; modifiedAt?: number | null } }>(server, `/api/agents/${agent.id}/folder`).catch(() => null),
         get<PushRead>(server, `/api/agents/${agent.id}/check-in`),
         get<Steps>(server, `/api/agents/${agent.id}/steps`),
-        // The agent's `updatedAt` also moves with its jobs and with no turn at all: at 09:37Z on 12-01 mcp's read 0.2 h old and its last turn 11.4 h.
-        agent.thread ? get<{ items: { kind: string; at: number; live?: boolean }[] }>(server, `/api/c/${agent.thread}/items?limit=40`)
-          .then(answer => answer.items.findLast(item => item.kind === "turn" && !item.live)?.at ?? null) : null,
       ]);
       return {
-        agent, duties, checkIn, steps, withdrawn: withdrawnAsks(board), stuck: steps.stuck.length, turnAt,
+        agent, duties, checkIn, steps, withdrawn: withdrawnAsks(board), stuck: steps.stuck.length,
         wikiKept: leftoversKept(duties.find(row => row.duty.name.trim().toLowerCase() === AREA_REVIEW.toLowerCase())?.runs ?? [], file => readJson(file)), workingAt: folder?.workingMemory?.exists ? folder.workingMemory.modifiedAt ?? null : null, boardAt: board?.updatedAt ? Date.parse(board.updatedAt) : null, planOpenAt: planOpenSince(board),
         pauseReasons: Object.fromEntries(duties.filter(pausedDuty).flatMap(row => { const reason = pauseReason(row, board); return reason ? [[row.duty.id, reason]] : []; })),
         // An unread folder leaves its brief unknown: the agent keeps its area and its asks wait for a run that reads the brief.

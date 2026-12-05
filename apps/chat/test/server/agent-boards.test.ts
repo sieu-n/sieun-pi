@@ -286,18 +286,20 @@ test("an ongoing ask after the brief that no duty names is unheld, and a pause i
   assert.match(out.flagged.find(flag => flag.kind === "pause_stale")!.excerpt, /d6 "Meta Ads crawl" has been paused 45 h for "d6 stays paused until the paid proxy is back\."; check whether that still holds/);
 });
 
-test("a working memory over 12 h older than the work thread's last turn flags once and puts its agent off the pattern", () => {
-  const read = (id: string, workingAt: number | null, extra: { hostState?: string } = {}) =>
-    ({ agent: { id: `ag_${id}`, name: id, ...extra }, brief: id, duties: [duty("d1", "Watch", 1)], workingAt, turnAt: NOW });
+test("a working memory over 12 h older than its board's last change flags once and puts its agent off the pattern", () => {
+  const read = (id: string, workingAt: number | null, extra: { hostState?: string; boardAt?: number } = {}) =>
+    ({ agent: { id: `ag_${id}`, name: id, hostState: extra.hostState }, brief: id, duties: [duty("d1", "Watch", 1)], workingAt, boardAt: extra.boardAt ?? NOW });
   const out = agentPattern([
     read("api-portal", NOW - 22.2 * HOUR),
     read("vent", NOW - 8.2 * HOUR),
+    // Its turns since the rewrite changed nothing on the board: mcp on 12-06, rewritten 8 s after its last board change, with a no-op turn 22 h later.
+    read("enrichment", NOW - 30 * HOUR, { boardAt: NOW - 30 * HOUR - 2_000 }),
     read("designer", NOW - 30 * HOUR, { hostState: "away" }),
     // No file: the comm thread's prompt carries no working memory, so nothing old reaches its answers.
     read("mcp", null),
   ], [], NOW);
   assert.deepEqual(out.flagged.filter(flag => flag.kind === "working_memory_stale").map(flag => flag.excerpt), [
-    "api-portal's working memory was written 22.2 h before its work thread's last turn; message its work thread to rewrite the file from its board",
+    "api-portal's working memory was written 22.2 h before its board's last change; message its work thread to rewrite the file from its board",
   ]);
   assert.deepEqual([out.counts.working_memory_stale, out.counts.agents_off_pattern], [1, 1]);
 });
