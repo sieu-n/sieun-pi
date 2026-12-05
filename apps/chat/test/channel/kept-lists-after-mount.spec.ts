@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { fakeLive } from "../fake-live";
 
 /**
  * A page load mounts from its kept pages without waiting for the kept hello lists, which only name what the socket's first open holds
@@ -44,23 +45,11 @@ test("a load mounts before the kept hello lists are read, and its socket still n
       return request;
     };
   });
-  const hellos: Hello[] = [];
-  await page.routeWebSocket(/\/api\/live/, ws => {
-    const server = ws.connectToServer();
-    let first = true;
-    ws.onMessage(message => server.send(message));
-    server.onMessage(message => {
-      const text = String(message);
-      if (first && text.startsWith('{"type":"hello"')) {
-        first = false;
-        hellos.push(JSON.parse(text) as Hello);
-      }
-      ws.send(text);
-    });
-  });
+  const live = await fakeLive(page);
+  const hellos = () => live.hellos() as Hello[];
 
   await page.goto("/#/c/ch_general");
-  await expect.poll(() => hellos.length, { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect.poll(() => hellos().length, { timeout: 30_000 }).toBeGreaterThan(0);
   // The hello's lists go to IndexedDB in idle slices after it (hello-keep.ts); the load below names them once all 512 buckets are there.
   await expect.poll(() => page.evaluate(() => new Promise<number>(resolve => {
     const opened = indexedDB.open("chat.pages");
@@ -72,7 +61,7 @@ test("a load mounts before the kept hello lists are read, and its socket still n
     };
   })), { timeout: 45_000 }).toBeGreaterThanOrEqual(512);
 
-  const before = hellos.length;
+  const before = hellos().length;
   await page.reload();
   await page.waitForFunction(() => performance.getEntriesByName("main:mount").length > 0, null, { timeout: 30_000 });
   const at = await page.evaluate(() => ({
@@ -81,6 +70,6 @@ test("a load mounts before the kept hello lists are read, and its socket still n
   }));
   expect(at.lists === undefined || at.mount < at.lists, `mount at ${Math.round(at.mount)} ms, lists read at ${Math.round(at.lists ?? -1)} ms`).toBe(true);
 
-  await expect.poll(() => hellos.length, { timeout: 30_000 }).toBeGreaterThan(before);
-  expect(hellos[before]!.partial?.conversations, "the load's first hello is a partial one, from the lists IndexedDB kept").toBeDefined();
+  await expect.poll(() => hellos().length, { timeout: 30_000 }).toBeGreaterThan(before);
+  expect(hellos()[before]!.partial?.conversations, "the load's first hello is a partial one, from the lists IndexedDB kept").toBeDefined();
 });
