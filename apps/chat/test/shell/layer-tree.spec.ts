@@ -22,7 +22,8 @@ const MB = 1024 * 1024;
 /**
  * What the idle room holds since the fix: the window's own layer (21.8 MB) and one of 165 x 20 over a sidebar label, 21.9 MB. Before it
  * held four layers and 40.7 MB. The room has three posts, so its timeline does not scroll and has no layer; a room that scrolls adds one
- * of the timeline's size. A dot of a working agent and the text caret are under 32 x 32 and count as no layer here.
+ * of the timeline's size, and a sidebar list taller than the window one of the sidebar's width. A dot of a working agent and the text
+ * caret are under 32 x 32 and count as no layer here.
  */
 const MOST_LAYERS = 3;
 const MOST_BYTES = 23 * MB;
@@ -102,7 +103,12 @@ test("an idle room holds one layer of the window's size and no second one, and o
   await expect(page.locator("[data-sidebar-row][data-working]").first()).toBeVisible();
 
   await expect(async () => {
-    const held = (await drawnLayers(page)).filter((layer) => layer.area > SMALL).sort((a, b) => b.bytes - a.bytes);
+    // Other specs add rooms to the shared fixture's sidebar while a full run goes on, and once its list is taller than the window its
+    // scroller draws in one layer of the sidebar's width, 3.6 MB, as on his. The checks count every other layer.
+    const scrolls = await page.getByTestId("sidebar").locator(".scroll").evaluate((el) => el.scrollHeight > el.clientHeight);
+    const drawn = (await drawnLayers(page)).filter((layer) => layer.area > SMALL);
+    const scroller = drawn.findIndex((layer) => scrolls && layer.element === "div.scroll in sidebar");
+    const held = drawn.filter((_, index) => index !== scroller).sort((a, b) => b.bytes - a.bytes);
     const list = held.map((layer) => `${layer.element} ${layer.size} ${(layer.bytes / MB).toFixed(1)} MB (${layer.reasons})`).join("\n");
     expect(held.length, `layers over 32 x 32:\n${list}`).toBeLessThanOrEqual(MOST_LAYERS);
     expect(held.reduce((sum, layer) => sum + layer.bytes, 0), `bytes of pixels in the window's layers:\n${list}`).toBeLessThanOrEqual(MOST_BYTES);
