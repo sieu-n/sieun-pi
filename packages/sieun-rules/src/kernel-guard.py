@@ -54,6 +54,11 @@ GIT_WRITE = re.compile(
     r"|rm|mv|cherry-pick|revert|am|update-ref|symbolic-ref|fetch|clone|apply)\b"
 )
 GIT_PUSH = re.compile(r"\bgit\s[\s\S]*\bpush\b")
+# A shell script a command runs, or a busy loop's own words, also go to that guard, whose cpu-burner rule reads the script. A .py
+# file stays out, because the send rule would then read every Python script a kernel starts. On 12-05 a cell ran
+# bash(f"{S}/repro-pat.sh ...") with S from an earlier cell, so only this half saw the path, and its file started about 120 shell busy loops
+# that held us-metal02 at load 544 to 781 and left two Prime workers 21.0 s and 13.6 s off CPU at 06:19:53Z.
+BURNER_HINT = re.compile(r"\.(?:sh|bash)\b|\bwhile\b|\byes\b|\bstress|\bfor\s*\(")
 # A lint, type check or test run, as that guard's DANGEROUS reads one. The tool_call guard leaves one in a cell to this half,
 # because a cell often holds its files in an f-string or a computed list and runs it from the kernel's cwd.
 LOCAL_CHECK = re.compile(
@@ -457,7 +462,7 @@ def plain_git(executable, args) -> bool:
 def on_shell(args, cwd, env, executable=None) -> None:
     text = shell_text(args)
     where = os.fsdecode(cwd) if cwd else os.getcwd()
-    repo = touches_repo(text, where)
+    repo = touches_repo(text, where) or bool(BURNER_HINT.search(text) and not plain_git(executable, args))
     hinted = SHELL_HINT.search(text) or (BROWSER_HINT and BROWSER_HINT.search(text)) or HEAVY_HINT.search(text)
     if not (repo or CAP_HINT.search(text) or KILL_HINT.search(text) or COPY_HINT.search(text) or WALK_HINT.search(text) or (hinted and not plain_git(executable, args))) or owned_by_skill():
         return
