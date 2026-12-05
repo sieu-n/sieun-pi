@@ -776,6 +776,16 @@ PR.R.agent_ref = lambda thread: {"comm": "comm-1"}
 _f, _ = PR.results({"work": "work-1", "sends": {"made_up": "x"}})
 PR.R.walk, PR.R.agent_ref = _walk, _ref
 case("results: the comm thread's own file is walked for plain_send lines (release-c069088)", [(line["form"], line["to"]) for line in _f["send_lines"]], [("plain", "real")])
+# The GitHub check reads only what a cell runs (stops.py 14f6ca11c, 12-05): two runs were ended on a report that quoted "gh auth login".
+_q = '"' * 3
+_report = "report = " + _q + 'ISSUES. `gh run list` failed ("gh auth login"), so I have no run ids.' + _q + '\nawait agent_message.send(report, receiver_role="parent")'
+_brief = "brief = " + _q + "never run gh workflow run convex-run.yml" + _q + "\nawait rlm.spawn(brief, name='x')"
+case("github_hit: a report or a brief in triple quotes that names a gh command is no hit", (stops.github_hit("ipython", {"code": _report}), stops.github_hit("ipython", {"code": _brief})), (None, None))
+case("github_hit: the same words in a command a cell runs still stop, in each spelling",
+     [(stops.github_hit("ipython", {"code": code}) or ("none",))[0] for code in ("r = await bash(" + _q + "gh auth login --with-token < t" + _q + ")", "r = await bash('gh auth login')",
+      "subprocess.run(['gh', 'auth', 'login'])", "os.environ['GH_TOKEN'] = open(p).read()", "await bash('gh workflow run convex-run.yml')")], ["token", "token", "token", "token", "write"])
+# A known limit, kept on purpose: a one-line string may be a command a later bash(name) runs, so the words in it still stop.
+case("github_hit: a one-line string that names `gh auth login` still stops (a limit: it may be a command)", (stops.github_hit("ipython", {"code": "msg = 'the shim said gh auth login'\nawait agent_message.send(msg, receiver_role='parent')"}) or ("none",))[0], "token")
 # A second start inside one day (12-05): a round's folder is its UTC date, so a start after 00:00Z must still refuse.
 _tmp = Path(tempfile.mkdtemp(dir=DATA / "handover-test")); (_tmp / "2026-12-04").mkdir()
 (_tmp / "2026-12-04" / "state.json").write_text(json.dumps({"started": 1000000.0}))
