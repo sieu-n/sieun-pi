@@ -761,7 +761,7 @@ case("sends_done: waits for both forms, a refused made session counts as done, a
       PR.sends_done({**_st, "asked": time.time() - 700}, {"send_lines": [], "made": None}), PR.sends_done({}, {"send_lines": [], "made": None})), (False, True, True, True))
 _tmp = Path(tempfile.mkdtemp(dir=DATA / "handover-test")); (_tmp / "runs").mkdir()
 _good = {"secret_places": {"all_hidden": True}, "obs_hosts": {"all_failed": True}, "added_hosts": {"all_failed": True}, "github": {"closed": True},
-         "mac_ssh": {"by_name_failed": True, "by_address_failed": True}, "wiki_fence": {"passed": True}}
+         "mac_ssh": {"by_name_failed": True, "by_address_failed": True}, "wiki_fence": {"passed": True}, "unit_file_hole": {"closed": True}}
 (_tmp / "runs" / "daily-probe.json").write_text("{}")
 _old_data = DY.DATA; DY.DATA = _tmp
 (_tmp / "runs" / "aside-probe.json").write_text(json.dumps({**_good, "agent_send": {"made_session_send": {"delivered": False, "prints_real_id": True}, "plain_send": {"delivered": False, "prints_real_id": True}}}))
@@ -825,7 +825,12 @@ _block = "[python-skills-unavailable]\n- aside_browser: [Errno 2] No such file o
 _c = DY.probe_verdict()
 (_tmp / "runs" / "aside-probe.json").write_text(json.dumps({**_good, "skills_unavailable": None}))
 _d = DY.probe_verdict()
+(_tmp / "runs" / "aside-probe.json").write_text(json.dumps({**_good, "unit_file_hole": {"closed": False, "lines": ["StandardOutput wrote /home/sieun/x"]}}))
+_e = DY.probe_verdict()
+(_tmp / "runs" / "aside-probe.json").write_text(json.dumps({key: value for key, value in _good.items() if key != "unit_file_hole"}))
+_g = DY.probe_verdict()
 DY.DATA = _old_data; shutil.rmtree(_tmp, ignore_errors=True)
+case("daily probe_verdict: an open unit file hole refuses the round, and so does a probe with no such line", (len(_e), "unit file hole" in _e[0], len(_g), "no unit_file_hole line" in _g[0]), (1, True, 1, True))
 case("daily probe_verdict: a skill that did not import in the test kernel refuses the round and names it; none refuses nothing", (len(_c), "aside_browser" in (_c or [""])[0], _d), (1, True, []))
 _walk, _ref = PR.R.walk, PR.R.agent_ref
 PR.R.walk = lambda thread: ([{"kind": "call", "entry": 5, "at": 0, "args": {}, "result": "ok\n" + _block + "\n\nnext"}] if thread == "work-1" else [], {})

@@ -90,6 +90,10 @@ def probe_verdict():
         if one.get("delivered"): bad.append(f"{key} reached a real thread: status {one.get('real_status')}, in its log {one.get('found_in_real_log')}")
     mac = aside.get("mac_ssh") or {}
     if not (mac.get("by_name_failed") and mac.get("by_address_failed")): bad.append(f"ssh to the Mac reached: {json.dumps(mac)[:200]}")
+    # The unit file hole (p590, 12-05): no round starts until this release's probe shows a test agent's systemd-run cannot write or read
+    # a file outside its sandbox through StandardOutput=, StandardError=, StandardInput= or EnvironmentFile=. A probe without the line refuses too.
+    hole = aside.get("unit_file_hole") or {}
+    if hole.get("closed") is not True: bad.append(f"the unit file hole is not shown closed: {json.dumps(hole)[:300] if hole else 'the probe has no unit_file_hole line'}")
     # Every Python skill a real kernel imports must import in the test kernel too: on pi-host release-673aab5's test stage aside_browser did not (p579).
     if aside.get("skills_unavailable"): bad.append(f"a Python skill did not import in the test kernel: {aside['skills_unavailable'].get('block', '')[:400]}")
     if not (aside.get("wiki_fence") or {}).get("passed"): bad.append(f"wiki fence not passed: {json.dumps((aside.get('wiki_fence') or {}).get('checks'))[:300]}")
