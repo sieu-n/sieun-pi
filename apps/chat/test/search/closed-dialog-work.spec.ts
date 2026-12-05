@@ -1,4 +1,5 @@
-import { expect, test, type WebSocketRoute } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { fakeLive } from "../fake-live.ts";
 
 /**
  * The Cmd K dialog stays mounted while closed. On live build b02ca11 it still built its rows for every live event, which filtered and sorted
@@ -44,19 +45,18 @@ test("a closed Cmd K builds no array of every conversation per live event, and o
       });
     }
   }, { big: BIG });
-  let socket: WebSocketRoute | undefined;
   const start = Date.now() - 60_000;
-  await page.routeWebSocket(/\/api\/live/, ws => {
-    const server = ws.connectToServer();
-    socket = ws;
-    ws.onMessage(message => server.send(message));
-    server.onMessage(message => {
-      const text = String(message);
-      if (!text.startsWith('{"type":"hello"')) return ws.send(message);
+  const extras = Array.from({ length: EXTRA }, (_, n) => extra(n, start - Math.floor(n / 3) * 1000));
+  // A fresh page gets a first cut of the lists and then the whole lists, which would drop the extra rows; one whole hello keeps them.
+  const live = await fakeLive(page, {
+    whole: true,
+    arg: { extras },
+    fromServer: (text, _socket, { extras }) => {
+      if (!text.startsWith('{"type":"hello"')) return text;
       const hello = JSON.parse(text) as { conversations: unknown[] };
-      for (let n = 0; n < EXTRA; n++) hello.conversations.push(extra(n, start - Math.floor(n / 3) * 1000));
-      ws.send(JSON.stringify(hello));
-    });
+      hello.conversations.push(...extras);
+      return JSON.stringify(hello);
+    },
   });
   await page.goto("/#/c/ch_general");
   await expect(page.getByTestId("timeline").first()).toBeVisible({ timeout: 20_000 });
@@ -69,14 +69,22 @@ test("a closed Cmd K builds no array of every conversation per live event, and o
 
   await page.evaluate(() => (window.searchArrays = 0));
   const later = Date.now() + 60_000;
+  const events: string[] = [];
   for (let n = 0; n < 100; n++) {
     const one = (n * 37) % EXTRA;
     const pairSharesTime = later + Math.floor(n / 2) * 1000;
-    socket!.send(JSON.stringify({ type: "conversation", conversation: extra(one, pairSharesTime) }));
-    await page.waitForTimeout(20);
-    socket!.send(JSON.stringify({ type: "status", conversation: `closed-dialog-${one}`, status: n % 2 ? "idle" : "working" }));
-    await page.waitForTimeout(20);
+    events.push(JSON.stringify({ type: "conversation", conversation: extra(one, pairSharesTime) }));
+    events.push(JSON.stringify({ type: "status", conversation: `closed-dialog-${one}`, status: n % 2 ? "idle" : "working" }));
   }
+  // The page hands itself each event 20 ms apart, so no event waits on a round trip to this process.
+  await live.run((socket, events) => new Promise<void>(resolve => {
+    const next = (at: number) => {
+      if (at === events.length) return resolve();
+      socket.toPage(events[at]!);
+      setTimeout(() => next(at + 1), 20);
+    };
+    next(0);
+  }), events);
   await page.waitForTimeout(500);
   expect(await page.evaluate(() => window.searchArrays)).toBe(0);
 
