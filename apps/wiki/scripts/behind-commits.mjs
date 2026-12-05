@@ -18,6 +18,7 @@ import {
 	dayStart,
 	followed,
 	linesTouch,
+	namedLists,
 	under,
 	verifiedAt,
 } from '../src/lib/stale-rules.mjs';
@@ -84,7 +85,7 @@ export function refBehind(html, ref, changed, before, after, read) {
 		const nowCode = now === null ? null : codeText(now, file);
 		if (wasCode === nowCode) return false;
 		if (linesTouch(changedLines(wasCode, nowCode), cited)) return true;
-		return [...cited.names].some((name) => definitionAt(before, file, name) !== definitionAt(after, file, name));
+		return [...cited.names].some((name) => namedLists(html, definitionAt(before, file, name)) !== namedLists(html, definitionAt(after, file, name)));
 	});
 }
 

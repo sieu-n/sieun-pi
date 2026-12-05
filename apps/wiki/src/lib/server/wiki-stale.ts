@@ -16,6 +16,7 @@ import {
 	dayStart,
 	followed,
 	linesTouch,
+	namedLists,
 	under,
 	verifiedAt,
 } from '../stale-rules.mjs';
@@ -366,8 +367,8 @@ async function siblingTouched(held: string | undefined, now: { root: string; pin
  * once per report (pinHead), so file mtimes from a checkout count for nothing. `since` is the first commit after the check.
  * A `path::name` ref counts only commits that changed that definition's code (codeText), or for a table only its entries keyed by
  * the keys the page names (`entryKeys`), or for a class all but the fields added with a default the page does not name
- * (`memberKeys`), or for a YAML block all but the env map entries whose key the page does not name (`envKeys`), and only
- * while the pinned code differs.
+ * (`memberKeys`), or for a YAML block all but the env map entries whose key the page does not name (`envKeys`), each without
+ * the path list entries the page does not name (`namedLists`), and only while the pinned code differs.
  * A commit that changes a ref and the page together counts as the page's check of that ref, since its writer updated the page with
  * the code, as the follow gate (scripts/follow-gate.mjs) asks, and so does a commit whose `Wiki-Checked` trailer names the page
  * (CHECKED_TRAILER in stale-rules.mjs), the one way a code commit can vouch for a page since the pages left git on 2026-11-03.
@@ -652,7 +653,8 @@ async function pageEvaluator(
 	 * from the repo of `reader`. A commit
 	 * touches the page when the page cites line numbers of the ref, since a comment cut moves them too, else when it changed the code
 	 * of a file (`codeText`, comments and docstrings removed) and a changed code line holds a distinctive word or a whole path of the
-	 * page's `<code>` spans (`linesTouch`), the code of a definition the page names changed, or the page cites neither. On the 2026-10-26 comment
+	 * page's `<code>` spans (`linesTouch`), the code of a definition the page names changed past the path list entries the page
+	 * does not name (`namedLists`), or the page cites neither. On the 2026-10-26 comment
 	 * sweep (23:20Z to 00:18Z) that cut comments only, a replay at c842f86a0c read 116 pages as behind code before this filter and 11 after it.
 	 */
 	const touchingChanges = async (
@@ -676,7 +678,7 @@ async function pageEvaluator(
 				touches = linesTouch(changedLines(before, code), cited);
 				for (const name of cited.names) {
 					if (touches) break;
-					if ((await definitionAt(`${sha}^1`, file, name)) !== (await definitionAt(sha, file, name))) {
+					if (namedLists(source, await definitionAt(`${sha}^1`, file, name)) !== namedLists(source, await definitionAt(sha, file, name))) {
 						touches = true;
 						break;
 					}

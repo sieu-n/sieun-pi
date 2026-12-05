@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { codeText } from '../src/lib/code-text.mjs';
 import { definitionText } from '../src/lib/definitions.mjs';
-import { entryKeys, envKeys, knownMembers, memberKeys, namedEntries, namedEnv } from '../src/lib/stale-rules.mjs';
+import { entryKeys, envKeys, knownMembers, memberKeys, namedEntries, namedEnv, namedLists } from '../src/lib/stale-rules.mjs';
 import { pageRepo } from './page-repo.mjs';
 import { engineReports, snapshotTree } from '../scripts/wiki-health.mjs';
 
@@ -999,6 +999,51 @@ test('a path::name YAML block follows only the env entries the page names, unles
 	const list = 'web:\n  environment:\n    - A_KEY=1\n    - B_KEY\n  image: web\n';
 	assert.equal(namedEnv(list, envKeys('<code>A_KEY</code>', list)), 'web:\n  environment:\n    - A_KEY=1\n  image: web\n', 'compose list form');
 	assert.equal(envKeys('<code>web</code>', 'web:\n  image: web\n'), null, 'a block with no env map follows whole');
+});
+
+// 2026-12-05: auto-sns-agent 9e1353120a changed only the sparse-checkout lists and git archive path lists of 20 workflows, so
+// they name folders such as scripts/ci/ instead of single files, and the wiki dream ran 52 page writers on pages that name
+// none of the entries.
+test('a path::name YAML block follows only the path list entries the page names, and a whole-file ref no file name it lacks', (t) => {
+	const w = fixture(t);
+	const files = ['scripts/ci/ci-env.mjs', 'scripts/ci/ci-config.json', 'scripts/ci/admin-deploy.mjs', 'scripts/ci/admin-convex-routes.mjs', 'scripts/ci/import-specs.mjs', 'scripts/ci/vercel-deploy.mjs'];
+	const admin = (list, run = 'node .ci-env/scripts/ci/admin-deploy.mjs deploy') =>
+		`jobs:\n  deploy:\n    steps:\n      - name: ci-env / the CI tiers and their reader at the workflow's own commit\n        uses: actions/checkout@v4\n        with:\n          path: .ci-env\n          sparse-checkout-cone-mode: false\n          sparse-checkout: |\n${list.map((entry) => `            ${entry}\n`).join('')}            apps/ci/.env\n            apps/ci/.env.staging\n      - name: deploy\n        run: ${run}\n`;
+	const promote = (paths) =>
+		`jobs:\n  gates:\n    steps:\n      - name: gate / staging serves this sha (deploy/staging)\n        run: |\n          git fetch --quiet origin "$GITHUB_SHA"\n          mkdir -p "$RUNNER_TEMP/wf-src" && git archive "$GITHUB_SHA" ${paths} | tar -xf - -C "$RUNNER_TEMP/wf-src"\n          node "$RUNNER_TEMP/wf-src/scripts/ci/deploy-staging.mjs" gate "$SHA"\n`;
+	w.write('admin-deploy.yml', admin(files));
+	w.write('promote.yml', promote('scripts/ci ops/golden/lib/provider-outage.mjs ops/golden/lib/reader-held.json'));
+	for (const [name, ref, body] of [
+		['job', 'admin-deploy.yml::deploy', '<p>Job <code>deploy</code> runs <code>vercel-deploy.mjs --prod</code> from <code>.ci-env</code>.</p>'],
+		['entry', 'admin-deploy.yml::deploy', '<p>The checkout fetches <code>scripts/ci/ci-env.mjs</code> and <code>apps/ci/.env</code>.</p>'],
+		['archive', 'promote.yml::gates', '<p>The gate runs <code>deploy-staging.mjs gate</code> from <code>$RUNNER_TEMP/wf-src</code>.</p>'],
+		['archive-entry', 'promote.yml::gates', '<p>The gate extracts <code>ops/golden/lib/provider-outage.mjs</code>.</p>'],
+		['whole', 'admin-deploy.yml', '<p><code>admin-deploy.yml</code> has a <code>deploy</code> job that loads <code>CI_TIER</code>.</p>'],
+	])
+		w.page(`${name}.html`, [ref], { body });
+	w.init();
+	w.commit('2026-10-20T01:00:00Z', 'pages');
+	w.write('admin-deploy.yml', admin(['scripts/ci/']));
+	w.write('promote.yml', promote('scripts/ci ops/golden/lib'));
+	w.commit('2026-10-20T04:00:00Z', '9e1353120a: the lists name folders');
+	w.write('admin-deploy.yml', admin(['scripts/ci/'], 'node .ci-env/scripts/ci/admin-deploy.mjs deploy --prod'));
+	w.commit('2026-10-20T05:00:00Z', 'a changed command');
+
+	const rows = w.refsByPage();
+	assert.deepEqual(rows['apps/job.html'], [{ ref: 'admin-deploy.yml::deploy', ...at('05') }], 'a list change the page names no entry of is no change, and a run change counts');
+	assert.deepEqual(rows['apps/entry.html'], [{ ref: 'admin-deploy.yml::deploy', ...at('04', '05') }], 'a page naming a removed entry follows the list');
+	assert.equal(rows['apps/archive.html'], undefined, 'a git archive path change the page names no path of is no change');
+	assert.deepEqual(rows['apps/archive-entry.html'], [{ ref: 'promote.yml::gates', ...at('04') }], 'a page naming a removed archive path follows it');
+	assert.deepEqual(rows['apps/whole.html'], [{ ref: 'admin-deploy.yml', ...at('05') }], 'a whole-file ref skips the admin-deploy.mjs of a path for the admin-deploy.yml it names');
+
+	const page = '<p>It runs <code>scripts/ci/ci-env.mjs</code>.</p>';
+	assert.equal(namedLists(page, '          sparse-checkout: scripts/ci other/x.mjs scripts/ci/ci-env.mjs'), '          sparse-checkout: scripts/ci/ci-env.mjs', 'a plain sparse-checkout value');
+	assert.equal(namedLists(page, '  git archive HEAD -- $files a/b.mjs | tar -x'), '  git archive HEAD -- $files | tar -x', 'a variable list stays');
+	assert.equal(namedLists(page, 'git archive "$REV" a/b.mjs'), namedLists(page, 'git archive "$REV" a/c.mjs'), 'an unnamed path is no change');
+	assert.notEqual(namedLists(page, 'git archive "$REV" a/b.mjs'), namedLists(page, 'git archive "$OLD" a/b.mjs'), 'a changed tree-ish counts');
+	assert.equal(namedLists(page, 'git archive $(git rev-parse HEAD) a/b.mjs'), 'git archive $(git rev-parse HEAD) a/b.mjs', 'a command substitution keeps the line');
+	assert.equal(namedLists(page, 'git sparse-checkout set --no-cone /scripts/ci/ci-env.mjs /scripts/ci/branches.mjs'), 'git sparse-checkout set --no-cone /scripts/ci/ci-env.mjs', 'a sparse-checkout set list');
+	assert.equal(namedLists(page, 'sparse-checkout-cone-mode: false'), 'sparse-checkout-cone-mode: false', 'the cone mode key is no list');
 });
 
 // 2026-10-28: a ref could not name a route key or a Markdown section, so writers kept convex/http.ts and the runbooks whole.

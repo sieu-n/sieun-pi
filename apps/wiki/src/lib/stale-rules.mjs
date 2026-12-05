@@ -111,11 +111,19 @@ const PATH = /[^\s'"`()<>]*\/[^\s'"`()<>]*/g;
  */
 const wholePath = (found) => found.replace(/[.,;:]+$/, '').replace(/^\/+|\/+$/g, '');
 
-/** @typedef {{ tokens: Set<string>; names: Set<string>; paths: Set<string> }} Cited */
+/** A file name such as `ci-env.mjs` or `admin-deploy.yml`, a stem and an extension of up to 5 letters and digits. */
+const FILE_NAME = /(?<![\w.-])[A-Za-z_][\w-]*(?:\.[\w-]+)*\.[A-Za-z][A-Za-z0-9]{0,4}(?![\w-])/g;
+/** A file name with its JavaScript or TypeScript extension read as `.js`, since a TypeScript import names `x.ts` as `x.js`.
+ * @param {string} name
+ */
+const fileKey = (name) => name.replace(/\.(?:[mc]?[jt]sx?)$/, '.js');
+
+/** @typedef {{ tokens: Set<string>; names: Set<string>; paths: Set<string>; files: Set<string>; bare: Set<string> }} Cited */
 
 /**
  * What a page cites in its `<code>` spans: `tokens`, the distinctive words outside paths a diff line must hold to touch the
- * page; `paths`, each path with a distinctive word, which a changed line must hold whole; and `names`, every identifier a
+ * page; `files`, each file name outside paths (`fileKey`), and `bare`, the tokens outside file names, which a file name in a
+ * changed path must match (`linesTouch`); `paths`, each path with a distinctive word, which a changed line must hold whole; and `names`, every identifier a
  * definition in a cited file may carry (`definitionText`), with each turbo task id whole and no word of a path. Until
  * 2026-10-28 a path counted word by word, so the `search-admin` of `/api/search-admin/access` touched every convex/http.ts
  * line of another search-admin route, and on a replay of the 7 days to 2026-10-28 10:28Z the whole-path rule dropped 11 of
@@ -130,9 +138,15 @@ export function citedWords(source) {
 	const names = new Set();
 	/** @type {Set<string>} */
 	const paths = new Set();
+	/** @type {Set<string>} */
+	const files = new Set();
+	/** @type {Set<string>} */
+	const bareTokens = new Set();
 	for (const text of codeSpans(source)) {
 		const bare = text.replace(PATH, ' ');
 		for (const word of words(bare)) if (distinctive(word)) tokens.add(word);
+		for (const file of bare.match(FILE_NAME) ?? []) files.add(fileKey(file));
+		for (const word of words(bare.replace(FILE_NAME, ' '))) if (distinctive(word)) bareTokens.add(word);
 		for (const found of text.match(PATH) ?? []) {
 			const whole = wholePath(found);
 			if (words(whole).some(distinctive)) paths.add(whole);
@@ -140,7 +154,7 @@ export function citedWords(source) {
 		for (const id of text.match(TASK_ID) ?? []) names.add(id);
 		for (const name of bare.match(/[A-Za-z_$][\w$]*/g) ?? []) if (name.length >= 3) names.add(name);
 	}
-	return { tokens, names, paths };
+	return { tokens, names, paths, files, bare: bareTokens };
 }
 
 /** The lines one text has more often than the other: the added and removed lines of a commit, read from its two versions.
@@ -156,16 +170,41 @@ export function changedLines(before, after) {
 	return [...counts].filter(([, count]) => count !== 0).map(([line]) => line);
 }
 
-/** Whether changed code lines touch what a page cites: a distinctive word, a whole path, or anything when the page cites neither.
+/**
+ * Whether changed code lines touch what a page cites: a distinctive word, a whole path, or anything when the page cites
+ * neither. A file name inside a changed path, such as the `admin-deploy.mjs` of `scripts/ci/admin-deploy.mjs`, touches the
+ * page only when the page names that file (`files`) or its stem outside a file name (`bare`), and every other path segment
+ * counts word by word. Until 2026-12-05 every segment counted word by word, so auto-sns-agent 9e1353120a, which dropped
+ * `scripts/ci/admin-deploy.mjs` from a sparse-checkout list, touched domains/devops/ci-cd-pipeline/index.html through the
+ * `admin-deploy` of the `admin-deploy.yml` it names.
  * @param {readonly string[]} lines
  * @param {Cited} cited
  * @returns {boolean}
  */
-export function linesTouch(lines, { tokens, paths }) {
+export function linesTouch(lines, { tokens, paths, files, bare }) {
 	if (!tokens.size && !paths.size) return true;
-	const changed = new Set(lines.flatMap(words));
+	/** @type {Set<string>} */
+	const changed = new Set();
+	/** @type {Set<string>} */
+	const changedFiles = new Set();
+	/** @type {Set<string>} */
+	const stems = new Set();
+	for (const line of lines) {
+		for (const word of words(line.replace(PATH, ' '))) changed.add(word);
+		for (const found of line.match(PATH) ?? [])
+			for (const segment of found.split('/').map((part) => part.replace(/^\.+|[.,;:]+$/g, ''))) {
+				const file = segment.match(FILE_NAME)?.[0];
+				if (file !== segment) for (const word of words(segment)) changed.add(word);
+				else {
+					changedFiles.add(fileKey(file));
+					for (const word of words(file.replace(/\.[^.]+$/, ''))) stems.add(word);
+				}
+			}
+	}
 	return (
 		[...tokens].some((token) => changed.has(token)) ||
+		[...files].some((file) => changedFiles.has(file)) ||
+		[...bare].some((token) => stems.has(token)) ||
 		[...paths].some((whole) => lines.some((line) => line.includes(whole)))
 	);
 }
@@ -501,16 +540,132 @@ export function namedEnv(definition, keys) {
 	return lines.filter((_, at) => !dropped.has(at)).join('\n');
 }
 
+/** The `sparse-checkout:` input of an actions/checkout step, with its indent in group 1 and its value, a block scalar head such as `|` or a plain list, in group 2. */
+const SPARSE_HEAD = /^(\s*)sparse-checkout:[ \t]*(.*?)\s*$/;
+/** A `git archive` or `git sparse-checkout set|add` command, whose words after it name the paths it takes. */
+const PATH_LIST_COMMAND = /\bgit\s+(archive|sparse-checkout\s+(?:set|add))(?=\s)/;
+/** The git archive options that take their value as the next word. */
+const ARCHIVE_VALUE_OPTIONS = new Set(['-o', '--output', '--remote', '--exec', '--format', '--prefix']);
+
+/** Each path and word of the page's `<code>` spans, without edge slashes, quotes or trailing punctuation, for listNamed.
+ * @param {string} source
+ */
+const listNames = (source) => {
+	/** @type {Set<string>} */
+	const names = new Set();
+	for (const text of codeSpans(source)) {
+		for (const found of text.match(PATH) ?? []) names.add(wholePath(found));
+		for (const word of text.split(/\s+/)) names.add(wholePath(word.replace(/^[`'"(]+|[`'",;:)]+$/g, '')));
+	}
+	names.delete('');
+	return names;
+};
+
+/** Whether the page names the list entry `entry` in `<code>`: a path or word of a span equals it or ends in it after a `/`.
+ * @param {ReadonlySet<string>} names
+ * @param {string} entry
+ */
+const listNamed = (names, entry) => {
+	const bare = wholePath(entry.replace(/^["']|["']$/g, ''));
+	return [...names].some((name) => name === bare || name.endsWith(`/${bare}`));
+};
+
+/**
+ * A line with only the paths of its `git archive <tree-ish> <paths>` or `git sparse-checkout set <paths>` list that the page
+ * names (`listNamed`), or the line as it is when its words hold a command substitution, a `${{ }}` expression, an open quote,
+ * `--stdin` or a line continuation, which a word split cannot read. Options, the tree-ish and every word that holds a `$` or a
+ * quote stay, so a changed tree-ish, a variable list such as `$files` or a pathspec such as `':!*.test.mjs'` still counts.
+ * @param {ReadonlySet<string>} names
+ * @param {string} line
+ */
+function namedCommandPaths(names, line) {
+	const command = PATH_LIST_COMMAND.exec(line);
+	if (!command) return line;
+	const from = command.index + command[0].length;
+	const rest = line.slice(from);
+	const stop = rest.search(/[|;&<>()\\`]/);
+	const args = stop < 0 ? rest : rest.slice(0, stop);
+	const words = args.trim().split(/\s+/).filter(Boolean);
+	if (/\$\(|\$\{\{|`/.test(stop < 0 ? rest : rest.slice(0, stop + 1)) || words.some((word) => (word.match(/["']/g) ?? []).length % 2 === 1 || word === '--stdin'))
+		return line;
+	const archive = command[1] === 'archive';
+	/** @type {string[]} */
+	const kept = [];
+	let treeish = !archive;
+	for (let at = 0; at < words.length; at += 1) {
+		const word = words[at];
+		if (word.startsWith('-')) {
+			kept.push(word);
+			if (archive && ARCHIVE_VALUE_OPTIONS.has(word) && at + 1 < words.length) kept.push(words[(at += 1)]);
+		} else if (!treeish) {
+			treeish = true;
+			kept.push(word);
+		} else if (/[$"']/.test(word) || listNamed(names, word)) kept.push(word);
+	}
+	const tail = stop < 0 ? '' : rest.slice(stop).trim();
+	return [line.slice(0, from), ...kept, tail].filter(Boolean).join(' ');
+}
+
+/**
+ * `definition` with only the entries of each path list that the page names in `<code>` (`listNamed`): the lines of an
+ * actions/checkout `sparse-checkout:` value and the path words of a `git archive` or `git sparse-checkout set` command
+ * (`namedCommandPaths`); null for a null definition. A list entry says which files a step fetches, which no page states
+ * without naming the entry, so a change to entries the page does not name is no change to it, and a page that names an
+ * added or removed entry still follows it. On 2026-12-05 auto-sns-agent 9e1353120a changed only such lists in 20 workflows,
+ * so they name folders such as `scripts/ci/` instead of single files, and the wiki dream ran 52 page writers on the pages
+ * citing their jobs, and every writer that reported by 06:19Z stamped `last_verified` with no prose change. A replay of that
+ * commit over the 71 curated pages citing those workflows, as they stood at 06:25Z, put 49 behind it before this rule and the
+ * file name rule of `linesTouch`, and 17 after, each naming a file the commit added to or dropped from a list, or citing the
+ * staging-deploy.yml step whose commands it changed (~/work/wiki-dream-sparse-lists/).
+ * @param {string} source
+ * @param {string | null} definition
+ * @returns {string | null}
+ */
+export function namedLists(source, definition) {
+	if (definition === null || !/sparse-checkout|git\s+archive/.test(definition)) return definition;
+	const names = listNames(source);
+	const lines = definition.split('\n');
+	/** @type {string[]} */
+	const kept = [];
+	for (let at = 0; at < lines.length; at += 1) {
+		const head = SPARSE_HEAD.exec(lines[at]);
+		if (!head) {
+			kept.push(namedCommandPaths(names, lines[at]));
+			continue;
+		}
+		const [, indent = '', value = ''] = head;
+		if (!/^[|>][-+0-9]*$/.test(value)) {
+			kept.push([`${indent}sparse-checkout:`, ...value.split(/\s+/).filter((entry) => entry && listNamed(names, entry))].join(' '));
+			continue;
+		}
+		kept.push(lines[at]);
+		for (; at + 1 < lines.length && (!lines[at + 1].trim() || depthOf(lines[at + 1]) > indent.length); at += 1)
+			if (lines[at + 1].trim() && listNamed(names, lines[at + 1].trim())) kept.push(lines[at + 1]);
+	}
+	return kept.join('\n');
+}
+
 /**
  * What a page's `path::name` ref follows of a version of the definition, given its text at the page's check: for a table
  * only the entries the page names and for a keyword call the one argument it names (`entryKeys`), for a class all but a field added with a default the page does not name
  * (`memberKeys`), for a YAML block with an env map all but the entries whose key the page does not name (`envKeys`), for a
- * Markdown heading all but the subsections whose heading the page does not name (`namedSubsections`), else the whole text.
+ * Markdown heading all but the subsections whose heading the page does not name (`namedSubsections`), else the whole text,
+ * each with only the path list entries the page names (`namedLists`).
  * @param {string} source
  * @param {string | null} atCheck
  * @returns {(definition: string | null) => string | null}
  */
 export function followed(source, atCheck) {
+	const follow = followedRule(source, atCheck);
+	return (definition) => follow(namedLists(source, definition));
+}
+
+/** The rule of `followed` before its path lists are cut (`namedLists`).
+ * @param {string} source
+ * @param {string | null} atCheck
+ * @returns {(definition: string | null) => string | null}
+ */
+function followedRule(source, atCheck) {
 	const keys = atCheck === null ? [] : entryKeys(source, atCheck);
 	if (keys.length) return (definition) => namedEntries(definition, keys);
 	const members = atCheck === null ? [] : memberKeys(source, atCheck);
