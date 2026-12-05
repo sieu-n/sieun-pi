@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { fakeLive } from "../fake-live.ts";
 
 /** Settings > About: every part each box runs, one row each under a few headings, from GET /api/about. */
 
@@ -30,7 +31,7 @@ const report = {
 /** Keeps the live socket shut, so the page reads /api/about over HTTP, where the route below answers it. */
 async function withAbout(page: Page, body: unknown, waited: unknown = body): Promise<string[]> {
   const asked: string[] = [];
-  await page.routeWebSocket(/\/api\/live/, () => {});
+  await fakeLive(page, { shut: true });
   await page.route(url => url.pathname === "/api/about", route => {
     const url = new URL(route.request().url());
     asked.push(url.search);
@@ -137,7 +138,7 @@ test("a second ask while the waited read is out starts no second one", async ({ 
   let waits = 0;
   let land: () => void = () => {};
   const landed = new Promise<void>(resolve => { land = resolve; });
-  await page.routeWebSocket(/\/api\/live/, () => {});
+  await fakeLive(page, { shut: true });
   await page.route(url => url.pathname === "/api/about", async route => {
     if (new URL(route.request().url()).searchParams.get("wait") !== "1") return route.fulfill({ json: stale });
     waits += 1;
