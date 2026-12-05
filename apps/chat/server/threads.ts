@@ -228,8 +228,6 @@ export class Threads {
   private readonly roomSigs = new Map<string, string>();
   /** Whether a summary was dropped or built since the last thread list read compared the summaries; a read with none compares nothing. */
   private summariesMoved = true;
-  /** Counts each build or drop of a thread's summaries, so a count over them all (`jobCounts`) knows when to count again. */
-  private summaryGen = 0;
   /** Each thread's conversation rows (`rowConversations`), kept while its summaries stay the same object. */
   private readonly convRows = new Map<string, { out: AgentSummary[]; rows: ConversationSummary[] }>();
   /** The link state of each box that holds a thread or an agent, read at each thread list read, the same object while no link changes (`hostStates`). */
@@ -793,26 +791,72 @@ export class Threads {
     return found && isAgentId(found.id) ? this.withJobCount(found) : found;
   }
 
-  /** Each agent's live job count as `jobCounts` last made it, with the thread list and the summaries it read (`summaryGen`). */
-  private jobCountsHeld?: { list: ReadonlyMap<string, DurableThread>; gen: number; counts: ReadonlyMap<string, number> };
+  /** Each listed thread's count of its jobs by agent (`jobCounts`), kept for the threads that hold one. */
+  private readonly jobTally = new Map<string, Map<string, number>>();
+  /** The sum of `jobTally` by agent. */
+  private readonly jobTotals = new Map<string, number>();
+  /** The threads whose summaries were dropped since `jobCounts` last counted them, or all of them (`tallyAll`). */
+  private readonly tallyDirty = new Set<string>();
+  private tallyAll = true;
+  /** The comm threads `jobCounts` left out, and the agent records' save count it last looked for a thread turned comm or back at. */
+  private readonly tallyComm = new Set<string>();
+  private tallyRecords = -1;
   /** The agent summary with its count, the same object while neither changes, so its JSON is made once (`jsonOf`). */
   private readonly countedAgents = new WeakMap<AgentSummary, { count: number; out: AgentSummary }>();
 
   /**
    * Each registered agent's jobs that are not archived, by agent id: the rows `jobList({ agent })` holds. A hello lists only recent jobs
    * (hello-lists.ts `helloJobs`), so an agent's card reads its count from here, and an `agent` event carries it when a job comes or goes.
+   * Each thread's count stays until its summaries are dropped (`drop`), which every change of its row, its tree or a fact they read does.
+   * Until 12-05 each thread list read counted every listed thread's jobs again: about 15,000 summaries, and on live :5184 at 08:10Z a
+   * handler began 394 ms late behind 262 ms of it.
    */
   private jobCounts(): ReadonlyMap<string, number> {
-    const held = this.jobCountsHeld;
-    if (held && held.list === this.list && held.gen === this.summaryGen) return held.counts;
-    const counts = new Map<string, number>();
-    // The summaries `allSummaries({})` lists, counted without its sort: this runs after each thread list read.
-    for (const thread of this.list.values()) {
-      if (thread.archived || this.isComm(thread.id)) continue;
-      for (const job of this.agentsOf(thread)) if (!job.archived && job.kind === "job" && job.agent !== undefined) counts.set(job.agent.id, (counts.get(job.agent.id) ?? 0) + 1);
+    this.summariesFresh();
+    this.tallyAllDirty();
+    const store = this.agentRecords?.store;
+    if (store && store.version !== this.tallyRecords) {
+      this.tallyRecords = store.version;
+      // A thread turned comm or back changes what is counted with no drop of its summaries.
+      for (const id of this.jobTally.keys()) if (this.isComm(id)) this.tallyDirty.add(id);
+      for (const id of this.tallyComm) if (!this.isComm(id)) this.tallyDirty.add(id);
     }
-    this.jobCountsHeld = { list: this.list, gen: this.summaryGen, counts };
-    return counts;
+    // A build below may drop another thread's summaries, or all of them (`dropAll`), which come into the set and are counted in this loop.
+    for (const id of this.tallyDirty) {
+      this.tallyAllDirty();
+      this.tallyDirty.delete(id);
+      for (const [agent, n] of this.jobTally.get(id) ?? []) {
+        const left = this.jobTotals.get(agent)! - n;
+        if (left) this.jobTotals.set(agent, left);
+        else this.jobTotals.delete(agent);
+      }
+      this.jobTally.delete(id);
+      this.tallyComm.delete(id);
+      const thread = this.list.get(id);
+      if (!thread || thread.archived) continue;
+      if (this.isComm(id)) {
+        this.tallyComm.add(id);
+        continue;
+      }
+      // The summaries `allSummaries({})` lists.
+      let counts: Map<string, number> | undefined;
+      for (const job of this.agentsOf(thread)) {
+        if (job.archived || job.kind !== "job" || job.agent === undefined) continue;
+        counts ??= new Map();
+        counts.set(job.agent.id, (counts.get(job.agent.id) ?? 0) + 1);
+      }
+      if (!counts) continue;
+      this.jobTally.set(id, counts);
+      for (const [agent, n] of counts) this.jobTotals.set(agent, (this.jobTotals.get(agent) ?? 0) + n);
+    }
+    return this.jobTotals;
+  }
+
+  private tallyAllDirty(): void {
+    if (!this.tallyAll) return;
+    this.tallyAll = false;
+    for (const id of this.list.keys()) this.tallyDirty.add(id);
+    for (const id of this.jobTally.keys()) this.tallyDirty.add(id);
   }
 
   private withJobCount(agent: AgentSummary): AgentSummary {
@@ -918,7 +962,8 @@ export class Threads {
     if (hit?.row === row) return hit.out;
     this.rebuilt.add(row.id);
     this.summariesMoved = true;
-    this.summaryGen++;
+    // Summaries built again from another row with no drop before count again too.
+    if (hit) this.tallyDirty.add(row.id);
     const began = performance.now();
     this.building = row.id;
     let out: AgentSummary[];
@@ -995,7 +1040,7 @@ export class Threads {
     this.convRows.delete(thread);
     this.rebuilt.add(thread);
     this.summariesMoved = true;
-    this.summaryGen++;
+    this.tallyDirty.add(thread);
   }
 
   /** Drops the summaries of each thread that read `key` (`readers`). A thread reads its keys again when its summaries are built again. */
@@ -1014,7 +1059,7 @@ export class Threads {
     for (const readers of Object.values(this.readers)) readers.clear();
     this.rebuiltAll = true;
     this.summariesMoved = true;
-    this.summaryGen++;
+    this.tallyAll = true;
   }
 
   /**
