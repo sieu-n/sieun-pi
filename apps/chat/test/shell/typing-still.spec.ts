@@ -28,25 +28,39 @@ const endless = (page: Page) =>
 
 test("the endless animations hold still while he types and move again after his last key", async ({ page, request }) => {
   const word = Math.random().toString(36).slice(2, 8);
-  const room = (await (await request.post("/api/rooms", { data: { kind: "channel", name: `still-${word}`, members: [], test: true } })).json()) as { id: string };
-  for (const n of [1, 2, 3]) expect((await request.post(`/api/c/${room.id}/send`, { data: { text: `post ${n} of ${word}`, requestId: crypto.randomUUID() } })).ok()).toBe(true);
-  await page.goto(`/#/c/${room.id}`);
-  await expect(page.getByTestId("timeline").first()).toBeVisible({ timeout: 15_000 });
-  // The fixture's AI harness VP works, so its sidebar rows show the hopping dots.
-  await expect(page.locator("[data-sidebar-row][data-working]").first()).toBeInViewport();
-  expect(await endless(page), "endless animations running before a key").toBeGreaterThan(0);
+  // The spec's own room, where a fixture agent works. The seeded working rows, #pi-cutover and the AI harness VP's DM, are shared: in the
+  // daily run of 12-05 sidebar-sections.spec.ts had folded Channels, Direct messages and a section holding #pi-cutover on the fixture's one
+  // sidebar layout, and a folded section hides a read row. The open room's row shows in a folded section too. A test room's row gets no
+  // live working state, so this is a real channel, archived at the end as sidebar.spec.ts does with its own.
+  const room = (await (await request.post("/api/rooms", { data: { kind: "channel", name: `still-${word}`, members: ["ag_crawler-vp"] } })).json()) as { id: string };
+  try {
+    // The fixture's member answers "slow" one word a second for about a minute, which keeps the row's dots hopping through the spec.
+    for (const text of [`post 1 of ${word}`, `post 2 of ${word}`, `slow post 3 of ${word}`]) {
+      expect((await request.post(`/api/c/${room.id}/send`, { data: { text, requestId: crypto.randomUUID() } })).ok()).toBe(true);
+    }
+    await page.goto(`/#/c/${room.id}`);
+    await expect(page.getByTestId("timeline").first()).toBeVisible({ timeout: 15_000 });
+    // Channels other spec files make sort above the row and can push it below the sidebar's fold, where its dots hold still.
+    const row = page.locator(`[data-sidebar-row][href="#/c/${room.id}"]`);
+    await expect(row).toHaveAttribute("data-working", "true");
+    await row.evaluate((one) => one.scrollIntoView({ block: "center" }));
+    await expect(row).toBeInViewport();
+    await expect.poll(() => endless(page), { message: "endless animations running before a key" }).toBeGreaterThan(0);
 
-  await page.getByTestId("composer-input").first().click();
-  const keys = 20;
-  let still = -1;
-  const events = await traceWhile(page, async () => {
-    await page.keyboard.type("x".repeat(keys), { delay: 100 });
-    still = await endless(page);
-  });
-  expect(still, "endless animations running while he types").toBe(0);
-  // 2 s of hopping dots draw about 120 frames. Still, each key draws one and the text caret a few more.
-  const frames = events.filter((e) => e.name === "DrawFrame" && e.ph !== "e").length;
-  expect(frames, `frames drawn over ${keys} keys in 2 s`).toBeLessThan(keys * 2);
+    await page.getByTestId("composer-input").first().click();
+    const keys = 20;
+    let still = -1;
+    const events = await traceWhile(page, async () => {
+      await page.keyboard.type("x".repeat(keys), { delay: 100 });
+      still = await endless(page);
+    });
+    expect(still, "endless animations running while he types").toBe(0);
+    // 2 s of hopping dots draw about 120 frames. Still, each key draws one and the text caret a few more.
+    const frames = events.filter((e) => e.name === "DrawFrame" && e.ph !== "e").length;
+    expect(frames, `frames drawn over ${keys} keys in 2 s`).toBeLessThan(keys * 2);
 
-  await expect.poll(() => endless(page), { message: "endless animations running again after his last key", timeout: 5_000 }).toBeGreaterThan(0);
+    await expect.poll(() => endless(page), { message: "endless animations running again after his last key", timeout: 5_000 }).toBeGreaterThan(0);
+  } finally {
+    await request.patch(`/api/rooms/${room.id}`, { data: { archived: true } });
+  }
 });
