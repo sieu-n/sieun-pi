@@ -7,7 +7,6 @@ description: Use at session start, for every artifact you write, to record or lo
 
 The wiki is our work written down as notes that must be true today.
 Query it before you re-derive a fact from code, and write what you learn back to it.
-After The rules and The kernel module, this file has the sections The page format, Query, Reference map and Validation.
 
 One wiki serves every box at `https://us-metal02-dev.tail0c093d.ts.net:5184/wiki/<path>`.
 Agents on every box, the Mac too, read and write pages only through the API, because a file written straight into a folder skips the gates, the index and the backup.
@@ -78,7 +77,7 @@ Open `references/module.md` when a call answers something this list does not exp
 
 ## The page format
 
-1. Every page reads as an onboarding doc for a new teammate, with its diagrams and tables first, paragraphs of one or two short sentences under sentence-case headings, file paths and commit ids in a refs table at the end, and a numbered list only for steps in order (c235, c247, c248). On a page under `apps/`, `domains/`, `projects/` or `experiments/` a refs row names a code spot, and a row that only lists commits or staging lands goes on the session page, because agent factory's leftover audit flags it.
+1. Every page reads as an onboarding doc for a new teammate, with its diagrams and tables first, paragraphs of one or two short sentences under sentence-case headings, file paths and commit ids in a refs table at the end, and a numbered list only for steps in order (c235, c247, c248). On a core page a refs row names a code spot, and a list of commits or staging lands goes on the session page.
 2. A curated page under `apps/` or `domains/` holds only the layers a reader can check, in about 800 words, and the long write-up stays on a page in the writer's session folder (c243, section "Pages under apps/ and domains/" of `references/writing.md`).
 3. A page sets `"doc_kind"` in its header, and the five documentation kinds `start`, `tutorial`, `how-to`, `reference` and `explanation` add the section rules of "Documentation pages" in `references/writing.md` (p174).
 4. A subagent writes every page, one page per subagent, and the parent reviews it.
