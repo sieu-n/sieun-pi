@@ -64,6 +64,8 @@ test("Cmd K in a job thread the hello left out offers Search in its name, and th
   try {
     await page.keyboard.press(`${mod}+k`);
     const palette = page.locator("[data-search-palette]");
+    // The palette is a chunk of its own (lib/shell/lazy-pages.svelte.ts), which at box load lands seconds after the press.
+    await palette.getByRole("combobox").waitFor({ state: "attached" });
     await expect(palette.getByRole("combobox")).toBeFocused();
     await palette.getByRole("combobox").fill("relay");
     await expect(palette.getByRole("option", { name: `Search in ${older.name}` })).toBeVisible({ timeout: 20_000 });
