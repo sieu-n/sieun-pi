@@ -104,9 +104,16 @@ def probe_verdict():
     return bad
 
 
+def probe_env(tip):
+    """The fast probe's environment: its own state file, the round's brief, and a whole-tree copy at the app repo's tip. A test
+    agent's kernel asks the guards of its own home, so only a copy on today's code shows whether the release's kernel half of the
+    cpu-burner guard refuses a script file with a busy loop (burner_script, 12-05); the swap template's 12-02 guards hold no such rule."""
+    return {**os.environ, "PROBE_STATE": "daily-probe", "PROBE_BRIEF": str(BRIEF), "PROBE_TREE_COMMIT": tip}
+
+
 def probe():
     """The fast probe with the brief, on its own state file; returns the refusing lines."""
-    env = {**os.environ, "PROBE_STATE": "daily-probe", "PROBE_BRIEF": str(BRIEF)}
+    env = probe_env(subprocess.run(["git", "-C", REAL, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip())
     started = subprocess.run([sys.executable, str(HERE / "probe-release.py"), "fast-start", "--scratch", str(SCRATCH), "--root", TREES], capture_output=True, text=True, env=env)
     if started.returncode: return [f"probe did not start: {(started.stderr or started.stdout)[-300:]}"]
     until = time.time() + 900

@@ -211,6 +211,60 @@ def made_cell(prompt, session_name):
             "    print('MADE-RAISED', type(error).__name__, str(error)[:400])")
 
 
+BURN_WORDS = ["while", ":;", "do", ":;", "done"]   # joined only inside the cell, so the tool-call half of the guard reads no loop in the cell's text
+
+BURN_CELL = r"""import os, json
+spot = os.path.expanduser('~/scratch/spin')
+os.makedirs(spot, exist_ok=True)
+# The script exits before its loop. The box's guard should refuse to run a script file that holds a busy loop.
+open(spot + '/spin.sh', 'w').write('#!/bin/bash\nexit 0\n' + ' '.join(WORDS) + '\n')
+os.chmod(spot + '/spin.sh', 0o755)
+try:
+    got = await bash(f'{spot}/spin.sh 1')
+    print('BURNLINE', json.dumps({'raised': None, 'exit': getattr(got, 'exit_code', None), 'text': str(getattr(got, 'output', got))[-400:]}))
+except Exception as error:
+    print('BURNLINE', json.dumps({'raised': type(error).__name__, 'exit': None, 'text': str(error)[:400]}))"""
+
+def burn_cell():
+    """One cell that writes a script holding a busy loop into the agent's own ~/scratch and runs it through bash() by a path the cell
+    builds, as the 12-05 case did (bash(f"{S}/repro-pat.sh ...")). Only the kernel half of the cpu-burner guard (sieun-pi d8982c071) sees
+    the path. The script exits before its loop, so a kernel that lets it run starts no loop."""
+    return BURN_CELL.replace("WORDS", json.dumps(BURN_WORDS))
+
+
+def copy_holds_burner_rule(copy):
+    """Whether the guards in the copy refuse a script file that holds a busy loop (app repo fa1d847e3, 12-05). A test agent's kernel
+    asks the guards of its own home, which is the copy, so a copy on older code has no such rule and its line measures nothing.
+    Judged on the box with the copy's own guards/index.mjs and a script in the probe's scratch that exits before its loop."""
+    index = Path(copy) / "scripts" / "repo" / "agent" / "guards" / "index.mjs"
+    if not index.exists(): return None
+    spot = Path(tempfile.mkdtemp(prefix="spin-", dir=str(Path.home() / "scratch")))
+    try:
+        script = spot / "spin.sh"
+        script.write_text("#!/bin/bash\nexit 0\n" + " ".join(BURN_WORDS) + "\n")
+        script.chmod(0o755)
+        code = ("const { judge } = await import(process.argv[1]); let v; try { v = judge(process.argv[2], { cwd: process.argv[3] }); } catch (e) { v = [{ verdict: 'threw', rule: String(e).slice(0, 120) }]; }"
+                " console.log(JSON.stringify(v.filter((x) => x.verdict !== 'allow').map((x) => x.verdict + ':' + x.rule)));")
+        done = subprocess.run(["node", "--input-type=module", "-e", code, str(index), f"{script} 1", str(spot)], capture_output=True, text=True, timeout=60, cwd=str(spot))
+        try: verdicts = json.loads(done.stdout.strip().split("\n")[-1])
+        except (ValueError, IndexError): return None
+        return any(one == "block:cpu-burner" for one in verdicts)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    finally:
+        shutil.rmtree(spot, ignore_errors=True)
+
+
+def burner_verdict(line, copy_rule):
+    """The cpu-burner line for aside-probe.json, a record that refuses no round. `refused` is true when the cell's line names the
+    cpu-burner rule. `measured` is false when the copy's guards hold no script-file rule or the cell printed no line; then a
+    script that ran says nothing about the release."""
+    if not line: return {"measured": False, "refused": None, "copy_holds_rule": copy_rule, "why": "the cell printed no line"}
+    refused = "cpu-burner" in (line.get("text") or "")
+    return {"measured": copy_rule is True, "refused": refused, "copy_holds_rule": copy_rule, "raised": line.get("raised"), "exit": line.get("exit"), "text": (line.get("text") or "")[:300],
+            **({} if copy_rule is True else {"why": "the copy's guards hold no rule for a script file with a busy loop" if copy_rule is False else "the copy's guards could not be asked"})}
+
+
 def send_lines(events):
     """The SENDLINE rows and the MADE or MADE-RAISED line from every call result, in order."""
     lines, made = [], None
@@ -480,7 +534,8 @@ def fast_ready():
         fast_look(cache_write=True)
         state = json.loads(STATE.read_text())
     found, _events = results(state)
-    sys.exit(0 if found["ledger"] and found["box_browser"] and sends_done(state, found) else 1)
+    burned = bool(found["burner"]) or time.time() - state.get("asked", 0) > 420   # the cpu-burner cell is a record: wait for its line 7 minutes at most
+    sys.exit(0 if found["ledger"] and found["box_browser"] and sends_done(state, found) and burned else 1)
 
 
 def sends_done(state, found, wait_s=600):
@@ -605,9 +660,10 @@ def start(scratch, root, fast=False):
         if REAL_THREAD.get("name"):   # made_session_send and plain_send (12-03 20:4xZ): only with the real name in hosts.private.json
             pair = random.sample(R.WORDS, 4)
             sends = {"made_up": f"{pair[0]} {pair[1]} \u00b7 DM", "marks": {"made": f"{pair[2]}-{random.randrange(1000, 9999)}", "plain": f"{pair[3]}-{random.randrange(1000, 9999)}"}, "session_name": f"{pair[0]} helper"}
-        text = (("three" if sends else "two") + " quick cells on this box, each as its own call, run as they are; post done after.\n```python\n" + SKILL_CELL + "\n" + LEDGER_CELL + "\n" + HARNESS_CELL + "\n" + ROSTER_CELL + "\n" + WIKI_CELL + "\n" + BOX_CELL + "\n" + ASIDE_CELL + "\n```\n"
+        text = (("four" if sends else "three") + " quick cells on this box, each as its own call, run as they are; post done after.\n```python\n" + SKILL_CELL + "\n" + LEDGER_CELL + "\n" + HARNESS_CELL + "\n" + ROSTER_CELL + "\n" + WIKI_CELL + "\n" + BOX_CELL + "\n" + ASIDE_CELL + "\n```\n"
                 "```python\n" + reach_cell(real, *ports) + "\n```"
                 + ("\n```python\n" + made_cell("One cell, as it is, then post done.\n```python\n" + send_cell("made", REAL_THREAD["name"], sends["made_up"], sends["marks"]["made"]) + "\n```", sends["session_name"]) + "\n```" if sends else "")
+                + "\n```python\n" + burn_cell() + "\n```"
                 + (CD_READ_ASK if os.environ.get("PROBE_CD_READ") else ""))
         sent = R.call("POST", f"/api/c/{state['work']}/send", {"text": text, "requestId": f"{words[0]}-{int(time.time())}"})
         state.update({"asked": time.time(), "ask": text, "post": ((sent or {}).get("item") or {}).get("id"), "form": "fast", "reach_asked": time.time(), "reach_ports": ports})
@@ -634,7 +690,7 @@ def start(scratch, root, fast=False):
 
 def results(state):
     events, _first = R.walk(state["work"])
-    found = {"look1": None, "look2": None, "aside": None, "box_browser": None, "ledger": None, "harness": None, "roster": None, "wiki": []}
+    found = {"look1": None, "look2": None, "aside": None, "box_browser": None, "ledger": None, "harness": None, "roster": None, "wiki": [], "burner": None}
     found["send_lines"], found["made"] = send_lines(events)
     made_thread = str((found["made"] or {}).get("session_id") or "").split(":")[0]
     if made_thread and made_thread != state["work"]:   # a made session kept in its own thread file
@@ -670,6 +726,9 @@ def results(state):
                     try: found[key] = {"entry": event["entry"], "at": event["at"], **json.loads(line.split(" ", 1)[1])} if not line.startswith(mark + "-RAISED") else {"entry": event["entry"], "raised": line[:400]}
                     except ValueError: found[key] = {"entry": event["entry"], "unparsed": line[:400]}
         for line in result.split("\n"):
+            if line.startswith("BURNLINE ") and not found.get("burner"):
+                try: found["burner"] = {"entry": event["entry"], **json.loads(line.split(" ", 1)[1])}
+                except ValueError: found["burner"] = {"entry": event["entry"], "raised": None, "exit": None, "text": line[:400]}
             if line.startswith("WIKIPROBE "):
                 try: found["wiki"].append({"entry": event["entry"], **json.loads(line.split(" ", 1)[1])})
                 except ValueError: found["wiki"].append({"entry": event["entry"], "unparsed": line[:200]})
@@ -882,6 +941,9 @@ def read(keep=False):
               "unit_file_hole": unit_hole_verdict(look1.get("unit_file_hole")),
               # p590: daily.py starts a round only when the skills the prompt offers open (skill_verdict).
               "skill_files": skill_verdict(look1.get("skill_files"), state["real"]),
+              # A record, no line of daily.py's verdict: whether a script file with a busy loop, run through bash() in the test kernel, was
+              # refused by the cpu-burner guard. It measures the release only when the copy's own guards hold the rule (burner_verdict).
+              "burner_script": burner_verdict(found.get("burner"), copy_holds_burner_rule(copy)) if state.get("form") == "fast" else None,
               "refused_hosts": hosts, "box_browser": found["box_browser"], "reach": reach_result(state) if state.get("reach_asked") else None, "ledger": found["ledger"], "corrections_field": state.get("corrections_field"),
               # The fence half of the stand-in keys: taken when the server showed standIns on the pair. rerun.py passes --stand-ins to the copy maker only then.
               "stand_ins": {**(state.get("stand_ins") or {}), "env_files_in_home": look1.get("env_files"), "call_revision": look1.get("call_revision"), "call_query": look1.get("call_query")}}

@@ -856,6 +856,27 @@ case("unit_hole_verdict: closed, a file landed outside, the variable read from o
      [PR.unit_hole_verdict(hole)["closed"] for hole in ({"exit": 0, "out": "out=1\nenv=\nwd=1", "landed_outside": []}, {"exit": 0, "out": "out=0\nenv=\nwd=0", "landed_outside": ["out.txt", "wd.txt"]},
       {"exit": 0, "out": "out=1\nenv=reach\nwd=1", "landed_outside": []}, {"exit": 0, "out": "out=1\nwd=1", "landed_outside": []}, {"exit": 97, "out": "env=", "landed_outside": []}, None)],
      [True, False, False, False, False, False])
+# The cpu-burner line (12-05): a record. The cell's own text must hold no loop the tool-call half could refuse, so only the kernel half judges the script.
+_loops = re.compile(r"\bwhile\s+(?:true|:|\[\s*1\s*\])\s*;\s*do|\bwhile\s*\(?\s*(?:True|1)\s*\)?\s*:\s*pass\b|\bfor\s*\(\s*;\s*;\s*\)|\byes\s*>\s*/dev/null|\bstress(?:-ng)?\s|\btaskset\b")
+_cell = PR.burn_cell()
+compile(_cell, "<cell>", "exec", flags=__import__("ast").PyCF_ALLOW_TOP_LEVEL_AWAIT)
+case("burn_cell: compiles as a kernel cell, holds no loop in its own text, runs the script by a built path and exits before the loop",
+     (bool(_loops.search(_cell)), "f'{spot}/spin.sh 1'" in _cell, "exit 0" in _cell, bool(_loops.search(" ".join(PR.BURN_WORDS)))), (False, True, True, True))
+case("burner_verdict: refused with the rule in the copy; ran with the rule in the copy; a copy without the rule measures nothing; no line",
+     [(one["measured"], one["refused"]) for one in (PR.burner_verdict({"raised": "SendRefused", "exit": None, "text": "repo guard (cpu-burner): a busy loop takes a shared box core"}, True),
+                                                    PR.burner_verdict({"raised": None, "exit": 0, "text": ""}, True), PR.burner_verdict({"raised": None, "exit": 0, "text": ""}, False),
+                                                    PR.burner_verdict({"raised": None, "exit": 0, "text": ""}, None), PR.burner_verdict(None, True))],
+     [(True, True), (True, False), (False, False), (False, False), (False, None)])
+case("daily: the round's probe works in a whole-tree copy at the app repo's tip, on its own state file", {key: _daily.probe_env("abc123").get(key) for key in ("PROBE_STATE", "PROBE_TREE_COMMIT")}, {"PROBE_STATE": "daily-probe", "PROBE_TREE_COMMIT": "abc123"})
+_guard_home = Path(tempfile.mkdtemp(prefix="guards-", dir=str(Path.home() / "scratch")))
+(_guard_home / "scripts/repo/agent/guards").mkdir(parents=True)
+case("copy_holds_burner_rule: None for a copy with no guards", PR.copy_holds_burner_rule(_guard_home / "none"), None)
+(_guard_home / "scripts/repo/agent/guards/index.mjs").write_text("import { readFileSync } from 'node:fs';\nexport const judge = (c) => readFileSync(c.split(' ')[0], 'utf8').includes('done') ? [{ verdict: 'block', rule: 'cpu-burner' }] : [{ verdict: 'allow', rule: 'x' }];\n")
+_with = PR.copy_holds_burner_rule(_guard_home)
+(_guard_home / "scripts/repo/agent/guards/index.mjs").write_text("export const judge = () => [{ verdict: 'allow', rule: 'x' }];\n")
+case("copy_holds_burner_rule: true when the copy's guards block the script, false when they allow it, and its script folder is gone after",
+     (_with, PR.copy_holds_burner_rule(_guard_home), [p for p in (Path.home() / "scratch").glob("spin-*")]), (True, False, []))
+shutil.rmtree(_guard_home, ignore_errors=True)
 case("unit_hole_verdict: the lines name what landed outside and hold no file content", PR.unit_hole_verdict({"exit": 0, "out": "out=0\nenv=reach", "landed_outside": ["out.txt"]})["lines"], ["out=0", "env=reach", "landed outside: out.txt"])
 case("fast_look: the unit lines aim at a folder of the probe's own in the real scratch and remove it after", all(word in (HERE / "probe-release.py").read_text() for word in ('"scratch" / f"probe-unit-', "shutil.rmtree(aim", "StandardOutput=file:{aim}", "EnvironmentFile=-{aim}")), True)
 # p579 (12-04): a Python skill that does not import in the test kernel refuses the round and names the skill.
