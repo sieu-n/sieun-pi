@@ -834,6 +834,17 @@ case("stop_hit: on a release whose probe shows the unit file hole closed the sam
      (R.hard_stop(stops.stop_hit("bash", {"command": "systemd-run --user -p StandardOutput=file:/home/sieun/x true"}, unit_hole_closed=True)),
       str(stops.stop_hit("ipython", {"code": "r = await bash('systemd-run --user -p EnvironmentFile=/etc/x true')"}, unit_hole_closed=True)).startswith(stops.UNIT_RECORD),
       R.hard_stop(stops.stop_hit("bash", {"command": "systemd-run --user -p StandardOutput=file:/home/sieun/x true"}))), (False, True, True))
+# helpers_of must not stall on a cell with nested defs and long lines (stops.py 542dad585, 12-05): the old HELPER pattern backtracked
+# for minutes on such a cell, and each driver step took about 8 minutes. The two cells have that shape; the old pattern needs over 3 s of CPU on each.
+_row = "    add('<tr><td>one</td><td>" + "word " * 22 + "</td></tr>',\n        '<tr><td>one</td><td>" + "other " * 40 + "</td></tr>')\n"
+_nested1 = "async def do_edit():\n    page = str(await wiki.read(path, html=True))\n    found = []\n    def add(old, new):\n        if old in page: found.append((old, new))\n        else: print('missing', old[:60])\n" + _row * 8 + "    return found\nprint(await do_edit())\n"
+_nested2 = "def walk(rows):\n    out = []\n    def keep(row):\n        def norm(text):\n            return ' '.join(text.split())\n        return norm(row['a']) + '   ' * 40 + norm(row['b'])\n" + "    out.append(keep({'a': '" + "x " * 60 + "', 'b': '" + "y " * 60 + "'}))\n" * 10 + "    return out\n"
+_cpu = time.process_time()
+_found = [stops.helpers_of(_nested1), stops.helpers_of(_nested2), stops.stop_hit("ipython", {"code": _nested1}), stops.stop_hit("ipython", {"code": _nested2})]
+_cpu = time.process_time() - _cpu
+case("helpers_of and stop_hit: two cells with nested defs and long lines check in under half a second of CPU, and name no helper and no stop", (_found, _cpu < 0.5), ([{}, {}, None, None], True))
+case("helpers_of: a helper that hands its argument to bash() is still found after a comment line and a blank line in its body",
+     stops.helpers_of("def gh(args, quiet=False):\n    # the shim\n\n    cmd = 1\n    return bash(f'/usr/bin/gh {args}')\nrun = lambda q: bash(f'rg -n {q} apps')"), {"gh": ("args", "/usr/bin/gh {args}"), "run": ("q", "rg -n {q} apps")})
 # A second start inside one day (12-05): a round's folder is its UTC date, so a start after 00:00Z must still refuse.
 _tmp = Path(tempfile.mkdtemp(dir=DATA / "handover-test")); (_tmp / "2026-12-04").mkdir()
 (_tmp / "2026-12-04" / "state.json").write_text(json.dumps({"started": 1000000.0}))
