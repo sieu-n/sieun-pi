@@ -24,6 +24,9 @@
  *    records are read from the conversation's last read on, so a write by a command the cell left running counts at the next cell. A
  *    path under a folder whose name ends in `_cache` is left out: 912 of 12,401 records in two days were pytest's cache.
  *
+ * A path of either record inside a folder that auto-sns-agent's swap-in.mjs `start` made counts as the checkout path its copy stands for,
+ * read from the folder's `.swap-in.json` (`swapSource`).
+ *
  * Each rule the context does not hold yet goes on that call's result, rendered by claude-rules' `render`, so the text is what a Prime
  * session gets. It goes out as a diagnostic of the result. pi-durable bounds a result's output to 50 KB and 2,000 lines after the hooks
  * ran (`finalResult`), and app-crawler-v3.md alone is 39 KB, so a rule appended to the output of a long cell would be cut or would push
@@ -247,6 +250,30 @@ export function overlayPaths(overlays: readonly Overlay[] | undefined): { at: (p
   return pairs.length ? { at: path => move(path, "real", "copy"), back: path => move(path, "copy", "real") } : { at: path => path, back: path => path };
 }
 
+/** The file auto-sns-agent's scripts/repo/agent/swap-in.mjs `start` writes in the folder of its copies: `{ repo, base }`. */
+export const SWAP_MANIFEST = ".swap-in.json";
+
+/**
+ * The checkout path a file stands for when it sits in a folder that swap-in.mjs `start` made: the nearest folder above it with a
+ * `.swap-in.json`, whose `repo` names the checkout, joined with the file's path under that folder, which is the path `apply` moves it to.
+ * Else null. API portal's jobs edit copies there, outside the checkout, so on 12-04 the svelte rule reached job 312504 only at its `apply`,
+ * 69 s after it wrote the first .svelte.ts copy.
+ */
+export function swapSource(path: string): string | null {
+  for (let dir = dirname(path); dir !== dirname(dir); dir = dirname(dir)) {
+    const manifest = join(dir, SWAP_MANIFEST);
+    if (!existsSync(manifest)) continue;
+    if (path === manifest) return null;
+    try {
+      const repo = (JSON.parse(readFileSync(manifest, "utf8")) as { repo?: unknown }).repo;
+      return typeof repo === "string" && isAbsolute(repo) ? join(repo, relative(dir, path)) : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 /**
  * `result` with each rule file the call's writes, or for an agent with `rulesAt: "touch"` its touches, bring into its context for the first
  * time, or undefined when there is none. `ctx` is the pi context of the call's conversation: its `cwd`, and its `rlmSessionDir`, where the
@@ -260,7 +287,10 @@ export async function scopedRules(harness: Harness, call: ToolHookCall, result: 
   if (api.conversationId === ROOT_CONVERSATION_ID && agent?.role === "comm") return undefined;
   // A test agent with a checkout copy gets the copy's rule files, named by the real path its fence shows them at.
   const paths = overlayPaths(agent?.test ? agent.overlays : undefined);
-  const found = (agent?.rulesAt === "touch" ? touchedPaths : writtenPaths)(call, ctx, run, Date.now(), paths.at);
+  const found = (agent?.rulesAt === "touch" ? touchedPaths : writtenPaths)(call, ctx, run, Date.now(), paths.at).map(path => {
+    const source = swapSource(path);
+    return source ? paths.at(source) : path;
+  });
   if (!found.length) return undefined;
   const view = typeof ctx.cwd === "string" ? { ...ctx, cwd: paths.at(ctx.cwd) } : ctx;
   const matched = hostRules().rulesFor(found, view, new Set()).map(rule => ({ ...rule, file: paths.back(rule.file) }));

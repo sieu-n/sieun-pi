@@ -203,6 +203,25 @@ test("a shell command that writes a new file it names, with no touch before, loa
   await t.harness.close(context);
 });
 
+test("a write to a swap-in copy outside the checkout carries the rule of the checkout path the copy stands for, read from the folder's .swap-in.json", async () => {
+  const cwd = repo("swap");
+  const swap = join(dir, "scratch-swap", "swap");
+  mkdirSync(join(swap, "src"), { recursive: true });
+  writeFileSync(join(swap, ".swap-in.json"), `${JSON.stringify({ repo: cwd, base: { "src/a.ts": "0".repeat(40) } }, null, 1)}\n`);
+  writeFileSync(join(swap, "src/a.ts"), "export const a = 1;\n");
+  const loose = join(dir, "scratch-swap", "loose", "src");
+  mkdirSync(loose, { recursive: true });
+  const t = await thread("5c0ed000-0000-4000-8000-0000000000c1", cwd, [
+    () => call("write", { path: join(loose, "a.ts"), content: "export const a = 3;\n" }),
+    () => round(edit(join(swap, "src/a.ts"), "a = 1", "a = 2")),
+  ]);
+  const out = await t.ask("go");
+  assert.ok(!out[0]!.text.includes(join(cwd, ".claude/rules")), `a folder with no .swap-in.json stands for no checkout: ${out[0]!.text}`);
+  assert.ok(out[1]!.text.includes(ruleText(cwd, "ts.md", "src/**/*.ts", "Use strict types.")) && !out[1]!.isError, out[1]!.text);
+  assert.ok((await t.held()).includes("ts.md"));
+  await t.harness.close(context);
+});
+
 test("two calls of one round that write under the same rule carry it once between them", async () => {
   const cwd = repo("round");
   const t = await thread("5c0ed000-0000-4000-8000-0000000000a2", cwd, [
