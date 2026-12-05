@@ -1,16 +1,15 @@
 import { expect, test } from "@playwright/test";
+import { fakeLive } from "../fake-live.ts";
 
 test("in a narrow pane a toast spans the pane on one or two lines, centered", async ({ page }) => {
   await page.setViewportSize({ width: 420, height: 900 });
   // The server names its web build in the live socket's hello (stores.svelte.ts); another name than this page's reads as a new release.
-  await page.routeWebSocket(/\/api\/live/, ws => {
-    const server = ws.connectToServer();
-    ws.onMessage(message => server.send(message));
-    server.onMessage(message => {
-      const event = typeof message === "string" ? (JSON.parse(message) as { type?: string; me?: { web?: string } }) : null;
-      if (event?.type === "hello" && event.me) ws.send(JSON.stringify({ ...event, me: { ...event.me, web: "/assets/index-next.js" } }));
-      else ws.send(message);
-    });
+  await fakeLive(page, {
+    fromServer: text => {
+      if (!text.startsWith('{"type":"hello"')) return text;
+      const event = JSON.parse(text) as { me?: { web?: string } };
+      return event.me ? JSON.stringify({ ...event, me: { ...event.me, web: "/assets/index-next.js" } }) : text;
+    },
   });
   await page.goto("/#/settings/usage");
   const toast = page.getByRole("region", { name: "Notifications" }).locator(".toast").filter({ hasText: "A new version of the chat is out" });
