@@ -1,6 +1,6 @@
 ---
 name: wiki
-description: Use at session start, for every artifact you write, to record or look up project knowledge, and before you write or move a page into apps/, domains/, projects/ or experiments/. The pre-imported `wiki` module opens your job's workspace folder and reads and writes wiki pages through :5184, plus the rules for session folders and curated pages.
+description: Use at session start, for every artifact you write, to record or look up project knowledge, and before you write or move a page into apps/, domains/, projects/ or experiments/. Before you plan a new page for a fact about a system, find the page that already covers it with wiki.search and put the fact there. The pre-imported `wiki` module opens your job's folder and reads and writes pages through :5184.
 ---
 
 # Wiki
@@ -36,7 +36,7 @@ This list is the single source for these rules.
 11. Query through the API instead of raw file reads, cite the pages you used, and put a fact the wiki lacked on the current page that should hold it, or start that page when none exists.
 12. Write pages as HTML (`<!--wiki {json}-->`, one `<h1>`, `<wiki-tldr>`, or an intro `<p>` on a documentation page) per `references/page-authoring.md`, and always set `description`.
 13. Never edit `@code/` (the read-only repo mirror), another agent's folder or a closed log. The one exception is a wiki tidy duty that moves a leftover out of the core wiki into its writer's `agents/<agent>/notes/`.
-14. Every wiki path starts at the content root, such as `sessions/...`, `agents/...` or `apps/...`, and the API answers 400 to a path that starts with a disk prefix such as `content/` or the old repo folder.
+14. Every wiki path starts at the content root, such as `sessions/...`, `agents/...` or `apps/...`, and the API answers 400 to a path with a disk prefix such as `content/`.
 15. Mask a raw `ps` capture or any command output before you save it, because app command lines carry keys, and the page API refuses a page that betterleaks flags.
 16. Close with `wiki.close(outcome, ...)`, which needs `graduated_to`, `gaps_created` or `no_durable_knowledge`, and a closed folder answers 403 to every write except `supersede`.
 17. A curated page links a workspace log (`index.html`), a page it graduated or a page in an agent's `agents/<agent>/notes/`, never another file in a folder, so move a fact you need from such a file into the page and link the log. The prose lint rule `session-link` refuses such a link into `sessions/`, and `job-folder-link` warns on one into a job folder and names its log.
