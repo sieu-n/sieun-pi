@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { fakeLive } from "../fake-live.ts";
 import { conversation, open, tag } from "./helpers";
 
 /**
@@ -89,7 +90,7 @@ test(`a turn of ${STEPS} steps in an open work thread brings and writes each ste
   // to 4.4 times the turn at its end, against 14 times before at 50 steps and 83 to 100 times at 200.
   expect(wroteBytes, summary).toBeLessThanOrEqual(size * 6);
 
-  // A reload whose read of the thread hangs and whose socket brings nothing draws the turn from what was written, every step of it.
+  // A reload whose read of the thread hangs and whose socket never opens draws the turn from what was written, every step of it.
   let release = (): void => undefined;
   const gate = new Promise<void>((resolve) => (release = resolve));
   await page.route(new RegExp(`/api/c/${thread}(/items)?(\\?.*)?$`), async (route) => {
@@ -97,7 +98,7 @@ test(`a turn of ${STEPS} steps in an open work thread brings and writes each ste
     await gate;
     await route.fallback();
   });
-  await page.routeWebSocket(/\/api\/live/, () => undefined);
+  await fakeLive(page, { shut: true });
   await page.reload();
   const kept = conversation(page).locator("[data-steps] > button").last();
   await expect(kept).toContainText(`· ${(turn.steps ?? []).length} steps`);
