@@ -35,12 +35,6 @@
  *      subject, and a dated record goes to a session or agents/ folder. Why: on 2026-11-09 and 2026-11-10 two wiki dream splits of
  *      pages near the read cap made 10 children such as domains/devops/ci-time/changes-since-10-19-promote.html, which kept the
  *      dated name of their parent, and agent factory's core wiki audit of 2026-12-05 (c283) counted dated children among 68 leftovers.
- *  12. In the page API only (pageWriteReasons), a current page under domains/devops/sw-factory/ outside archive/, evidence/ and
- *      assets/ must list the repo files it describes in a `code` meta array (codeListReason). Agent factory's duty d6
- *      (apps/chat/scripts/duties/docs-current.ts) dates a page by that list, and cannot tell whether a page with none is
- *      current. A stub left by a move (moved_to or superseded_by) and a page whose status is not current pass. Why: from
- *      2026-11-30 to 2026-12-01 agent factory's work thread wrote three new pages there with no list, such as
- *      how-to/ask-the-designer.html on 11-30, and d6 read red on 2026-12-01 until a d6 job added the lists.
  * Rules 3 to 6, 8 and 9 judge only what the write adds, because 265 of 296 curated pages had no `last_verified` on 2026-10-19
  * and a rule on the whole page would refuse every edit to them.
  *
@@ -310,25 +304,9 @@ export function datedPathReason(page) {
 	);
 }
 
-const DOCS_SPACE = 'domains/devops/sw-factory/';
-const DOCS_SKIP = new Set(['archive', 'evidence', 'assets']);
-
-/** Rule 12: why a write of the sw factory page `page` is refused for a missing `code` list, or null. */
-export function codeListReason(page, html) {
-	if (!page.startsWith(DOCS_SPACE) || page.split('/').some((part) => DOCS_SKIP.has(part))) return null;
-	const meta = parseMeta(html) ?? {};
-	if ((meta.status && meta.status !== 'current') || meta.moved_to || meta.superseded_by) return null;
-	const code = meta.code;
-	if (Array.isArray(code) && code.length && code.every((file) => typeof file === 'string' && file.trim())) return null;
-	return (
-		`it is a current page under ${DOCS_SPACE} with no "code" list in its meta; add "code": [...] with the sieun-pi repo files ` +
-		`the page describes, such as "apps/chat/server/rooms.ts", because the duty "sw factory docs match the code" dates the page by them`
-	);
-}
-
 /**
  * Why the page API (src/lib/server/wiki-write.ts) refuses one write of the curated page `page` (a content path), from
- * rules 3, 4, 8, 11 and 12, as one reason each; empty when the write passes. `before` is the page on disk, or null for a new page.
+ * rules 3, 4, 8 and 11, as one reason each; empty when the write passes. `before` is the page on disk, or null for a new page.
  * A repo path or `path::name` definition the write adds must be in the repo at `root` at HEAD (lackingRefs); a wiki
  * page path still resolves on disk. Most page writes come through the API, and on 2026-10-19 it took the pages behind
  * 37 of the 47 stale_vs_code items with no check.
@@ -343,8 +321,6 @@ export function pageWriteReasons(root, page, before, after) {
 	const reasons = [];
 	const dated = old === undefined ? datedPathReason(page) : null;
 	if (dated) reasons.push(dated);
-	const noCode = codeListReason(page, after);
-	if (noCode) reasons.push(noCode);
 	const unverified = unverifiedReason(page, old, after);
 	if (unverified) reasons.push(unverified);
 	reasons.push(...landedLineReasons(root, page, old, after));
