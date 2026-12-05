@@ -5,6 +5,7 @@
  * (~/work/p155-sweep/fix-skills/notes.md). Since the owner picked `tree` on 11-23, an open with no layout draws only the view.
  */
 import { expect, test, type Page } from "@playwright/test";
+import { fakeLive } from "../fake-live.ts";
 
 /** Holds every answer of `path` for `ms` before it goes on. */
 async function slow(page: Page, path: string, ms: number): Promise<void> {
@@ -96,26 +97,16 @@ test("a second open and a page load draw the kept inventory while its read is on
 });
 
 /**
- * Passes the page's live socket through to the server. The returned function closes the open socket, so the page opens a new one, and
- * resolves once the new socket's hello reached the page.
+ * Passes the page's live socket through to the server (test/fake-live.ts). The returned function closes the newest socket, so the page
+ * opens a new one, and resolves once the new socket's hello reached the page.
  */
 async function droppable(page: Page): Promise<() => Promise<void>> {
-  let close = () => {};
-  let hellos = 0;
-  await page.routeWebSocket(/\/api\/live/, ws => {
-    const server = ws.connectToServer();
-    close = () => void ws.close();
-    ws.onMessage(message => server.send(message));
-    server.onMessage(message => {
-      if (String(message).startsWith('{"type":"hello"')) hellos += 1;
-      ws.send(message);
-    });
-  });
+  const live = await fakeLive(page);
   return async () => {
-    await expect.poll(() => hellos, { timeout: 10_000 }).toBeGreaterThan(0);
-    const before = hellos;
-    close();
-    await expect.poll(() => hellos, { timeout: 10_000 }).toBeGreaterThan(before);
+    await expect.poll(() => live.hellos().length, { timeout: 10_000 }).toBeGreaterThan(0);
+    const before = live.hellos().length;
+    await live.close();
+    await expect.poll(() => live.hellos().length, { timeout: 10_000 }).toBeGreaterThan(before);
   };
 }
 
