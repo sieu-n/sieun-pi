@@ -4,7 +4,7 @@
 // its readers die more often than the rest.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CAPACITY_WINDOW_MS, type AccountHour, type DayPages, type Death, type EngageData, SATURATED_HOURS_FLOOR, deathExcessP, heldHoursOf, provenRates, report, servedDays } from "../scripts/duties/engage-reads.ts";
+import { CAPACITY_WINDOW_MS, type AccountHour, type DayPages, type Death, type EngageData, SATURATED_HOURS_FLOOR, dayCohorts, deathExcessP, heldHoursOf, provenRates, report, servedDays } from "../scripts/duties/engage-reads.ts";
 
 const at = (iso: string): number => Date.parse(iso);
 const verdict = (accountId: number, iso: string, code: string, pages24h: number): Death =>
@@ -159,4 +159,19 @@ test("a served rate no cohort of account-days really read proves nothing, so the
   const proof = provenRates(days, [], 3, served).newest;
   assert.equal(proof?.rate, 700);
   assert.ok((proof?.hiDays ?? 0) >= 3);
+});
+
+test("each day asks for the canary share of that day's fleet, so accounts lent in late on the last day do not raise the cohort (prod 12-04)", () => {
+  const hoursOf = (day: string, ids: number[], hours: number): AccountHour[] =>
+    ids.flatMap(accountId => Array.from({ length: hours }, (_, hour) => ({ day, hour, accountId, pages: 1, busy: 0, transport: 0, sends: 1 })));
+  const base = Array.from({ length: 13 }, (_, i) => i + 1);
+  const lent = Array.from({ length: 20 }, (_, i) => i + 101);
+  const hours = [...hoursOf("2026-12-03", base, 24), ...hoursOf("2026-12-04", base, 24), ...hoursOf("2026-12-04", lent, 5)];
+  const days = (["2026-12-03", "2026-12-04"] as const).flatMap(day => [
+    ...[1, 2, 3].map(accountId => ({ day, accountId, pages: 2_902 })),
+    ...base.slice(3).map(accountId => ({ day, accountId, pages: 816 })),
+    ...(day === "2026-12-04" ? lent.map(accountId => ({ day, accountId, pages: 120 })) : []),
+  ]);
+  assert.equal(provenRates(days, [], 4).newest?.rate, 816, "the share of today's 33 active accounts asks a 4th account those days never had");
+  assert.equal(provenRates(days, [], 4, days, new Set(), dayCohorts(hours)).newest?.rate, 2_902);
 });

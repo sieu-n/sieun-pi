@@ -414,6 +414,18 @@ export function massActions(verdicts: readonly Death[]): Death[][] {
 }
 
 /**
+ * Each day's canary share (canaryWant) of that day's fleet in account-days, the hours each prod account logged a row over 24, so the proof asks a
+ * day for the share of the fleet that day had. Before 12-05 every day took the share of today's active fleet: prod staging lent 20 accounts at
+ * 18:38 to 18:50Z on 12-04, active went 13 to 33, and the 12-03 and 12-04 window asked for a 4th full-pace account that day, which the 3-member
+ * canary of a 13-account fleet never had, so a regular account's 816 stood as the proven rate while the canary read 2,902 to 2,920.
+ */
+export function dayCohorts(hours: readonly AccountHour[]): Map<string, number> {
+  const accountHours = new Map<string, Set<string>>();
+  for (const row of hours) accountHours.set(row.day, (accountHours.get(row.day) ?? new Set()).add(`${row.accountId} ${row.hour}`));
+  return new Map([...accountHours].map(([day, seen]) => [day, canaryWant(seen.size / 24)]));
+}
+
+/**
  * The newest window's proof and the best one, as ProvenRates says. `served` (servedDays) sets the rates tried and the cohort ceiling, and the
  * death evidence stays the pages each account read: a rate is proven only when at least `cohort` account-days from the run's first day on read
  * that many pages, because on the 00:00Z 11-28 run served days proved 924 with hiDays 0, so the death test passed with no evidence at all. The
@@ -421,8 +433,9 @@ export function massActions(verdicts: readonly Death[]): Death[][] {
  * evidence, and so do its victims' account-days on the day of their verdict and the day before, read and served alike, the days its pages24h
  * covers, so those pages count neither as a death nor as a survival. ProvenRates.massActions lists the actions for the capacity line.
  */
-export function provenRates(days: readonly DayPages[], deaths: readonly Death[], cohort: number, served: readonly DayPages[] = days, held: ReadonlySet<string> = new Set()): ProvenRates {
+export function provenRates(days: readonly DayPages[], deaths: readonly Death[], cohort: number, served: readonly DayPages[] = days, held: ReadonlySet<string> = new Set(), cohorts: ReadonlyMap<string, number> = new Map()): ProvenRates {
   if (cohort < 1) return { newestDays: null, newest: null, best: null, massActions: [] };
+  const cohortOf = (day: string): number => cohorts.get(day) ?? cohort;
   const firstVerdicts = new Map<number, Death>();
   for (const death of [...deaths].sort((a, b) => a.at - b.at))
     if (causeOf(death) === "instagram" && death.pages24h > 0 && !firstVerdicts.has(death.accountId)) firstVerdicts.set(death.accountId, death);
@@ -446,12 +459,13 @@ export function provenRates(days: readonly DayPages[], deaths: readonly Death[],
     const start = Date.parse(`${first}T00:00:00Z`);
     const verdicts = [...firstVerdicts.values()].filter(death => death.at >= start && !acted.has(death)).map(death => death.pages24h);
     const accountDays = [...readByDay].filter(([day]) => day >= first).flatMap(([, pages]) => pages);
-    const ceiling = Math.min(...run.map(day => byDay.get(day)![cohort - 1] ?? 0));
+    const ceiling = Math.min(...run.map(day => byDay.get(day)![cohortOf(day) - 1] ?? 0));
+    const runCohort = Math.max(...run.map(cohortOf));
     const rates = [...new Set(run.flatMap(day => [...byDay.get(day)!, ...readByDay.get(day) ?? []]))].filter(rate => rate <= ceiling).sort((a, b) => b - a);
     for (const rate of rates) {
       const hiDays = accountDays.filter(pages => pages >= rate).length;
       // A rate no cohort of real account-days reached has no death evidence for it: on 11-28 00:00Z served days proved 924 with hiDays 0.
-      if (hiDays < cohort) continue;
+      if (hiDays < runCohort) continue;
       const hiDeaths = verdicts.filter(pages => pages >= rate).length;
       const evidence = { hiDays, hiDeaths, loDays: accountDays.length - hiDays, loDeaths: verdicts.length - hiDeaths };
       const p = deathExcessP(evidence.hiDays, evidence.hiDeaths, evidence.loDays, evidence.loDeaths);
@@ -608,7 +622,7 @@ export function report(data: EngageData, dutyMetrics: readonly DutyMetric[]): Pr
     const pauses = Object.entries(data.config).filter(([key, value]) => key.startsWith("pause.engage") && value === "true").map(([key]) => key);
     if (pauses.length) flagged.push({ at, kind: "pause", excerpt: `prod pause keys on: ${pauses.join(", ")}` });
     if (data.days && data.healthy !== undefined && data.lapsed) {
-      const { newestDays, newest: proof, best, massActions: actions } = provenRates(data.days, data.deaths, want, data.hours ? servedDays(data.days, data.hours, data.heldHours) : data.days, data.heldHours);
+      const { newestDays, newest: proof, best, massActions: actions } = provenRates(data.days, data.deaths, want, data.hours ? servedDays(data.days, data.hours, data.heldHours) : data.days, data.heldHours, data.hours ? dayCohorts(data.hours) : undefined);
       const rate = proof?.rate ?? 0;
       const healthy = data.healthy;
       const counted = `${healthy} prod accounts that can read now (admissible: active, bound and passing egress admission)`;
