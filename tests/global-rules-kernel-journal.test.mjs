@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 // On 10-29 three auto-sns-agent commits (250b096c5, 7d5726a419, f856a11257) took other sessions' hunks, because the edit skill, open() in a cell
@@ -22,11 +23,15 @@ for (const dir of [checkout, plain]) {
 }
 writeFileSync(join(checkout, ".git/agent-shared-checkout"), `${checkout}\n`);
 
+// A kernel imports rlm from its release through PYTHONPATH (packages/pi-host/src/durable/rlm.ts). Without it, PATH's python3 in a job is the
+// kernel venv's, whose installed rlm copy is only as new as the venv's last package change, and kernel-park.py printed its warning into
+// every run (12-05).
+const RLM_SRC = fileURLToPath(new URL("../packages/pi-rlm/python/src", import.meta.url));
 const env = (extra) => {
   const base = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !["RLM_SESSION_DIR", "RLM_HARNESS_STATE_DIR", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "AGENT_WRITES_ROOT", "PRIME_AGENT_CODING_AGENT_DIR",
       "PI_CODING_AGENT_DIR", "PYTHONPATH", "OWNER_OK", "PI_HOST_SESSION_ID"].includes(key)));
-  return { ...base, HOME: home, GLOBAL_RULES_LOG: join(root, "global-rules.log"), AGENT_CHAT_DATA_DIR: join(root, "chat"), RLM_HARNESS_STATE_DIR: harness, ...extra };
+  return { ...base, HOME: home, GLOBAL_RULES_LOG: join(root, "global-rules.log"), AGENT_CHAT_DATA_DIR: join(root, "chat"), RLM_HARNESS_STATE_DIR: harness, PYTHONPATH: RLM_SRC, ...extra };
 };
 const kernel = (code, extra = {}) => {
   const run = spawnSync("python3", ["-B", "-c", `${PRELUDE}${code}`], { env: env(extra), encoding: "utf8", timeout: 60_000 });

@@ -145,6 +145,7 @@
     "apps/chat/server/store.ts",
     "apps/chat/web/src/lib/api/**/*.ts",
     "apps/wiki/scripts/read-cap.mjs",
+    "apps/wiki/src/lib/server/mount-root.ts",
     "config/*.ts",
     "legacy/**/*.md",
     "legacy/**/*.py",
