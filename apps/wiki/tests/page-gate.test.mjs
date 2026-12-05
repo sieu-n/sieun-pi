@@ -286,6 +286,24 @@ test('the page API refuses a new apps/ or domains/ page whose path holds a date,
 	assert.deepEqual(pageWriteReasons(f.repo, 'experiments/2026-12-05-split-names/index.html', null, page), [], 'an experiment keeps its dated folder');
 });
 
+// 2026-11-30: agent factory's work thread wrote domains/devops/sw-factory/how-to/ask-the-designer.html with no code list, and
+// agent factory's duty d6 read red on 2026-12-01. Rule 12 refuses a current sw factory page with no code list.
+test('the page API refuses a current sw factory page with no code list, and passes a list, a moved stub, a retired page and evidence/', (t) => {
+	const f = codeRepo();
+	t.after(() => rmSync(f.repo, { recursive: true, force: true }));
+	const meta = { title: 'Ask the designer', description: 'd', status: 'current', last_verified: '2026-12-05T00:00Z' };
+	const at = 'domains/devops/sw-factory/how-to/ask-the-designer.html';
+	const reason = `it is a current page under domains/devops/sw-factory/ with no "code" list in its meta; add "code": [...] with the sieun-pi repo files the page describes, such as "apps/chat/server/rooms.ts", because the duty "sw factory docs match the code" dates the page by them`;
+	assert.deepEqual(pageWriteReasons(f.repo, at, null, html(meta)), [reason], 'a new page with no list');
+	assert.deepEqual(pageWriteReasons(f.repo, at, html({ ...meta, code: ['a.ts'] }), html(meta)), [reason], 'a write that drops the list');
+	assert.deepEqual(pageWriteReasons(f.repo, at, null, html({ ...meta, code: [] })), [reason], 'an empty list');
+	assert.deepEqual(pageWriteReasons(f.repo, at, null, html({ ...meta, code: ['apps/chat/server/rooms.ts'] })), [], 'a page with a list passes');
+	assert.deepEqual(pageWriteReasons(f.repo, at, null, html({ title: 'Ask the designer', last_verified: meta.last_verified, moved_to: 'agents/agent-factory/notes/a.html' })), [], 'a moved stub passes');
+	assert.deepEqual(pageWriteReasons(f.repo, at, null, html({ ...meta, status: 'superseded' })), [], 'a retired page passes');
+	assert.deepEqual(pageWriteReasons(f.repo, 'domains/devops/sw-factory/design/evidence/a.html', null, html(meta)), [], 'evidence/ passes');
+	assert.deepEqual(pageWriteReasons(f.repo, 'domains/devops/ci-time/promote.html', null, html(meta)), [], 'a page outside sw factory passes');
+});
+
 // 2026-11-05: the page API took the superseded domains/devops/production-runbook.html v74 with a source_ref on a README
 // heading only an uncommitted edit held, because the gate skipped history pages, and the precheck counted the page at once.
 test('the page API refuses a source_ref HEAD lacks on a superseded or experiment page, and keeps their <code> paths history', (t) => {
@@ -342,7 +360,7 @@ test('the page API refuses a sieun-pi:path::name ref whose name the sieun-pi HEA
 	piGit('add', DUTY);
 	piGit('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'c');
 	const SETUP = 'domains/devops/sw-factory/how-to/skill-setup.html';
-	const setup = (refs) => html({ title: 'Skill setup', description: 'd', last_verified: '2026-11-30T15:40Z', source_refs: refs }, '<p>Setup.</p>');
+	const setup = (refs) => html({ title: 'Skill setup', description: 'd', last_verified: '2026-11-30T15:40Z', code: [DUTY], source_refs: refs }, '<p>Setup.</p>');
 	const before = setup([`sieun-pi:${DUTY}`]);
 	f.commit(f.page(SETUP, before));
 	const [reason, ...rest] = pageWriteReasons(f.repo, SETUP, before, setup([`sieun-pi:${DUTY}`, `sieun-pi:${DUTY}::prime_sync`]));
