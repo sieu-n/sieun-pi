@@ -23,6 +23,9 @@ before(async () => {
   s = await start();
   host = s.host as FixtureHost;
   const engine = s.app.searchEngine;
+  // Each step reads Meilisearch's exact count. A search that waits past `meiliWaitMs` answers from memory without the thread hits Meilisearch
+  // holds, and at box load 400 on 12-04 the 1 s wait gave the step after a thread stopped being hidden 1 hit for 3, so no step here waits on time.
+  engine.meiliWaitMs = 2 ** 31 - 1;
   const search = engine.search.bind(engine);
   engine.search = (q: string, where: Cond, opts, split) => {
     filters.push(filterText(where));
@@ -83,26 +86,32 @@ test("a job's new test send leaves from:owner at the next search", async () => {
 });
 
 test("a thread that joins the list becomes a root chat, and one filed under an agent moves inside its work, at the next search", async () => {
-  // The fixture server's 1 s thread poll would list the thread between the steps below (4 of 11 runs alone on 11-23), so the test lists it.
+  // Any thread list read would list the thread between the steps below: the 1 s poll (4 of 11 runs alone on 11-23), and the direct reads,
+  // such as the comm thread pass's after it makes a comm thread, that a stubbed poll let through at box load 400 on 12-04. So the host's
+  // list leaves the thread out until the test lists it.
   const threads = s.app.threads;
-  const poll = threads.poll;
-  await threads.poll();
-  threads.poll = () => Promise.resolve();
+  const read = host.threads;
+  let unlisted: string | undefined;
+  host.threads = async opts => (await read.call(host, opts)).filter(row => row.id !== unlisted);
   try {
     const word = "prepokapi";
     const chat = host.addThread({ name: "Prep root chat", createdAt: Date.now() - 3600_000 });
+    unlisted = chat.row.id;
     say(chat, `the ${word} note`);
     await s.app.searchEngine.settled();
     const place = async () => (await find(word)).hits.find(hit => hit.conversation.id === chat.row.id)?.where;
+    await threads.refresh();
+    assert.equal(threads.thread(chat.row.id), undefined, "the list holds the thread before the test lists it");
     assert.equal(await place(), "tool", "a thread the list does not hold yet is no root chat");
 
+    unlisted = undefined;
     await threads.refresh();
     assert.equal(await place(), "root", "the listed thread is not a root chat");
 
     s.app.agents.fileJob(chat.row.id, s.app.agents.record(agents.vent)!);
     assert.equal(await place(), "tool", "the filed job still reads as a root chat");
   } finally {
-    threads.poll = poll;
+    host.threads = read;
   }
 });
 
