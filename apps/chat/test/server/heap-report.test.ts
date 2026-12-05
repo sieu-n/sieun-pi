@@ -87,22 +87,34 @@ test("the heap sampler names the code that allocated what the heap still holds, 
     const after = await sampler.top(30);
     assert.ok(!after.byOurs.some(row => row.frame.startsWith("churns ") && row.mb > 5), "the live view after the window holds none of it");
 
-    // With `promoted`, what a minor GC collected stays out, and what lived through one is in: it is what fills the old space.
+    // With `promoted`, what a minor GC collected stays out, and what lived through one is in: it is what fills the old space. A major GC
+    // inside the window also collects the young space, so up to one young space of the churn may show; the plain window says how much
+    // the churn made in all.
+    let runs = 0;
+    function churnsYoung(): number { runs += 1; let size = 0; for (let n = 0; n < 60_000; n++) size += `gone ${n} ${"y".repeat(40)}`.length; return size; }
     const kept: string[][] = [];
-    const churn2 = setInterval(function churnsYoung() { let size = 0; for (let n = 0; n < 60_000; n++) size += `gone ${n} ${"y".repeat(40)}`.length; return size; }, 20);
-    const keep = setInterval(function keepsAWhile() {
+    function keepsAWhile(): void {
       const row: string[] = [];
       for (let n = 0; n < 20_000; n++) row.push(`kept ${n} ${"z".repeat(40)}`);
       kept.push(row);
-    }, 20);
-    const old = await sampler.allocated(0.5, 30, true);
-    clearInterval(churn2);
+    }
+    const plainChurn = setInterval(churnsYoung, 10);
+    const plain = await sampler.allocated(1, 30);
+    clearInterval(plainChurn);
+    const perRun = (plain.byOurs.find(row => row.frame.startsWith("churnsYoung "))?.mb ?? 0) / Math.max(runs, 1);
+    assert.ok(perRun > 1, `churnsYoung made ${perRun} MB a run`);
+    runs = 0;
+    const young2 = setInterval(churnsYoung, 10);
+    const keep = setInterval(keepsAWhile, 20);
+    const old = await sampler.allocated(2, 30, true);
+    clearInterval(young2);
     clearInterval(keep);
     assert.equal(old.promoted, true);
     const young = old.byOurs.find(row => row.frame.startsWith("churnsYoung "))?.mb ?? 0;
     const lived = old.byOurs.find(row => row.frame.startsWith("keepsAWhile "))?.mb ?? 0;
-    assert.ok(lived > 5 && young < lived / 4, `kept ${lived} MB against ${young} MB that died young: ${JSON.stringify(old.byOurs.slice(0, 4))}`);
-    assert.ok(kept.length > 0);
+    const made = runs * perRun;
+    assert.ok(lived > 5, `kept ${lived} MB: ${JSON.stringify(old.byOurs.slice(0, 4))}`);
+    assert.ok(made > 40 && young < made / 3, `${young} MB of the ${Math.round(made)} MB that died young showed`);
   } finally {
     sampler.stop();
   }
