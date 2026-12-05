@@ -33,6 +33,32 @@ async function helloOn(live: LiveClient): Promise<Hello> {
   return { ...hello, jobs, conversations };
 }
 
+/**
+ * The rows and the last event number after a page takes `events`, as a page applies them. A running job's time moves on its own, so two
+ * hellos taken apart differ in it unless the page takes the events between them.
+ */
+function takeEvents(lists: { jobs: Row[]; conversations: Row[] }, events: readonly LiveEvent[], heard: number, upTo = Infinity): { jobs: Row[]; conversations: Row[]; heard: number } {
+  let { jobs, conversations } = lists;
+  for (const event of events) {
+    const n = (event as { n?: number }).n;
+    if (n !== undefined && n > upTo) break;
+    if (event.type === "job") jobs = [...jobs.filter(row => row.id !== event.job.id), event.job as unknown as Row];
+    else if (event.type === "job_removed") jobs = jobs.filter(row => row.id !== event.id);
+    else if (event.type === "conversation") conversations = [...conversations.filter(row => row.id !== event.conversation.id), event.conversation as unknown as Row];
+    else if (event.type === "status") {
+      const set = (rows: Row[]) => rows.map(row => (row.id === event.conversation && row.status !== event.status ? { ...row, status: event.status } : row));
+      jobs = set(jobs);
+      conversations = set(conversations);
+    } else if (event.type === "times") {
+      const at = new Set(event.ids);
+      jobs = jobs.map(row => (at.has(row.id) && row.updatedAt !== event.at ? { ...row, updatedAt: event.at } : row));
+      conversations = conversations.map(row => (at.has(row.id) && row.lastActivityAt !== event.at ? { ...row, lastActivityAt: event.at } : row));
+    } else continue;
+    if (n !== undefined) heard = n;
+  }
+  return { jobs, conversations, heard };
+}
+
 test("a stop builds no hello lists, and a page that took the events after the last hello gets back only the row changed with none", async () => {
   const dir = mkdtempSync(join(tmpdir(), "apps-chat-stop-window-"));
   try {
@@ -54,21 +80,7 @@ test("a stop builds no hello lists, and a page that took the events after the la
       await s1.app.threads.refresh();
       const before = heard;
       await until(async () => page.events.length, () => page.events.some(e => (e as { n?: number }).n !== undefined && (e as { n: number }).n > before));
-      for (const event of page.events.slice(page.events.findIndex(e => e.type === "hello") + 1)) {
-        if (event.type === "job") jobs = [...jobs.filter(row => row.id !== event.job.id), event.job as unknown as Row];
-        else if (event.type === "job_removed") jobs = jobs.filter(row => row.id !== event.id);
-        else if (event.type === "conversation") conversations = [...conversations.filter(row => row.id !== event.conversation.id), event.conversation as unknown as Row];
-        else if (event.type === "status") {
-          const set = (rows: Row[]) => rows.map(row => (row.id === event.conversation && row.status !== event.status ? { ...row, status: event.status } : row));
-          jobs = set(jobs);
-          conversations = set(conversations);
-        } else if (event.type === "times") {
-          const at = new Set(event.ids);
-          jobs = jobs.map(row => (at.has(row.id) && row.updatedAt !== event.at ? { ...row, updatedAt: event.at } : row));
-          conversations = conversations.map(row => (at.has(row.id) && row.lastActivityAt !== event.at ? { ...row, lastActivityAt: event.at } : row));
-        } else continue;
-        if (event.n !== undefined) heard = event.n;
-      }
+      ({ jobs, conversations, heard } = takeEvents({ jobs, conversations }, page.events.slice(page.events.findIndex(e => e.type === "hello") + 1), heard));
       assert.ok(heard > hello.n!, "the page took row events numbered after its hello");
       page.close();
       const app = s1.app as unknown as { helloSource(): unknown };
@@ -92,10 +104,14 @@ test("a stop builds no hello lists, and a page that took the events after the la
       const held = { times, jobs: timed("jobs", jobs as never, times) as Row[], conversations: timed("conversations", conversations as never, times) as Row[] };
       const back = await s2.live(`?${query}&jobs=${digests(held.jobs)}&conversations=${digests(held.conversations)}&n=${markParam(boot, heard)}`);
       const next = await helloOn(back);
-      back.close();
       const fresh = await s2.live(`?${query}`);
       const whole = await helloOn(fresh);
       fresh.close();
+      // The rows the page holds when the second hello is built: its return's rows and the row events numbered up to that hello. On 12-05
+      // at box load 302 a list read between the two hellos moved the running job's time 2.8 s, and the compare read it as a lost row.
+      if (whole.n! > next.n!) await until(async () => back.events.length, () => back.events.some(e => ((e as { n?: number }).n ?? 0) >= whole.n!));
+      back.close();
+      const later = back.events.slice(back.events.findIndex(e => e.type === "hello") + 1);
       for (const name of PARTIAL_LISTS) {
         assert.deepEqual(next.partial?.[name] ?? [], [], `${name}: no bucket goes whole`);
         const sent = next[name] as Row[];
@@ -106,7 +122,8 @@ test("a stop builds no hello lists, and a page that took the events after the la
         const groups = byBucket(merged);
         for (const [bucket, digest] of Object.entries(rows)) assert.equal(bucketDigest(groups[Number(bucket)]!), digest, `${name} bucket ${bucket}`);
         const server = new Map((untimed(name, whole[name] as never, whole.times) as Row[]).map(row => [row.id, JSON.stringify(row)]));
-        const after = untimed(name, merged as never, next.times) as Row[];
+        const taken = untimed(name, merged as never, next.times) as Row[];
+        const after = takeEvents({ jobs: name === "jobs" ? taken : [], conversations: name === "conversations" ? taken : [] }, later, next.n!, whole.n!)[name];
         assert.equal(after.length, server.size, `${name}: as many rows as the server's`);
         for (const row of after) assert.equal(JSON.stringify(row), server.get(row.id), `${name}: ${row.id}`);
       }
