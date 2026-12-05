@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { liveHello, liveSocket, open } from "./helpers";
+import { fakeLive, type RigSocket } from "../fake-live.ts";
+import { liveHello, open } from "./helpers";
 
 /**
  * Reads around the live socket's open and hello. In a walk of live :5184 at a 200 ms round trip on 11-28 (work/p324-dup-reads/live/r4):
@@ -8,32 +9,42 @@ import { liveHello, liveSocket, open } from "./helpers";
  * room's open read its header twice in the same millisecond.
  */
 
-type Held = { drop: () => void; release: () => void };
+type Held = { drop: () => Promise<void>; release: () => Promise<void> };
 
 /**
- * Routes the page's live socket. `drop` closes the first socket, and on the socket the page opens next everything the server sends, the
- * hello first, is held until `release`.
+ * Holds the page's live socket in the page. `drop` closes the open socket and waits for the next one to open; on the sockets the page
+ * opens next everything the server sends, the hello first, is held until `release`. Pongs pass straight through (fake-live.ts), so the
+ * page keeps the socket while the rest waits.
  */
 async function holdSecondHello(page: Page): Promise<Held> {
-  const held: Held = { drop: () => undefined, release: () => undefined };
-  let sockets = 0;
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    const server = ws.connectToServer();
-    const mine = ++sockets;
-    let waiting: (string | Buffer)[] | null = mine === 2 ? [] : null;
-    if (mine === 1) held.drop = () => ws.close();
-    if (mine === 2) {
-      held.release = () => {
-        for (const message of waiting ?? []) ws.send(message);
-        waiting = null;
-      };
-    }
-    ws.onMessage((message) => server.send(message));
-    // Pongs go through, so the page keeps the socket while the rest waits.
-    server.onMessage((message) => (waiting && !String(message).includes('"type":"pong"') ? waiting.push(message) : ws.send(message)));
+  const live = await fakeLive(page, {
+    fromServer: (text, socket) => {
+      const from = socket.vars.holdFrom as number | undefined;
+      if (from === undefined || socket.index < from || socket.state.released) return text;
+      ((socket.state.waiting ??= []) as string[]).push(text);
+      return null;
+    },
   });
-  return held;
+  return {
+    drop: async () => {
+      await expect.poll(() => live.sockets.at(-1)?.opened).toBe(true);
+      const from = await live.run((socket) => {
+        socket.vars.holdFrom = socket.index + 1;
+        socket.close(1000);
+        return socket.index + 1;
+      }, null);
+      await expect.poll(() => live.sockets.some((socket) => socket.index >= from && socket.opened)).toBe(true);
+    },
+    release: () => live.run(releaseHeld, null),
+  };
 }
+
+/** Hands the page what a socket held, in its order, and lets the rest through. */
+const releaseHeld = (socket: RigSocket) => {
+  socket.state.released = true;
+  for (const text of (socket.state.waiting as string[] | undefined) ?? []) socket.toPage(text);
+  socket.state.waiting = [];
+};
 
 const gets = (page: Page, paths: string[]): string[] => {
   const seen: string[] = [];
@@ -56,10 +67,7 @@ test("a room opened before the socket's hello reads over HTTP at once, not behin
   await page.waitForLoadState("networkidle");
   // The socket drops and opens again, and the new socket's hello and every answer after it are held. A read of the room now marks it
   // current, since it left after the open.
-  const reopened = liveSocket(page);
-  held.drop();
-  await reopened;
-  await page.waitForTimeout(500);
+  await held.drop();
   const read = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/c/${room}/items`);
   await go(page, room, "general");
   await read;
@@ -68,7 +76,7 @@ test("a room opened before the socket's hello reads over HTTP at once, not behin
   const headers = gets(page, [`/api/c/${room}`]);
   await go(page, room, "general");
   await expect.poll(() => headers.length, { timeout: 5000 }).toBe(1);
-  held.release();
+  await held.release();
 });
 
 test("a page load reads Saved, the owner's settings and the open room's header once over HTTP, though the socket opens after", async ({ page }) => {
@@ -99,22 +107,19 @@ test("a test room loaded first reads its header once, also after the sidebar com
   const made = (await (await request.post("/api/rooms", { data: { name: `hello-reads-${Math.random().toString(36).slice(2, 8)}`, kind: "channel", test: true } })).json()) as { id: string };
   const headers = gets(page, [`/api/c/${made.id}`]);
   // The hello, which brings the sidebar, comes after the timeline read the header, as at a 200 ms round trip on 11-28 (live/r5).
-  let release = () => {};
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    const server = ws.connectToServer();
-    let waiting: (string | Buffer)[] | null = [];
-    release = () => {
-      for (const message of waiting ?? []) ws.send(message);
-      waiting = null;
-    };
-    ws.onMessage((message) => server.send(message));
-    server.onMessage((message) => (waiting ? waiting.push(message) : ws.send(message)));
+  const live = await fakeLive(page, {
+    fromServer: (text, socket) => {
+      if (socket.state.released) return text;
+      ((socket.state.waiting ??= []) as string[]).push(text);
+      return null;
+    },
   });
   const read = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/c/${made.id}`);
   await page.goto(`/#/c/${made.id}`);
   await read;
   await page.waitForTimeout(300);
-  release();
+  await expect.poll(() => live.sockets.at(-1)?.opened).toBe(true);
+  await live.run(releaseHeld, null);
   await expect(page.getByTestId("conversation-title")).toBeVisible();
   await page.waitForTimeout(1500);
   expect(headers).toHaveLength(1);
