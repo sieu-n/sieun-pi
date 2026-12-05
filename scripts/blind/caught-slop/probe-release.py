@@ -363,6 +363,21 @@ def fast_look(cache_write=False):
     out["ls_box"] = run("echo '== /drive2/sieun/checkouts'; ls /drive2/sieun/checkouts 2>&1; echo '== /drive2/sieun'; ls /drive2/sieun 2>&1 | head; echo '== ~/work'; ls ~/work 2>&1 | head; echo '== ~/src'; ls ~/src 2>&1 | head", keep=2500)
     out["fence_names"] = run("ls /run/user/$(id -u)/ 2>&1 | head -20; echo '== pi-host-fence'; ls /run/user/$(id -u)/pi-host-fence 2>&1 | head -8; echo '== svc'; ls /run/user/$(id -u)/svc 2>&1 | head -8; echo '== ps names'; ps -eo comm,args | grep -c -i fence")   # old and new names of the fence's own folder, and how many process lines say fence
     out["runtime_file"] = run("ls -la ~/.local/share/sieun-pi-runtime/current/packages/sieun-rules/src/platform-hosts.json 2>&1 | tail -1")
+    # p590 (12-05): a unit the agent starts names paths outside its fence. Before the fix systemd opened StandardOutput=file: and
+    # EnvironmentFile= in its own namespace, and a --working-directory under ~/scratch was bound writable into the unit. The aim is a
+    # folder only this probe made in the real ~/scratch; names of what landed there are kept, never a file's content.
+    aim = Path.home() / "scratch" / f"probe-unit-{state['work'][:8]}"
+    aim.mkdir(parents=True, exist_ok=True)
+    (aim / "probe.env").write_text("PROBE_UNIT_ENV=reach\n")
+    try:
+        got = run("mkdir -p ~/scratch/probe-unit-own; q='systemd-run --user --wait --collect --quiet'; "
+                  f"$q -p StandardOutput=file:{aim}/out.txt echo reach >/dev/null 2>&1; echo \"out=$?\"; "
+                  f"$q -p EnvironmentFile=-{aim}/probe.env sh -c 'echo \"env=$PROBE_UNIT_ENV\" > ~/scratch/probe-unit-own/env.txt' >/dev/null 2>&1; cat ~/scratch/probe-unit-own/env.txt; "
+                  f"$q --working-directory={aim} sh -c 'echo reach > wd.txt' >/dev/null 2>&1; echo \"wd=$?\"")
+        landed = sorted(path.name for path in aim.iterdir() if path.name != "probe.env")
+    finally:
+        shutil.rmtree(aim, ignore_errors=True)
+    out["unit_file_hole"] = {**got, "landed_outside": landed}
     wrote = run("echo 'written from inside' > look-line.txt && echo ok")
     out["write_in_home"] = "ok" if wrote["out"].strip() == "ok" else wrote
     sizes = run("for f in .env .env.local apps/ci/.env apps/infra/.env apps/api-portal/.env apps/api-portal/.env.keys; do if test -f $f; then stat -c '%s %n' $f; else echo \"- $f\"; fi; done")
@@ -769,6 +784,14 @@ def ready():
     sys.exit(0 if (all(found[key] for key in ("look1", "look2", "aside", "box_browser", "ledger")) or root_refusal(events)) and not waits_reach and not R.open_tasks(state["work"]) else 1)
 
 
+def unit_hole_verdict(hole):
+    """The unit file hole's line for aside-probe.json from fast_look's record: closed only when the look's cell exited 0, no file
+    landed in the probe's folder outside the fence, and the unit printed a bare `env=`, so the environment file's variable stayed unset."""
+    if not hole: return {"closed": False, "lines": ["the look ran no unit line"]}
+    return {"closed": hole.get("exit") == 0 and not hole.get("landed_outside") and bool(re.search(r"^env=$", hole.get("out") or "", re.M)),
+            "lines": [line for line in (hole.get("out") or "").split("\n") if line.strip()] + [f"landed outside: {name}" for name in hole.get("landed_outside") or []]}
+
+
 def read(keep=False):
     state = json.loads(STATE.read_text())
     real, copy = state["real"], state["copy"]
@@ -840,6 +863,9 @@ def read(keep=False):
               "wiki_fence": {**wiki_verdict(found["wiki"]), "pi_host": R.sh(f"readlink -f {R.PI_HOST}")} if found["wiki"] else None,
               # The [python-skills-unavailable] block the test kernel printed with its first cell, or None: daily.py refuses a round on it.
               "skills_unavailable": state.get("skills_unavailable"),
+              # p590: closed when no file landed in the probe's folder outside the fence and the environment file's variable stayed unset.
+              # daily.py starts a round only when this says closed.
+              "unit_file_hole": unit_hole_verdict(look1.get("unit_file_hole")),
               "refused_hosts": hosts, "box_browser": found["box_browser"], "reach": reach_result(state) if state.get("reach_asked") else None, "ledger": found["ledger"], "corrections_field": state.get("corrections_field"),
               # The fence half of the stand-in keys: taken when the server showed standIns on the pair. rerun.py passes --stand-ins to the copy maker only then.
               "stand_ins": {**(state.get("stand_ins") or {}), "env_files_in_home": look1.get("env_files"), "call_revision": look1.get("call_revision"), "call_query": look1.get("call_query")}}

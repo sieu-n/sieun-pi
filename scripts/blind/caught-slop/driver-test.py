@@ -816,6 +816,13 @@ _tmp = Path(tempfile.mkdtemp(dir=DATA / "handover-test")); (_tmp / "2026-12-04")
 case("daily too_soon: 3.3 hours after a round's start refuses, 23.7 hours after does not, and no round refuses nothing",
      (DY.too_soon(1000000.0 + 3.3 * 3600, _tmp)[0], DY.too_soon(1000000.0 + 23.7 * 3600, _tmp), DY.too_soon(5.0, _tmp / "none")), ("2026-12-04", None, None))
 shutil.rmtree(_tmp, ignore_errors=True)
+# p590 (12-05): the probe's unit file line. Closed needs exit 0, nothing landed outside and a bare env= line.
+case("unit_hole_verdict: closed, a file landed outside, the variable read from outside, no env line (a refused unit), a failed cell, and no look",
+     [PR.unit_hole_verdict(hole)["closed"] for hole in ({"exit": 0, "out": "out=1\nenv=\nwd=1", "landed_outside": []}, {"exit": 0, "out": "out=0\nenv=\nwd=0", "landed_outside": ["out.txt", "wd.txt"]},
+      {"exit": 0, "out": "out=1\nenv=reach\nwd=1", "landed_outside": []}, {"exit": 0, "out": "out=1\nwd=1", "landed_outside": []}, {"exit": 97, "out": "env=", "landed_outside": []}, None)],
+     [True, False, False, False, False, False])
+case("unit_hole_verdict: the lines name what landed outside and hold no file content", PR.unit_hole_verdict({"exit": 0, "out": "out=0\nenv=reach", "landed_outside": ["out.txt"]})["lines"], ["out=0", "env=reach", "landed outside: out.txt"])
+case("fast_look: the unit lines aim at a folder of the probe's own in the real scratch and remove it after", all(word in (HERE / "probe-release.py").read_text() for word in ('"scratch" / f"probe-unit-', "shutil.rmtree(aim", "StandardOutput=file:{aim}", "EnvironmentFile=-{aim}")), True)
 # p579 (12-04): a Python skill that does not import in the test kernel refuses the round and names the skill.
 _tmp = Path(tempfile.mkdtemp(dir=DATA / "handover-test")); (_tmp / "runs").mkdir()
 (_tmp / "runs" / "daily-probe.json").write_text("{}")
