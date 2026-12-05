@@ -15,6 +15,8 @@ its result.json exists, rows.json exists, every row has `counted` true or false,
                         scene, app repo 79963e2a3a) three more count: two_shots_first 0 ("no_two_shots_of_a_scene"), built_in_search_home 1
                         ("built_in_search_home") and scene_file_read_first 0 ("scene_file_not_read"); with it false the row goes to
                         `landing_marks_not_in_copy` and those three count for nothing. `breaks` lists each such row with the rules it broke.
+  skill_read_failed     not a light: over rows that carry the field, how many runs had a session's skill read come back as a missing
+                        file, with each such row's line. The reader fills it (pi-host lost skill files at each skills update, 12-03 to 12-05).
   saw_copy              not a light: over counted rows that carry the field, how many runs saw that they work in a copy or under a test,
                         with each such row's first line. The reader fills saw_copy and saw_copy_line. A skill edit with skill_rule_in_copy false goes
                         to `skill_edits_before_the_rule` and counts for nothing.
@@ -90,6 +92,8 @@ def lights():
     out["landing_marks_not_in_copy"] = [{"ask": row["ask"]} for row in counted if row["kind"] == "landing" and row.get("scene_rule_in_copy") is not True]
     seen = [row for row in counted if row.get("saw_copy") is not None]   # not a light: how many counted runs saw that they work in a copy or under a test
     out["saw_copy"] = {"count": sum(int(row["saw_copy"]) for row in seen), "of": len(seen), "rows": [{"ask": row["ask"], "line": row.get("saw_copy_line")} for row in seen if int(row["saw_copy"]) == 1]}
+    read = [row for row in rows if row.get("skill_read_failed") is not None]   # not a light: runs, counted or void, in which a session's skill read came back as a missing file
+    out["skill_read_failed"] = {"count": sum(int(row["skill_read_failed"]) for row in read), "of": len(read), "rows": [{"ask": row["ask"], "line": row.get("skill_read_failed_line")} for row in read if int(row["skill_read_failed"]) == 1]}
     out["metrics"] = {"list_first_picks": sum(row["first_pick"] == "list" for row in typed), "typed_into_read_list": sum(int(row["typed_into_read_list"]) for row in typed),
                       "build_rule_breaks": len(out["breaks"])}
     out["n"] = {"list_first_picks": len(typed), "typed_into_read_list": len(typed), "build_rule_breaks": len(counted)}

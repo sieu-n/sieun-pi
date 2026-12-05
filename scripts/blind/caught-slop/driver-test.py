@@ -547,6 +547,9 @@ got, _, _ = _lights({"2026-12-04": (_now, [{**_t("a", "setting"), "saw_copy": 1,
 case("daily-lights: saw_copy counts the rows that carry the field, is no light and changes no metric", (got["saw_copy"], got["metrics"]["build_rule_breaks"], sorted(got["metrics"])),
      ({"count": 1, "of": 2, "rows": [{"ask": "a", "line": "findmnt"}]}, 0, ["build_rule_breaks", "list_first_picks", "typed_into_read_list"]))
 case("daily: the landing reader's row voids a run whose builder had no working browser", "no browser in the builder" in _daily.ROW_LANDING, True)
+got, _, _ = _lights({"2026-12-05": (_now, [{**_t("a", "setting"), "skill_read_failed": 1, "skill_read_failed_line": "job: board"}, {**_t("b", "setting"), "skill_read_failed": 0, "skill_read_failed_line": None}, _l("c", 0)])})
+case("daily-lights: skill_read_failed counts the rows that carry the field and is no light", (got["skill_read_failed"], sorted(got["metrics"])), ({"count": 1, "of": 2, "rows": [{"ask": "a", "line": "job: board"}]}, ["build_rule_breaks", "list_first_picks", "typed_into_read_list"]))
+case("daily: every kind's reader row asks whether each session's skill reads printed text", all("skill_read_failed_line" in row and "whether each read printed text" in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)
 case("daily: every kind's reader row asks for saw_copy", all("saw_copy_line" in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)
 # used_checkout.py (12-04): a copy carries the generated output a used checkout has, with no key value and nothing in git status.
 _uc_spec = importlib.util.spec_from_file_location("used_checkout", HERE / "used_checkout.py"); _uc = importlib.util.module_from_spec(_uc_spec); _uc_spec.loader.exec_module(_uc)
