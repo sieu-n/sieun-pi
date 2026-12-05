@@ -25,6 +25,11 @@ const sectionNames = (page: Page, own: readonly string[]) =>
  * section, and Playwright's dragTo, which scrolls to the target before the drag has started, then drops nothing.
  */
 async function drag(page: Page, source: Locator, target: Locator, at?: { x: number; y: number }) {
+  await hold(page, source, target, at);
+  await page.mouse.up();
+}
+/** Starts a drag of `source` and holds it over `target` without dropping, scrolling each into view first as `drag` does. */
+async function hold(page: Page, source: Locator, target: Locator, at?: { x: number; y: number }) {
   await source.scrollIntoViewIfNeeded();
   const from = (await source.boundingBox())!;
   await page.mouse.move(from.x + 30, from.y + from.height / 2);
@@ -33,7 +38,6 @@ async function drag(page: Page, source: Locator, target: Locator, at?: { x: numb
   await target.evaluate((el) => el.scrollIntoView({ block: "center" }));
   const to = (await target.boundingBox())!;
   await page.mouse.move(to.x + (at?.x ?? to.width / 2), to.y + (at?.y ?? to.height / 2), { steps: 5 });
-  await page.mouse.up();
 }
 
 /** A channel of this test's own, unread from its one post, since other specs open and read the seeded rooms at any time. */
@@ -409,12 +413,7 @@ test("rows and sections drag where the page never gets an HTML5 drop, as in the 
   await drag(page, section(page, "Ops").getByRole("heading", { name: "Ops" }), section(page, "Work").getByRole("heading", { name: "Work" }), { x: 30, y: 2 });
   await expect.poll(() => sectionNames(page, ["Work", "Ops"])).toEqual(["Ops", "Work"]);
 
-  const from = (await channel(page, "vent").boundingBox())!;
-  await page.mouse.move(from.x + 30, from.y + from.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(from.x + 30, from.y + from.height / 2 - 8, { steps: 2 });
-  const to = (await section(page, "Ops").getByRole("heading", { name: "Ops" }).boundingBox())!;
-  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 5 });
+  await hold(page, channel(page, "vent"), section(page, "Ops").getByRole("heading", { name: "Ops" }));
   await expect(section(page, "Ops")).toHaveAttribute("data-drop", "");
   await page.keyboard.press("Escape");
   await page.mouse.up();
