@@ -9,7 +9,7 @@ import { parseAgentQueue, poolExecutable } from "../../src/chat-pool.ts";
 import { dutyHold, ownerHold, withLinkedBoards } from "../../src/shared/todo-hold.ts";
 import { cancelHolds, JOB_CANCELS_FILE, parseJobCancels } from "../../src/job-cancels.ts";
 import { planRiskSteps } from "../../src/checkin-findings.ts";
-import { LIVE_GAP_MS, OPEN, planHasOpenStep, walk } from "../../src/checkin-steps.ts";
+import { LIVE_GAP_MS, OPEN, planHasOpenStep, todoForStep, walk } from "../../src/checkin-steps.ts";
 import { listedSessions } from "../../src/daemon-faults.ts";
 import { type ChatDown, downLine, failingTurns, manualSelection, type Push, pushedFile, pushesSince, pushReached, pushSettled, type PushCheck } from "./chat-system-pushes.ts";
 export { type ChatDown, downLine, failingTurns, manualSelection, type Push, type PushCheck, pushedFile, pushesSince, pushReached, pushSettled } from "./chat-system-pushes.ts";
@@ -881,6 +881,21 @@ const SPOT_PICKS_FILE = join(homedir(), "work/plan-audit/spot-picks.jsonl");
  * Falls back to every unmoved chat when all are dormant.
  */
 /**
+ * Whether the plan has an open step with no open child that no open owner todo covers (`todoForStep`). A paused chat whose open steps all
+ * wait on the owner's For you todos has nothing to audit: designer bro (check-in paused 10-22, p462 and p483 blocked on t72 and t71 since
+ * 11-13) drew 7 of the 30 audits from 12-02 to 12-05, and each found nothing.
+ */
+export function planHasUnheldStep(board: ChatBoard | null): boolean {
+  if (!planHasOpenStep(board)) return false;
+  const asks = (board?.todos ?? []).filter(todo => todo.from === "agent" && !todo.done);
+  let unheld = false;
+  walk(board?.plan ?? [], item => {
+    if (OPEN.has(item.status) && !(item.children ?? []).some(child => OPEN.has(child.status)) && !todoForStep(item, asks)) unheld = true;
+  });
+  return unheld;
+}
+
+/**
  * The chats that hold a duty of their own. The check-in's runs sit in the same runs file under CHECK_IN_DUTY_ID, so `dutyFleet` lists a
  * check-in as a duty; counting it kept ops guy (+observability), whose work moved to :5184 devops guy with no duty left, out of the dormant set,
  * and it drew the 19:28Z audit on 11-28 with nothing to find.
@@ -891,7 +906,7 @@ export function dutyChats(duties: readonly Pick<FleetDuty, "chat" | "duty">[]): 
 
 export function spotCandidates(ids: readonly string[], moved: ReadonlySet<string>, paused: ReadonlySet<string>, boards: ReadonlyMap<string, ChatBoard | null>): string[] {
   const live = ids.filter(id => !moved.has(id));
-  const awake = live.filter(id => !paused.has(id) || planHasOpenStep(boards.get(id) ?? null));
+  const awake = live.filter(id => !paused.has(id) || planHasUnheldStep(boards.get(id) ?? null));
   return awake.length ? awake : live;
 }
 

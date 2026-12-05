@@ -423,6 +423,15 @@ test("the spot audit skips a moved copy and a chat whose check-in the owner paus
   assert.deepEqual(spotCandidates(["seo", "vent"], new Set(["vent"]), new Set(["seo"]), boards), ["seo"]);
 });
 
+test("a paused chat whose open steps all wait on the owner's open todos is dormant, and one uncovered step wakes it", () => {
+  const todos = [{ id: "t72", text: "What should the new landing page lead with?", done: false, from: "agent", at: "2026-11-13T13:09:20Z" }];
+  const held = { todos, plan: [{ id: "p462", text: "Build a landing page", status: "blocked", waitFor: "t72, his look at the landing", children: [] },
+    { id: "p400", text: "Old step", status: "done", children: [] }] } as unknown as ChatBoard;
+  const loose = { todos, plan: [...held.plan, { id: "p500", text: "Fix the walk", status: "todo", children: [] }] } as unknown as ChatBoard;
+  const boards = new Map<string, ChatBoard | null>([["design", held], ["design2", loose], ["slack", held]]);
+  assert.deepEqual(spotCandidates(["design", "design2", "slack"], new Set(), new Set(["design", "design2"]), boards), ["design2", "slack"]);
+});
+
 test("a chat whose only fleet entry is its check-in holds no duty, so the spot audit reads it as dormant", () => {
   const duties = [{ chat: "ops", duty: "checkin" }, { chat: "slack", duty: "checkin" }, { chat: "slack", duty: "d1" }];
   assert.deepEqual([...dutyChats(duties)], ["slack"]);
