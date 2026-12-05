@@ -15,7 +15,7 @@
  * a step held the loop 47 ms (median of 15 runs, 81 at most) under node:test and 21 ms (39 at most) in a plain process, while the 72 MB
  * context read, which makes few, read 13 and 14 ms. A promise-heavy test measures its work in a plain process.
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { performance, PerformanceObserver } from "node:perf_hooks";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
@@ -23,6 +23,8 @@ import { runInNewContext } from "node:vm";
 const TICK_MS = 10;
 /** A read of the clock and of schedstat takes under 0.1 ms; a clock that moved this far across the two lost the CPU between them. */
 const TORN_SAMPLE_MS = 1;
+/** Linux's per-thread CPU times; without them, as on macOS, `ranMs` reads the wall clock like `heldMs`. */
+const SCHEDSTAT = existsSync("/proc/thread-self/schedstat");
 
 setFlagsFromString("--expose-gc");
 const collectGarbage = runInNewContext("gc") as () => void;
@@ -94,6 +96,12 @@ export interface LoopHold<T> {
   lateMs: number;
   /** The wall-clock time `work` took. */
   ms: number;
+  /**
+   * The most CPU time this thread spent between two runs of the timer: `heldMs` without the thread's sleeps. Work the loop runs itself, such
+   * as a ranking that fell back to the loop, shows here; a sleep while a sibling thread waits for a CPU, which `heldMs` counts, does not.
+   * Where /proc has no schedstat it is the gap past the timer's 10 ms by the wall clock.
+   */
+  ranMs: number;
 }
 
 /**
@@ -133,11 +141,13 @@ export async function loopHold<T>(work: () => Promise<T>): Promise<LoopHold<T>> 
     await new Promise<void>(resolve => setImmediate(resolve));
     for (const entry of observer.takeRecords()) collections.push({ start: entry.startTime, end: entry.startTime + entry.duration });
     let heldMs = 0;
+    let ranMs = 0;
     for (const gap of gaps) {
       const gc = collections.reduce((sum, one) => sum + Math.max(0, Math.min(one.end, gap.to) - Math.max(one.start, gap.from)), 0);
       heldMs = Math.max(heldMs, heldIn({ wall: gap.to - gap.from, ran: gap.ran, waited: gap.waited, gc, helperWaited: gap.helperWaited }));
+      ranMs = Math.max(ranMs, SCHEDSTAT ? gap.ran : gap.to - gap.from - TICK_MS);
     }
-    return { value, heldMs, lateMs, ms };
+    return { value, heldMs, lateMs, ms, ranMs };
   } finally {
     clearInterval(timer);
     observer.disconnect();
