@@ -160,7 +160,7 @@ test("a resent or repriced row never counts twice: a tail read replaces the last
   await insert(rows);
   let now = NOW;
   let full = 0;
-  const store = new StoreUsage(clickhouseReader({ transport: "clickhouse", url: URL_, table: TABLE }), TABLE, line => { if (line.includes("full read")) full++; }, () => now, 10 * MIN);
+  const store = new StoreUsage(clickhouseReader({ transport: "clickhouse", url: URL_, table: TABLE }), TABLE, line => { if (line.includes("full read") || line.includes("changed hours read")) full++; }, () => now, 10 * MIN);
   await store.pull();
   const before90 = await usageReport(store, threads, { range: "90d" }, now);
   assert.deepEqual(totalsOf(before90), await storeTotals(before90.since, before90.until));
@@ -184,6 +184,51 @@ test("a resent or repriced row never counts twice: a tail read replaces the last
   const after90 = await usageReport(store, threads, { range: "90d" }, now);
   assert.deepEqual(totalsOf(after90), await storeTotals(after90.since, after90.until), "the full read takes the old repricing");
   assert.equal(totalsOf(after90).turns, totalsOf(before90).turns);
+});
+
+test("the read every 10 min reads only the hours whose calls moved, and takes a late, a repriced and a deleted call", { skip }, async () => {
+  // Until 12-05 each such read built every kept sum again, 110,000 on live :5184, 542 MB in 120 s that went to the old space (p583).
+  await ch(`TRUNCATE TABLE ${TABLE}`);
+  const rows = calls(3000, 17);
+  await insert(rows);
+  let now = NOW;
+  const lines: string[] = [];
+  const asked: string[] = [];
+  const reader = clickhouseReader({ transport: "clickhouse", url: URL_, table: TABLE });
+  const store = new StoreUsage({ query: sql => (asked.push(sql), reader.query(sql)) }, TABLE, line => lines.push(line), () => now, 10 * MIN);
+  await store.pull();
+  // The first read takes no marks, since calls wait for it; the next one every 10 min reads them with every sum.
+  now += 10 * MIN;
+  await store.pull();
+  assert.equal(lines.filter(line => line.includes("full read")).length, 2);
+  const kept = Number(/for (\d+) sums/.exec(lines.findLast(line => line.includes("full read"))!)![1]);
+
+  const old = rows.filter(row => row.call_at < NOW - 20 * DAY);
+  const late = { ...old[0]!, source_key: "late:1", call_at: old[0]!.call_at - 7 * DAY };
+  await insert([late, { ...old[1]!, cost_output_usd: "9.000000000" }]);
+  await ch(`DELETE FROM ${TABLE} WHERE source_key = '${old[2]!.source_key}'`);
+  const moved = new Set([late, old[1]!, old[2]!].map(row => Math.floor(row.call_at / HOUR) * HOUR));
+  now += 10 * MIN;
+  asked.length = 0;
+  await store.pull();
+  const line = lines.find(text => text.includes("changed hours read"));
+  assert.ok(line, `the read named the hours that moved: ${lines.at(-1)}`);
+  const [, hours, sums] = /: (\d+) of \d+ hours moved, (\d+) sums/.exec(line)!;
+  assert.ok(Number(hours) >= moved.size && Number(hours) <= moved.size + 2, line);
+  assert.ok(Number(sums) * 20 < kept, `${sums} sums read again of ${kept}`);
+  assert.ok(!asked.some(sql => sql.includes("ARRAY JOIN") && !sql.includes(" OR ") && !sql.includes("call_at < ")), "no read of every sum");
+  for (const [range, bucket] of [["90d", "day"], ["30d", "hour"], ["24h", "minute"], ["7d", "hour"]] as const) {
+    const report = await usageReport(store, threads, { range, bucket }, now);
+    assert.deepEqual(totalsOf(report), await storeTotals(report.since, report.until), `${range} by ${bucket} equals the store`);
+    assert.deepEqual(reportBuckets(report), await storeBuckets(bucket, report.since, report.until), `${range} by ${bucket}, each bucket`);
+  }
+
+  // A read with nothing moved reads the marks alone.
+  now += 10 * MIN;
+  asked.length = 0;
+  await store.pull();
+  assert.match(lines.at(-1)!, /: 0 of \d+ hours moved, 0 sums/);
+  assert.equal(asked.filter(sql => sql.includes("ARRAY JOIN")).length, 0);
 });
 
 test("the Grafana transport reads the same sums as ClickHouse HTTP, from Grafana's column frames", { skip }, async () => {

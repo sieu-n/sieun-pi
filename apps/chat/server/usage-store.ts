@@ -291,26 +291,62 @@ const CALL_COLUMNS = `call_at, host, client, agent, thread, thread_name, session
  * tail read took 2.6 s with FINAL and 0.24 s this way (~/work/usage-one-source/usage-read-path/report.md). A key's call_at never changes
  * (store.md section 5, point 2), so every copy of a call falls on the same side of `from`.
  */
-function callsFrom(table: string, from: number, full: boolean): string {
-  const since = `call_at >= fromUnixTimestamp64Milli(toInt64(${from}))`;
+function callsFrom(table: string, from: number, full: boolean, spans?: readonly (readonly [number, number])[]): string {
+  const at = (ms: number) => `fromUnixTimestamp64Milli(toInt64(${ms}))`;
+  const since = `call_at >= ${at(from)}${spans ? ` AND (${spans.map(([start, end]) => `(call_at >= ${at(start)} AND call_at < ${at(end)})`).join(" OR ")})` : ""}`;
   return full
     ? `(SELECT ${CALL_COLUMNS} FROM ${table} FINAL WHERE ${since})`
     : `(SELECT ${CALL_COLUMNS} FROM ${table} WHERE ${since} ORDER BY collected_at DESC LIMIT 1 BY row_id)`;
 }
 
 /**
+ * Each hour's calls and newest `collected_at` from `from` on, read with FINAL. The table keeps the copy of a call with the newest
+ * `collected_at` (ReplacingMergeTree(collected_at), components/usage-collector/schema.sql), so a call that comes, is sent again, is priced
+ * again or is deleted moves its hour's pair, and an hour whose pair stayed holds the same calls.
+ */
+export function marksSql(table: string, from: number): string {
+  return `SELECT toFloat64(intDiv(toUnixTimestamp64Milli(call_at), ${GRAIN_MS.hour}) * ${GRAIN_MS.hour}) AS hour, toFloat64(count()) AS calls,
+  toFloat64(toUnixTimestamp64Milli(max(collected_at))) AS newest
+FROM ${table} FINAL WHERE call_at >= fromUnixTimestamp64Milli(toInt64(${from}))
+GROUP BY hour`;
+}
+
+/** Each hour's mark of `marksSql`'s answer, as "<calls>:<newest>". */
+export function marksOf(columns: Columns): Map<number, string> {
+  const hours = columns.hour ?? [];
+  const calls = columns.calls ?? [];
+  const newest = columns.newest ?? [];
+  if (calls.length !== hours.length || newest.length !== hours.length) throw new Error(`usage store: the marks answer has ${hours.length} hours, ${calls.length} counts and ${newest.length} times`);
+  const out = new Map<number, string>();
+  for (let i = 0; i < hours.length; i++) out.set(Number(hours[i]), `${Number(calls[i])}:${Number(newest[i])}`);
+  return out;
+}
+
+/** The hours as spans of whole hours, next hours joined. */
+function spansOf(hours: readonly number[]): [number, number][] {
+  const spans: [number, number][] = [];
+  for (const hour of [...hours].sort((a, b) => a - b)) {
+    const last = spans.at(-1);
+    if (last && last[1] === hour) last[1] = hour + GRAIN_MS.hour;
+    else spans.push([hour, hour + GRAIN_MS.hour]);
+  }
+  return spans;
+}
+
+/**
  * The store's sums of every grain from that grain's `from` on, in buckets of the grain's length, from one scan of the calls: three scans, one
  * per grain, took 3.0 to 7.3 s for a full read on the rig, and one took 1.8 to 2.8 s. A client with no threads names its session as the thread.
  */
-export function pullSql(table: string, from: Readonly<Record<GrainName, number>>, full: boolean): string {
-  const grains = GRAIN_NAMES.map(grain => `('${grain}', ${GRAIN_MS[grain]}, ${from[grain]})`).join(", ");
+export function pullSql(table: string, from: Readonly<Record<GrainName, number>>, full: boolean, spans?: readonly (readonly [number, number])[],
+  names: readonly GrainName[] = GRAIN_NAMES): string {
+  const grains = names.map(grain => `('${grain}', ${GRAIN_MS[grain]}, ${from[grain]})`).join(", ");
   return `SELECT g.1 AS grain, toFloat64(intDiv(toUnixTimestamp64Milli(call_at), g.2) * g.2) AS bucket, host, client, agent,
   if(thread = '', session, thread) AS thread_or_session, argMax(thread_name, call_at) AS thread_name, model, toFloat64(count()) AS turns,
   toFloat64(sum(input_tokens)) AS input, toFloat64(sum(output_tokens)) AS output, toFloat64(sum(cache_read_tokens)) AS cache_read,
   toFloat64(sum(cache_write_tokens)) AS cache_write, toFloat64(sum(cost_input_usd)) AS cost_input, toFloat64(sum(cost_output_usd)) AS cost_output,
   toFloat64(sum(cost_cache_read_usd)) AS cost_cache_read, toFloat64(sum(cost_cache_write_usd)) AS cost_cache_write,
   toFloat64(countIf(startsWith(cost_source, 'unpriced'))) AS unpriced
-FROM ${callsFrom(table, Math.min(...Object.values(from)), full)} ARRAY JOIN [${grains}] AS g
+FROM ${callsFrom(table, Math.min(...names.map(grain => from[grain])), full, spans)} ARRAY JOIN [${grains}] AS g
 WHERE toUnixTimestamp64Milli(call_at) >= g.3
 GROUP BY grain, bucket, host, client, agent, thread_or_session, model`;
 }
@@ -390,6 +426,12 @@ export class StoreUsage implements UsageSums {
    */
   private readonly days: Grain = { sums: new Map(), covered: Infinity };
   private pulling?: Promise<void>;
+  /**
+   * Each kept hour's mark (`marksSql`) as of the last full or changed-hours read. With marks, the read every `fullEvery` reads the marks and
+   * then only the hours whose mark moved (`pullChanged`). A full read built all 110,000 sums again every 10 min: on live :5184 at 21:44Z on
+   * 12-04 it made 542 MB in 120 s, and its sums went to the old space and died there (~/work/p583-gc).
+   */
+  private marks?: Map<number, string>;
   private fullAt = -Infinity;
   private read = false;
   private lastError?: string;
@@ -451,7 +493,7 @@ export class StoreUsage implements UsageSums {
    * so the next server starts from this file instead.
    */
   private *snapshotLines(at: number): Generator<string> {
-    yield JSON.stringify({ at, fullAt: this.fullAt, covered: Object.fromEntries(GRAIN_NAMES.map(name => [name, this.grains[name].covered])) });
+    yield JSON.stringify({ at, fullAt: this.fullAt, covered: Object.fromEntries(GRAIN_NAMES.map(name => [name, this.grains[name].covered])), ...(this.marks ? { marks: [...this.marks] } : {}) });
     for (const name of GRAIN_NAMES) {
       const sums = [...this.grains[name].sums.values()].flat();
       for (let i = 0; i < sums.length; i += SNAPSHOT_CHUNK) {
@@ -520,7 +562,7 @@ export class StoreUsage implements UsageSums {
         return { text: data.toString("utf8", from, stop), next: stop + 1 };
       };
       const head = lineAt(0);
-      const kept = JSON.parse(head.text) as { at: number; fullAt: number; covered: Record<GrainName, number> };
+      const kept = JSON.parse(head.text) as { at: number; fullAt: number; covered: Record<GrainName, number>; marks?: [number, string][] };
       if (!kept.covered || this.now() - kept.at >= TICKS_KEPT_MS - USAGE_PULL_MS) return;
       const fresh = Object.fromEntries(GRAIN_NAMES.map(grain => [grain, new Map<number, UsageTotal[]>()])) as Record<GrainName, Map<number, UsageTotal[]>>;
       let count = 0;
@@ -543,6 +585,7 @@ export class StoreUsage implements UsageSums {
         this.grains[name].covered = kept.covered[name];
       }
       this.fullAt = kept.fullAt;
+      this.marks = Array.isArray(kept.marks) ? new Map(kept.marks) : undefined;
       this.restoredAt = kept.at;
       this.sumDays(-Infinity);
       // A server at its stop writes the sums of its last pull, seconds before its successor reads them: those answer at once, as a 2 s
@@ -570,28 +613,22 @@ export class StoreUsage implements UsageSums {
     // Before the first read, a snapshot the tail read still covers needs only the tail; the full read, if due, follows at the next pull.
     const tailCovers = this.restoredAt !== undefined && now - this.restoredAt < TICKS_KEPT_MS - USAGE_PULL_MS;
     const full = this.read || !tailCovers ? now - this.fullAt >= this.fullEvery : false;
+    if (full && this.marks && this.read) return this.pullChanged(now);
     const from = Object.fromEntries(GRAIN_NAMES.map(grain => {
       const ms = GRAIN_MS[grain];
       return [grain, Math.floor((now - (full ? KEPT_MS[grain] : TICKS_KEPT_MS)) / ms) * ms];
     })) as Record<GrainName, number>;
     const started = performance.now();
     let rows: { grain: GrainName; sum: UsageTotal }[];
+    let marks: Map<number, string> | undefined;
     try {
+      // The marks are read before the sums, so a call that lands between the two moves its hour's mark at the next read. The first read
+      // takes none: calls wait for it, and the marks query would come first. The next read every `fullEvery` takes them.
+      if (full && this.read) marks = marksOf(await this.reader.query(marksSql(this.table, from.hour)));
       const columns = await this.reader.query(pullSql(this.table, from, full));
       rows = full ? await rowsInTurns(columns) : rowsOf(columns);
     } catch (error) {
-      // Logged once as the store stops answering, not at each 2 s pull. The kept sums stay, and a report says how old they are.
-      // A store that fails the first tail read after a restore leaves the snapshot's sums, shown as of their time.
-      if (!this.read && this.restoredAt !== undefined) {
-        this.read = true;
-        this.goodAt = this.restoredAt;
-      }
-      if (this.lastError === undefined) {
-        this.changes++;
-        const message = error instanceof Error ? error.message : String(error);
-        this.log(this.read ? `usage: the store stopped answering, so reports carry the sums of ${new Date(this.goodAt!).toISOString()}: ${message}` : `usage: the store is not reachable: ${message}`);
-      }
-      this.lastError = error instanceof Error ? error.message : String(error);
+      this.failed(error);
       return;
     }
     if (this.lastError !== undefined) this.log("usage: the store answers again");
@@ -603,7 +640,10 @@ export class StoreUsage implements UsageSums {
       if (list) list.push(sum);
       else fresh[grain].set(sum.bucket, [sum]);
     }
-    if (full) return this.takeFull(now, from, fresh);
+    if (full) {
+      this.marks = marks;
+      return this.takeFull(now, from, fresh);
+    }
     // Most 2 s tail reads bring no new call: 41 of 300 had one in 10 min on 11-24. Each call adds to every grain, so the hour sums from the
     // tail's first hour say whether anything changed.
     if (!changed) {
@@ -626,6 +666,83 @@ export class StoreUsage implements UsageSums {
     this.lastError = undefined;
     this.goodAt = now;
     if (changed) this.changes++;
+  }
+
+  /** Logged once as the store stops answering, not at each 2 s pull. The kept sums stay, and a report says how old they are. */
+  private failed(error: unknown): void {
+    // A store that fails the first tail read after a restore leaves the snapshot's sums, shown as of their time.
+    if (!this.read && this.restoredAt !== undefined) {
+      this.read = true;
+      this.goodAt = this.restoredAt;
+    }
+    if (this.lastError === undefined) {
+      this.changes++;
+      const message = error instanceof Error ? error.message : String(error);
+      this.log(this.read ? `usage: the store stopped answering, so reports carry the sums of ${new Date(this.goodAt!).toISOString()}: ${message}` : `usage: the store is not reachable: ${message}`);
+    }
+    this.lastError = error instanceof Error ? error.message : String(error);
+  }
+
+  /**
+   * The read every `fullEvery` once marks are kept: each hour's mark, then the hour and minute sums of only the hours whose mark moved, which
+   * replace those hours' buckets, and the Seoul days that hold them summed again. A late call, a call sent again or priced again and a deleted
+   * call each move their hour's mark, so the kept sums stay those a full read gives. The 10 s sums are the tail read's alone.
+   */
+  private async pullChanged(now: number): Promise<void> {
+    const from = Object.fromEntries(GRAIN_NAMES.map(grain => [grain, Math.floor((now - KEPT_MS[grain]) / GRAIN_MS[grain]) * GRAIN_MS[grain]])) as Record<GrainName, number>;
+    const started = performance.now();
+    const before = this.marks!;
+    let marks: Map<number, string>;
+    let hours: number[];
+    let rows: { grain: GrainName; sum: UsageTotal }[];
+    try {
+      marks = marksOf(await this.reader.query(marksSql(this.table, from.hour)));
+      hours = [...new Set([...marks.keys(), ...before.keys()])].filter(hour => hour >= from.hour && marks.get(hour) !== before.get(hour));
+      rows = hours.length ? await rowsInTurns(await this.reader.query(pullSql(this.table, from, true, spansOf(hours), ["hour", "minute"]))) : [];
+    } catch (error) {
+      this.failed(error);
+      return;
+    }
+    if (this.lastError !== undefined) this.log("usage: the store answers again");
+    const moved = new Set(hours);
+    for (const name of ["hour", "minute"] as const) {
+      const grain = this.grains[name];
+      const oldest = now - KEPT_MS[name];
+      for (const start of grain.sums.keys()) {
+        if (start < oldest || moved.has(Math.floor(start / GRAIN_MS.hour) * GRAIN_MS.hour)) grain.sums.delete(start);
+      }
+      grain.covered = Math.max(grain.covered, Math.floor(oldest / GRAIN_MS[name]) * GRAIN_MS[name]);
+    }
+    for (const { grain, sum } of rows) {
+      const sums = this.grains[grain].sums;
+      const list = sums.get(sum.bucket);
+      if (list) list.push(sum);
+      else sums.set(sum.bucket, [sum]);
+    }
+    this.sumDaysOf(new Set(hours.map(dayOf)));
+    this.marks = marks;
+    this.fullAt = now;
+    this.lastError = undefined;
+    this.goodAt = now;
+    if (hours.length) {
+      this.changes++;
+      void this.save(now);
+    }
+    this.log(`usage: the changed hours read of the store took ${Math.round(performance.now() - started)} ms: ${hours.length} of ${marks.size} hours moved, ${rows.length} sums`);
+  }
+
+  /** Sums again the Seoul days `days`, and drops the days the hour sums no longer cover. */
+  private sumDaysOf(days: ReadonlySet<number>): void {
+    const hours = this.grains.hour;
+    const covered = hours.covered === Infinity ? Infinity : dayOf(hours.covered + DAY_MS - 1);
+    for (const start of this.days.sums.keys()) if (start < covered) this.days.sums.delete(start);
+    this.days.covered = covered;
+    for (const start of days) {
+      if (start < covered) continue;
+      const merged = daySum(hours.sums, start);
+      if (merged.length) this.days.sums.set(start, merged);
+      else this.days.sums.delete(start);
+    }
   }
 
   /**
