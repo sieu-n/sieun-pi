@@ -203,6 +203,16 @@ test("a job thread goes without the tools that speak to the owner from before it
     assert.ok(after.includes(`${NEW_CORRECTIONS_LEAD}\n- c902 A second rule only a chat's block lists.`));
     assert.doesNotMatch(after, /You are a job of the agent/);
     assert.ok(getCurrentTools(roots.at(-1)! as never).some(tool => tool.name === "send_message"), "it keeps send_message for its report");
+
+    // A work thread whose context began with the chat's brief moves to the work brief at its next request, as a comm thread moves to its
+    // own (`WORK_REBUILT`). Until 12-06 it kept the chat's brief, which sends it to a tell_owner tool it lacks, until its next compaction.
+    const work = await threads.create({ name: "vent" });
+    assert.match(await ask(work.id, "start"), /This session is a chat/);
+    await threads.docPut(work.id, "agent.ref", { ...ref, role: "work" });
+    const moved = await ask(work.id, "a job report");
+    assert.ok(moved.includes(guidance([...WORK_BRIEF, persona(f.agentDir)])), "the work brief");
+    assert.doesNotMatch(moved, /This session is a chat/);
+    assert.equal(await ask(work.id, "a second job report"), moved, "the next request sends nothing new");
   } finally {
     await threads.shutdown();
   }

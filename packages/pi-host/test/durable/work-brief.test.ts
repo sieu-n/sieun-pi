@@ -5,8 +5,9 @@
  *    brief rewrites, fail here, so a rule added to the chat brief cannot miss work threads unseen.
  * 2. It names no tool or reply a work thread lacks, and keeps the lines a work thread acts on.
  * 3. A rule the work brief no longer cites prints in a work thread's corrections block.
- * 4. The brief is pinned per context: a work thread that began with the chat brief keeps it, and its block, until its next compaction,
- *    and gets no section again.
+ * 4. A work thread that began with the chat brief gets the work brief alone at its next request, and keeps its block until its next
+ *    compaction. Until 12-06 it kept the chat brief too, and on 12-06 the work threads of 5 of the 17 agents still read it, which tells
+ *    them to reach the owner through a tell_owner tool they lack (d10, ~/work/d10-261206/work-product-analytics-bot.md).
  *
  * On 11-29 the chat brief was 6,387 tokens of a work thread's first request and named tell_owner 6 times
  * (~/work/p467-prompt-slop/work/REPORT.md).
@@ -219,7 +220,7 @@ type Sections = Record<string, string | null>;
 const sectionsOf = (entries: readonly EntryRecord[]): Sections[] =>
   entries.filter(entry => entry.kind === "pi.system").map(entry => (entry.model?.[0] as { sections?: Sections }).sections ?? {});
 
-test("a work thread that began with the chat brief keeps it and its block until its next compaction, with no section sent again", async () => {
+test("a work thread that began with the chat brief gets the work brief at its next request and keeps its block until its next compaction", async () => {
   const f = fixture("pinned");
   const requests: Message[][] = [];
   const threads = new DurableThreads({
@@ -255,18 +256,21 @@ test("a work thread that began with the chat brief keeps it and its block until 
     assert.doesNotMatch(systems[0]!.corrections!, /^- c97 /m);
     const block = systems[0]!.corrections;
 
-    // It reads as a work thread from here on, as every running work thread does at the install.
+    // It reads as a work thread from here on, as every running work thread does at the install. Its next request sends the work brief
+    // alone, and the one after it the rule that brief stopped citing, beside the block it began with (`WORK_REBUILT`).
     await threads.docPut(old.id, "agent.ref", { agent: "ag_vent", dir: f.folder, role: "work" });
+    const before = systems.length;
     systems = await ask(old.id, "second");
+    assert.equal(systems.length, before + 1);
+    assert.equal(systems.at(-1)!.guidance, workGuidance);
+    assert.ok(!("corrections" in systems.at(-1)!), "the block stays as the context began");
     systems = await ask(old.id, "third");
-    for (const later of systems.slice(1)) {
-      for (const key of ["guidance", "corrections", NEW_CORRECTIONS_SECTION]) assert.ok(!(key in later), `${key} is not sent again: ${Object.keys(later).join(", ")}`);
-    }
+    assert.deepEqual(Object.keys(systems.at(-1)!), [NEW_CORRECTIONS_SECTION]);
+    assert.match(systems.at(-1)![NEW_CORRECTIONS_SECTION]!, /\n- c97 A reply may split into two messages\.$/);
     const running = getCurrentSystemPrompt(requests.at(-1)!);
-    assert.ok(running.includes(chatGuidance), "the brief it began with");
+    assert.ok(running.includes(workGuidance), "the work brief");
+    assert.doesNotMatch(running, /tell_owner, on every kind of turn/);
     assert.ok(running.includes(block!), "and the block it began with");
-    assert.doesNotMatch(running, /^- c97 /m, "c97 is in the brief the context holds, so it comes as no new correction");
-    assert.doesNotMatch(running, /You reach him through your agent's comm threads/);
 
     // Its next compaction starts a context with the work brief, and the block then prints the rule that brief does not cite.
     const open = await threads.thread(old.id);

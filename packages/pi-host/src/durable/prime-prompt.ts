@@ -903,7 +903,7 @@ export function conversationPromptInput(options: Pick<PrimePromptOptions, "agent
     ...(spawnedBy ? { spawnedBy } : {}),
     ...(depth >= (options.maxDepth ?? spawnDepthLimit()) ? { spawns: false } : {}),
     tools: options.tools ?? "prime",
-    skip: new Set([...PINNED_SECTIONS].filter(key => (shown[key] !== undefined && !(comm && COMM_REBUILT.has(key))) || (key === "harness" && depth === 0 && !at.rootDigest))),
+    skip: new Set([...PINNED_SECTIONS].filter(key => (shown[key] !== undefined && !(comm && COMM_REBUILT.has(key)) && !(work && WORK_REBUILT.has(key))) || (key === "harness" && depth === 0 && !at.rootDigest))),
     ...(options.bundledSkillsDir ? { bundledSkillsDir: options.bundledSkillsDir } : {}),
     ...(options.ledgerDir ? { ledgerDir: options.ledgerDir } : {}),
   };
@@ -988,7 +988,8 @@ export function primePrompt(options: PrimePromptOptions): Extension {
   const followed = follower();
   const render = (key: PromptKey) => async (input: PromptInput, context: Context): Promise<string | undefined> => {
     if (key === "harness" && input.conversationId === ROOT_CONVERSATION_ID) return undefined;
-    if (PINNED_SECTIONS.has(key) && input.shown[key] !== undefined && !(COMM_REBUILT.has(key) && await commRoot(input, context))) return input.shown[key];
+    if (PINNED_SECTIONS.has(key) && input.shown[key] !== undefined && !(COMM_REBUILT.has(key) && await commRoot(input, context))
+      && !(WORK_REBUILT.has(key) && await workRoot(input, context))) return input.shown[key];
     const current = (await build(input, context)).get(key);
     return UPDATED_SECTIONS.has(key) ? followed(key, await compared(input, context), current).section : current;
   };
@@ -1015,9 +1016,9 @@ export function primePrompt(options: PrimePromptOptions): Extension {
     const ledger = ledgerNow((named && ledgerRead(named)) ?? ledgerPath(options.ledgerDir ?? chatDataDir(options.agentDir)));
     if (!ledger) return shown;
     const root = input.conversationId === ROOT_CONVERSATION_ID;
-    // The block hides the rules the context's own brief cites. That brief is pinned too, so the ids are read off the guidance the context
-    // shows: a work thread that began with the chat brief keeps the chat's set until its next compaction, and gets no line for a rule
-    // its brief still holds in full.
+    // The block hides the rules the context's own brief cites, so the ids are read off the guidance the context shows: a work thread
+    // that began with the chat brief gets the work brief at its next request (`WORK_REBUILT`), and from the request after it a line for
+    // each rule the chat brief held and the work brief does not.
     // A work root's block also hides the ids its agent's brief and role text cite (`workCites`), as its first build did.
     const agent = root ? named : undefined;
     const cites = agent?.role === "work" ? workCites(agent, input.agent.instructions) : [];
@@ -1086,6 +1087,18 @@ const CLAUDE_MD = /(^|\/)CLAUDE\.md$/i;
  * thread that showed the chat's brief or an older comm brief moves to the one this release holds, as one changed section.
  */
 const COMM_REBUILT: ReadonlySet<PromptKey> = new Set(["corrections", "guidance"]);
+/**
+ * The pinned section a work thread's root rebuilds at each request: its brief (`WORK_BRIEF`), so a context that began with the chat's
+ * brief or an older work brief moves to the one this release holds, as one changed section at its tail. Until 12-06 such a context kept
+ * the chat's brief until its next compaction. That brief tells the thread to reach the owner only through tell_owner, which a work thread
+ * lacks, and the copy of 11-28 opens its release bullet with c74's pre-approval of every prod promote, which c269 replaced. On 12-06 the
+ * work threads of 5 of the 17 agents still read it, product analytics bot's since its compaction of 11-28 (d10,
+ * ~/work/d10-261206/work-product-analytics-bot.md).
+ */
+const WORK_REBUILT: ReadonlySet<PromptKey> = new Set(["guidance"]);
+async function workRoot(input: PromptInput, context: Context): Promise<boolean> {
+  return input.conversationId === ROOT_CONVERSATION_ID && (await threadAgent(input.read, context))?.role === "work";
+}
 
 /** The text of a conversation's first input, a job's task, or undefined when it has none yet. */
 async function firstInput(harness: Harness | undefined, conversationId: ConversationId, context: Context): Promise<string | undefined> {

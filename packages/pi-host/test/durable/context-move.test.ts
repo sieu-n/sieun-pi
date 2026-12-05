@@ -156,7 +156,10 @@ test("a work thread's context from before both layouts keeps its layout while wa
     const old = await startOld(id, first, { newCorrections: true });
     assert.ok(old.preamble!.includes(`\nConversation log: ${threads.fileOf(id)}\n`) && old.context!.includes("Keep the relay page up.") && !(THREAD_SECTION in old) && !holdsUpdates(old));
     for (const key of ["delegation", "skills", "rules", "writing", "working", "instructions"]) assert.equal(old[key], fresh[key], `${key} is the text the current code builds`);
-    let count = (await ask(id, "second")).length;
+    // A work root rebuilds its brief at each request (`WORK_REBUILT`), so the second request sends the one the current code builds, alone.
+    let systems = await ask(id, "second");
+    assert.deepEqual(sectionsOf(systems.at(-1)!), { guidance: fresh.guidance });
+    let count = systems.length;
     const before = count;
 
     // Warm, files unchanged: nothing is written, and the context keeps Prime's layout.
@@ -167,7 +170,7 @@ test("a work thread's context from before both layouts keeps its layout while wa
     describe(f.alpha, "Use before any fixture work.");
     writeFileSync(join(f.cwd, "AGENTS.md"), repoRules([...RULES, "13. Measure our own side first."]));
     time.now += MIN;
-    let systems = await ask(id, "fourth");
+    systems = await ask(id, "fourth");
     assert.deepEqual(systems.slice(count).map(message => Object.keys(sectionsOf(message))), [["context", "skills"]]);
     assert.ok(sectionsOf(systems.at(-1)!).skills!.length > fresh.skills!.length / 2, "the whole list, not one entry");
     count = systems.length;
@@ -188,8 +191,9 @@ test("a work thread's context from before both layouts keeps its layout while wa
     assert.match(moved.skills!, /Use before any fixture work\./);
     assert.match(moved.context!, /13\. Measure our own side first\./);
     assert.ok(!moved.context!.includes("Keep the relay page up."), "the brief left Project Context for its own section");
-    // The pinned sections keep the text the context holds.
-    for (const key of ["guidance", "corrections"]) assert.equal(moved[key], old[key], `${key} is pinned`);
+    // The pinned block keeps the text the context holds, and the brief is the one the second request sent.
+    assert.equal(moved.corrections, old.corrections, "corrections is pinned");
+    assert.equal(moved.guidance, fresh.guidance);
     assert.match(moved.corrections!, /A line only this context's corrections holds\.$/);
     // The model reads the lines it read before, in another order.
     const cold = getCurrentSystemPrompt(requests.at(-1)!.messages);
@@ -235,7 +239,7 @@ test("a work thread's context from before both layouts keeps its layout while wa
     // The requests after the move start with its bytes.
     startsWith(sixth, fifth, "the request after the move");
     startsWith(seventh, sixth, "the request with the next changed description");
-    assert.equal(before, 2, "the old context began with its one system entry");
+    assert.equal(before, 3, "the old context began with its one system entry, and the brief came after it");
   } finally {
     await threads.shutdown();
   }
