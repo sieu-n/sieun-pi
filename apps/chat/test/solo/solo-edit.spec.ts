@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { composerInput, conversation, open, tag } from "../channel/helpers";
+import { fakeLive } from "../fake-live";
 
 const sidebar = (page: Page) => page.getByRole("navigation", { name: "Conversations" });
 const soloGroup = (page: Page) => sidebar(page).locator('[data-section="solo"]');
@@ -94,15 +95,16 @@ test("a Solo row's menu closes the room with Undo in its toast, and Reopen room 
 });
 
 test("the Solo section stays with an empty hint and a New Solo room row when no Solo room exists", async ({ page }) => {
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    const server = ws.connectToServer();
-    server.onMessage((message) => {
-      const event = JSON.parse(String(message)) as { type: string; sidebar?: { solo: unknown[] }; order?: { solo?: string[] } };
+  // The first load kept its sidebar (page-db.ts), and a reload that names it gets a hello whose `same` stands for it, with no sidebar to empty.
+  await page.addInitScript(() => indexedDB.deleteDatabase("chat.pages"));
+  await fakeLive(page, {
+    fromServer: (text) => {
+      const event = JSON.parse(text) as { type: string; sidebar?: { solo: unknown[] }; order?: { solo?: string[] } };
       if (event.sidebar) event.sidebar.solo = [];
       // A change's rows go into the lists the page holds, so only a new order could put a Solo room back.
       if (event.type === "sidebar_rows") delete event.order?.solo;
-      ws.send(JSON.stringify(event));
-    });
+      return JSON.stringify(event);
+    },
   });
   await page.reload();
   await expect(page.getByTestId("main-panel")).toBeVisible();
