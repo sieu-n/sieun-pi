@@ -9,8 +9,9 @@
  * shows and 7.4M tokens a day over all agents, about $197 a day at Opus cache rates, with no measured effect yet, so it is an agent's
  * setting, off by default, until a test run shows whether it changes what a builder does (c238).
  *
- * An agent whose ref says `rulesAt: "before-write"` gets the rule before a write or edit tool call runs, since that call names its path in
- * its arguments (`rulesBeforeWrite`). On 12-05 job 1aa680c1 wrote apps/api-portal outreach.ts in place with the write tool at 09:48:54Z,
+ * An agent whose ref says `rulesAt: "before-write"` gets the checkout's own rule before a write or edit tool call runs, since that call
+ * names its path in its arguments (`rulesBeforeWrite`). A user rule under ~/.claude/rules keeps the default timing: typescript.md was in
+ * 538 of 1,284 calls this would have held from 11-29 to 12-05, and no served-file break stands behind it. On 12-05 job 1aa680c1 wrote apps/api-portal outreach.ts in place with the write tool at 09:48:54Z,
  * got app-api-portal.md, which says to use swap-in.mjs, on that result, and put HEAD back at 09:49:02Z; the portal answered 500 in between
  * (board step p604). The call is held once: rules.ts answers it with a line and the rule instead of running it, records the rule as held
  * the way a result does, and the same call sent again runs. The rule reaches the same writers as by default, one round trip earlier; the
@@ -357,7 +358,11 @@ export async function rulesBeforeWrite(harness: Harness, call: ToolHookCall, api
   if (!target) return undefined;
   const paths = overlayPaths(agent.test ? agent.overlays : undefined);
   const source = swapSource(paths.at(target));
-  const rules = await loadRules(harness, call, api, context, matchedRules([source ? paths.at(source) : paths.at(target)], ctx, paths));
+  // Only the checkout's own rule files hold a call; a user rule under ~/.claude/rules still comes on the write's result.
+  const checkout = hostRules().rootOf(dirname(source ?? target));
+  const own = checkout ? join(checkout, ".claude", "rules") : null;
+  const matched = matchedRules([source ? paths.at(source) : paths.at(target)], ctx, paths).filter(rule => own !== null && inside(rule.file, own));
+  const rules = await loadRules(harness, call, api, context, matched);
   if (!rules.length) return undefined;
   const content = call.arguments?.content;
   if (call.name === "write" && typeof content === "string" && content) await keepHeldWrite(harness, api, context, target, content);

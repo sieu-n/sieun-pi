@@ -50,6 +50,10 @@ const HELD = /^Held once, not written yet, so you can read \.claude\/rules\/ts\.
 const rulesIn = (text: string) => text.split("(rule from .claude/rules").length - 1;
 const ref = (at?: string) => ({ agent: "ag_portal", dir: join(dir, "agents", "portal"), role: "job", ...at ? { rulesAt: at } : {} });
 
+// A user rule, as ~/.claude/rules/typescript.md is, for the files under any src/user folder.
+mkdirSync(join(process.env.HOME, ".claude/rules"), { recursive: true });
+writeFileSync(join(process.env.HOME, ".claude/rules/user.md"), "---\npaths:\n  - '**/src/user/**'\n---\n\nThe user's own rule.\n");
+
 let rules: DurableRules;
 before(async () => { rules = await DurableRules.load(); });
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -125,6 +129,20 @@ test("a held write sent again with empty content writes the held content once, a
   assert.equal(out[2]!.text, "export const b = 2;\n", "the resend wrote the content the held call carried");
   assert.ok(!out[3]!.isError, out[3]!.text);
   assert.equal(readFileSync(join(cwd, "src/b.ts"), "utf8"), "", "a later empty write runs as written");
+});
+
+test("a user rule under ~/.claude/rules holds no call: alone it comes on the write's result, and beside the checkout's rule on the resend's result", async () => {
+  const cwd = repo("user-rule");
+  mkdirSync(join(cwd, "src/user"));
+  const alone = await run("604e0000-0000-4000-8000-000000000007", cwd, ref("before-write"), [fauxToolCall("write", { path: "src/user/notes.md", content: "# Notes\n" })]);
+  assert.ok(!alone.out[0]!.isError && alone.out[0]!.text.includes("The user's own rule.") && rulesIn(alone.out[0]!.text) === 1, alone.out[0]!.text);
+  assert.equal(readFileSync(join(cwd, "src/user/notes.md"), "utf8"), "# Notes\n");
+  const write = fauxToolCall("write", { path: "src/user/a.ts", content: "export const a = 1;\n" });
+  const { out, held } = await run("604e0000-0000-4000-8000-000000000008", cwd, ref("before-write"), [write, { ...write, id: "write-again" }]);
+  assert.match(out[0]!.text, HELD);
+  assert.ok(out[0]!.text.includes("Use strict types.") && !out[0]!.text.includes("The user's own rule.") && rulesIn(out[0]!.text) === 1, out[0]!.text);
+  assert.ok(!out[1]!.isError && out[1]!.text.includes("The user's own rule.") && rulesIn(out[1]!.text) === 1, out[1]!.text);
+  assert.deepEqual(held.sort(), ["ts.md", "user.md"]);
 });
 
 test("by default and with rulesAt \"write\" the first write runs and carries the rule on its result", async () => {
