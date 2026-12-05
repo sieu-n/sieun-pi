@@ -513,9 +513,22 @@ class ReplTest(unittest.TestCase):
         self.assertEqual(one(follow, "result")["text"], "10")
 
     def test_interrupt_await_suspended(self):
-        events = self._interrupt_after_running(
-            "await", "import asyncio\nawait asyncio.sleep(1e9)"
+        code = "\n".join(
+            [
+                "import asyncio",
+                "asyncio.get_running_loop().call_soon(print, 'suspended')",
+                "await asyncio.sleep(1e9)",
+            ]
         )
+        self.repl.send({"type": "execute", "id": "await", "code": code})
+        # The callback runs only after the cell's step yields in its await, so
+        # its line means the interrupt finds the cell suspended there.
+        events: list[dict] = []
+        while "suspended\n" not in stream_text(events, "stdout"):
+            self.assertIsNone(one(events, "done"), events)
+            events.append(self.repl.read_event(timeout=120))
+        self.repl.send({"type": "interrupt"})
+        events += self.repl.until_done("await")
         error = one(events, "error")
         self.assertEqual(error["ename"], "KeyboardInterrupt")
         self.assertIn("await asyncio.sleep(1e9)", "".join(error["traceback"]))
@@ -1323,19 +1336,45 @@ class ReplTest(unittest.TestCase):
         )
         self.assertEqual([item["active"] for item in seen], [True, False, True, False])
 
+    # Cell code: does any member of a process group still run? A killed child
+    # whose shell died first is a zombie of systemd --user until that manager
+    # reaps it, and the manager went 27 to 57 s without answering on 12-04, so
+    # BashHandle._group_alive() (kill(-pgid, 0)) reads True for a dead group.
+    _GROUP_RUNS = (
+        "import os\n"
+        "def group_runs(pgid):\n"
+        "    for name in filter(str.isdigit, os.listdir('/proc')):\n"
+        "        try:\n"
+        "            stat = open(f'/proc/{name}/stat').read().rsplit(')', 1)[1].split()\n"
+        "        except OSError:\n"
+        "            continue\n"
+        "        if int(stat[2]) == pgid and stat[0] != 'Z':\n"
+        "            return True\n"
+        "    return False\n"
+    )
+
     def test_cancelled_released_bash_await_keeps_completion_notice(self):
+        # The command prints only after the test opens its gate, which happens
+        # after the cancelled await. A fixed `sleep 0.15` printed first when the
+        # kernel waited for a CPU at load 500+ (spawn 74 ms plus a timeout that
+        # landed 177 ms late), so the owned case read 'finished'.
         mime = "application/vnd.prime-agent.bash-activity+json"
+        gates = self.enterContext(tempfile.TemporaryDirectory())
         for released in (False, True):
             with self.subTest(released=released):
+                gate = os.path.join(gates, f"go-{released}")
+                command = f"until [ -e {gate} ]; do sleep 0.02; done; printf finished"
                 events = self.repl.execute(
                     "cancel-start",
                     "from rlm import bash\nimport asyncio\n"
-                    "handle = bash('sleep 0.15; printf finished')\n"
+                    + self._GROUP_RUNS
+                    + f"handle = bash({command!r})\n"
                     + ("handle.pid\n" if released else "")
                     + "try:\n    await asyncio.wait_for(handle, 0.01)\n"
-                    "except TimeoutError:\n    pass\nhandle._group_alive()",
+                    "except TimeoutError:\n    pass\ngroup_runs(handle._pid)",
                 )
                 self.assertEqual(one(events, "result")["text"], str(released))
+                Path(gate).touch()
                 requests = []
                 cursor = 0
                 while True:
@@ -1352,6 +1391,11 @@ class ReplTest(unittest.TestCase):
                 self.assertEqual(one(checked, "result")["text"], "'finished'" if released else "''")
 
     def test_interrupt_during_bash_notifier_construction_rolls_back_activity(self):
+        # The rollback's SIGKILL leaves the shell's `sleep` a zombie of systemd
+        # --user, so the check waits until no member runs instead of until
+        # kill(-pgid, 0) fails within 3 s. The 25 s bound stays under
+        # read_event's 30 s, and the sleep outlasts it, so a rollback that sends
+        # no kill fails on the tuple below.
         code = "\n".join(
             [
                 "from rlm import bash, repl as bridge",
@@ -1367,7 +1411,7 @@ class ReplTest(unittest.TestCase):
                 "        threading.Event().wait(10)",
                 "    return stop_at_notice_construction",
                 "sys.settrace(stop_at_notice_construction)",
-                "handle = bash('sleep 30')",
+                "handle = bash('sleep 600')",
             ]
         )
         self.repl.send({"type": "execute", "id": "construct", "code": code})
@@ -1388,9 +1432,12 @@ class ReplTest(unittest.TestCase):
         checked = self.repl.execute(
             "construct-check",
             "sys.settrace(None)\n"
-            "assert await interrupted_handle._await_group_death(3)\n"
+            + self._GROUP_RUNS
+            + "import time\ndeadline = time.monotonic() + 25\n"
+            "while group_runs(interrupted_handle._pid) and time.monotonic() < deadline:\n"
+            "    await asyncio.sleep(0.05)\n"
             "(inspect.getcoroutinestate(unscheduled_notice), interrupted_handle._reap_callback, "
-            "interrupted_handle._group_alive())",
+            "group_runs(interrupted_handle._pid))",
         )
         self.assertEqual(one(checked, "result")["text"], "('CORO_CLOSED', None, False)")
 
