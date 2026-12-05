@@ -172,12 +172,28 @@ describe("owner posts and the feed", () => {
   test("a reply_to with the message id of an input queued behind newer posts answers that input's post", async () => {
     // A contact finder blind check on 11-21: p2 and p3 reached the comm thread during a long turn, p2's input entered after p3 was posted,
     // and the answer whose reply_to was p2's message id was stored as answers=p3.
-    const older = await s.send("POST", `/api/c/${ROOM}/send`, { text: `quiet, does it work today? ${Date.now()}`, requestId: "queued-1" });
-    const newer = await s.send("POST", `/api/c/${ROOM}/send`, { text: `quiet, fast vs thorough? ${Date.now()}`, requestId: "queued-2" });
-    await until(() => posts(s), page => page.find(p => p.id === newer.body.item.id)?.deliveries[0]?.state === "delivered");
-    const entered = Date.now() + 60_000;
-    for (const [i, text] of [older.body.item.text, newer.body.item.text].entries()) {
-      for (const e of inputs(host, vent().comm?.[ROOM] ?? ids.vent, text)) e.model![0]!.timestamp = entered + i * 1000;
+    const stamp = Date.now();
+    const texts = [`quiet, does it work today? ${stamp}`, `quiet, fast vs thorough? ${stamp}`];
+    // Each input carries its late time from its first write, as a queued input does. Until 12-05 the test rewrote the times after delivery,
+    // and at box load the server's own feed read the inputs before that and matched both answers to the newer post.
+    const entered = stamp + 60_000;
+    const clock = host.now;
+    host.beforeSubmit = (_thread: string, input: SubmitInput) => {
+      const at = texts.findIndex(text => input.text?.includes(text));
+      if (at >= 0) host.now = () => ((host.now = clock), entered + at * 1000);
+    };
+    let older = "";
+    let newer = "";
+    try {
+      older = (await s.send("POST", `/api/c/${ROOM}/send`, { text: texts[0], requestId: "queued-1" })).body.item.id;
+      newer = (await s.send("POST", `/api/c/${ROOM}/send`, { text: texts[1], requestId: "queued-2" })).body.item.id;
+      await until(() => posts(s), page => page.find(p => p.id === newer)?.deliveries[0]?.state === "delivered");
+    } finally {
+      host.beforeSubmit = undefined;
+      host.now = clock;
+    }
+    for (const [at, text] of texts.entries()) {
+      assert.deepEqual(inputs(host, vent().comm?.[ROOM] ?? ids.vent, text).map(e => e.model![0]!.timestamp), [entered + at * 1000]);
     }
     await s.app.rooms.feed(vent());
     for (const [id, at] of [["c_q1", entered], ["c_q2", entered + 1000]] as const) {
@@ -186,8 +202,8 @@ describe("owner posts and the feed", () => {
     }
     await s.app.rooms.feed(vent());
     const page = await posts(s);
-    assert.equal(page.find(p => p.text === "queued c_q1")?.answers, older.body.item.id);
-    assert.equal(page.find(p => p.text === "queued c_q2")?.answers, newer.body.item.id);
+    assert.equal(page.find(p => p.text === "queued c_q1")?.answers, older);
+    assert.equal(page.find(p => p.text === "queued c_q2")?.answers, newer);
   });
 
   test("a first reply with no reply_to answers the post its round puts 👀 on, not a newer post that entered the same run", async () => {

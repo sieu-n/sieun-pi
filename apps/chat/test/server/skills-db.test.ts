@@ -940,20 +940,37 @@ test("each skills change made while another connection holds chat.sqlite's write
   const file = join(dirname(fixture.root), "chat.sqlite");
   const other = new DatabaseSync(file);
   t.after(() => other.close());
-  /** Runs one change while `other` holds the lock for 300 ms, as an ingest in the worker does, and counts the timer ticks meanwhile. */
+  // Each try that finds the lock held, with the timer tick count at that moment. The lock goes free on that event, never on a wall clock.
+  const tries: number[] = [];
+  let ticks = 0;
+  const tx = db["tx"].bind(db);
+  db["tx"] = ((fn: () => unknown, name?: string) => {
+    try {
+      return tx(fn, name);
+    } catch (error) {
+      if (error instanceof SkillsBusy && other.isTransaction) tries.push(ticks);
+      throw error;
+    }
+  }) as typeof tx;
+  /**
+   * Runs one change while `other` holds the lock, as an ingest in the worker does. The lock goes free at a timer tick once the change has
+   * found it held twice, so the change waited for the lock, and a tick between its tries shows the event loop stayed free while it waited.
+   * Counting ticks over a fixed 300 ms hold failed at box load 400 on 12-05 ("install left the event loop free while it waited (4 ticks)").
+   */
   const whileLocked = async <T>(name: string, change: () => Promise<T>): Promise<T> => {
     other.exec("BEGIN IMMEDIATE");
-    let ticks = 0;
-    const tick = setInterval(() => ticks++, 20);
-    const free = setTimeout(() => other.exec("ROLLBACK"), 300);
-    const began = performance.now();
+    tries.length = 0;
+    ticks = 0;
+    const tick = setInterval(() => {
+      ticks++;
+      if (other.isTransaction && tries.length >= 2 && ticks > tries[0]!) other.exec("ROLLBACK");
+    }, 20);
     try {
       const out = await change();
-      assert.ok(performance.now() - began >= 250, `${name} waited for the lock`);
-      assert.ok(ticks >= 5, `${name} left the event loop free while it waited (${ticks} ticks)`);
+      assert.ok(tries.length >= 2, `${name} found the lock held and tried again (${tries.length} tries)`);
+      assert.ok(tries.every((at, i) => i === 0 || at > tries[i - 1]!), `${name} left the event loop free between its tries (ticks ${tries.join(", ")})`);
       return out;
     } finally {
-      clearTimeout(free);
       clearInterval(tick);
       if (other.isTransaction) other.exec("ROLLBACK");
     }
