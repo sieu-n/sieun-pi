@@ -153,6 +153,11 @@ export interface RlmThread {
   recordUsage?: (row: UsageRow) => void;
   /** What a conversation's turn waits for in pi-pool now; pi-host passes the open file's `LiveTasks.waitOf` (`pool-wait.ts`). */
   poolWait?: (conversation: number) => Promise<PoolWait | undefined>;
+  /**
+   * Whether the thread is archived now; pi-host passes its index's flag. A kernel start that fails once its thread is archived is the
+   * archive's doing and no failed start (`ensure`).
+   */
+  archived?: () => boolean;
   log?: (line: string) => void;
 }
 
@@ -441,9 +446,14 @@ export class DurableRlm {
     while (slot.freeing) await slot.freeing;
     if (slot.kernel?.alive && !slot.starting) return { kernel: slot.kernel, restarted: false };
     const began = Date.now();
-    // host.log's "kernel start failed" and "kernel start slow" lines are what apps/chat scripts/duties/kernel-starts.ts counts.
+    // host.log's "kernel start failed" and "kernel start slow" lines are what apps/chat scripts/duties/kernel-starts.ts counts. A start that
+    // fails after its thread's archive gets a line of its own: the chat server removes an archived test agent's folder at once, while the
+    // archive still aborts the thread's runs, so its fence's bwrap finds no folder to bind. Four of the 12 failed starts the 06:32 KST
+    // 12-06 Area review counted were these (908428c5 twice, 6dd1ac53, 5af217c0), each logged under 0.1 s before "archived: aborted its runs".
     slot.starting ??= this.start(slot, depth, progress).catch(error => {
-      if (!slot.startAbort?.signal.aborted) this.log(`${slot.session}: kernel start failed after ${Math.round((Date.now() - began) / 1000)} s: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`);
+      const why = `after ${Math.round((Date.now() - began) / 1000)} s: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`;
+      if (slot.thread.archived?.()) this.log(`${slot.session}: kernel start ended by the thread's archive ${why}`);
+      else if (!slot.startAbort?.signal.aborted) this.log(`${slot.session}: kernel start failed ${why}`);
       throw error;
     }).finally(() => (slot.starting = undefined));
     return slot.starting;

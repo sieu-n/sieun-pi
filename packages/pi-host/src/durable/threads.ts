@@ -765,6 +765,7 @@ export class DurableThreads {
       id, file, name, harness, models,
       get cwd() { return cwd(); },
       poolWait: async conversation => (await this.open.get(id)?.catch(() => undefined))?.live.waitOf(conversation),
+      archived: () => this.index.get(id)?.archived === true,
       submit: input => this.submit(id, { conversation: input.conversation, text: input.text, requestId: input.requestId, whenBusy: input.whenBusy, entry: input.entry }),
       roots: async () => {
         const threads: RootRow[] = this.list().map(row => ({ kind: "pi", id: row.id, name: row.name, cwd: row.cwd, status: row.status }));
