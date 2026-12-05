@@ -40,9 +40,18 @@ import { agentRecords, roleHolder } from "./role-holder.ts";
 
 /** What svelte-check counted, and one `file:line message` line per error or warning it printed. */
 export interface TypeErrors { errors: number; warnings: number; lines: string[] }
-/** The spec files with a failed test, each with the titles of those tests, and how many tests ran. `flaked` names the files of `failed` in a
- * folder run that passed when they ran alone; `specFailures` sets it, and a single report leaves it out. */
-export interface SpecFailures { ran: number; failed: { file: string; tests: string[] }[]; flaked?: string[] }
+/**
+ * One failed test as the run saw it: the first line of its error, the spec line it stopped at (`where`, file:line) with that line's code,
+ * how long it ran and when it started, in ms after the run's first test. `run` says which run failed it: the folder run of every spec, or
+ * the file's run alone.
+ */
+export interface TestError { run: "folder" | "alone"; file: string; test: string; error: string; where: string | null; code: string | null; ms: number; start: number }
+/**
+ * The spec files with a failed test, each with the titles of those tests, and how many tests ran. `flaked` names the files of `failed` in a
+ * folder run that passed when they ran alone; `specFailures` sets it, and a single report leaves it out. `errors` holds each failed test's
+ * first error, the folder run's ones first, and is left out when no test failed.
+ */
+export interface SpecFailures { ran: number; failed: { file: string; tests: string[] }[]; flaked?: string[]; errors?: TestError[] }
 /** A check's result, or why it could not run. A reason never becomes a number: the review leaves the metric's key out, so it reads not measured. */
 export type Measured<T> = T | { notMeasured: string };
 export interface WebChecks { release: string; types: Measured<TypeErrors> }
@@ -101,7 +110,17 @@ export function parseSvelteCheck(stdout: string): TypeErrors | null {
   return done;
 }
 
-interface ReportSuite { specs?: { title: string; file: string; tests?: { status?: string }[] }[]; suites?: ReportSuite[] }
+interface ReportError { message?: string; location?: { file?: string; line?: number }; snippet?: string }
+interface ReportResult { status?: string; duration?: number; startTime?: string; error?: ReportError; errors?: ReportError[] }
+interface ReportSuite { specs?: { title: string; file: string; tests?: { status?: string; results?: ReportResult[] }[] }[]; suites?: ReportSuite[] }
+
+/** The spec line an error stopped at, as file:line under test/, and its code from the error's snippet, the line Playwright marks with ">". */
+function errorPlace(error: ReportError, file: string): { where: string | null; code: string | null } {
+  const line = error.location?.line;
+  const at = error.location?.file?.split("/test/").pop() ?? file;
+  const marked = (error.snippet ?? "").split("\n").map(plain).find(text => text.startsWith(">"));
+  return { where: line ? `${at}:${line}` : null, code: marked ? marked.replace(/^>\s*\d+\s*\|\s*/, "") : null };
+}
 /**
  * Reads Playwright's JSON report. A test counts as failed when its status is `unexpected`, which is what makes a run exit 1; a `flaky` one
  * failed and then passed on the config's one retry. Null when the text is no report. A run whose fixture server never came up reports 0
@@ -118,16 +137,31 @@ export function parseSpecReport(text: string): Measured<SpecFailures> | null {
   const ran = report.stats.expected + (report.stats.unexpected ?? 0) + (report.stats.flaky ?? 0);
   if (!ran) return { notMeasured: `the spec run ran no test${report.errors?.[0]?.message ? `: ${plain(report.errors[0].message)}` : ""}` };
   const failed = new Map<string, string[]>();
+  const errors: (Omit<TestError, "run" | "start"> & { startedAt: number | null })[] = [];
+  let first = Infinity;
   const walk = (suite: ReportSuite): void => {
     for (const spec of suite.specs ?? []) {
-      if (spec.tests?.some(test => test.status === "unexpected")) failed.set(spec.file, [...(failed.get(spec.file) ?? []), spec.title]);
+      for (const result of (spec.tests ?? []).flatMap(test => test.results ?? [])) if (result.startTime) first = Math.min(first, Date.parse(result.startTime));
+      const unexpected = spec.tests?.filter(test => test.status === "unexpected") ?? [];
+      if (!unexpected.length) continue;
+      failed.set(spec.file, [...(failed.get(spec.file) ?? []), spec.title]);
+      const result = unexpected.flatMap(test => test.results ?? [])[0];
+      if (!result) continue;
+      const error = result.error ?? result.errors?.[0] ?? {};
+      const line = error.message?.split("\n").map(plain).find(Boolean);
+      errors.push({
+        file: spec.file, test: spec.title, error: cut(line ?? `the test ended ${result.status ?? "with no status"}`, 300), ...errorPlace(error, spec.file),
+        ms: result.duration ?? 0, startedAt: result.startTime ? Date.parse(result.startTime) : null,
+      });
     }
     suite.suites?.forEach(walk);
   };
   report.suites.forEach(walk);
+  const timed: TestError[] = errors.map(({ startedAt, ...error }) => ({ run: "folder", ...error, start: startedAt === null ? 0 : startedAt - first }));
   return {
     ran,
     failed: [...failed].map(([file, tests]) => ({ file, tests })).sort((a, b) => a.file.localeCompare(b.file)),
+    ...(timed.length ? { errors: timed } : {}),
   };
 }
 
@@ -488,6 +522,7 @@ async function specFailures(release: string, scratch: string): Promise<Measured<
   if ("notMeasured" in folder) return folder;
   const failed: SpecFailures["failed"] = [];
   const flaked: string[] = [];
+  const errors: TestError[] = [...folder.errors ?? []];
   for (const [n, { file }] of folder.failed.entries()) {
     // Two alone runs: on 12-02 at box load 205 to 321 timeline.spec.ts, upload-progress.spec.ts, hop-frames.spec.ts and layer-tree.spec.ts
     // failed one alone run on release 9940343, whose web code matched b4572c3, where the first three passed alone and the fourth never failed.
@@ -497,10 +532,12 @@ async function specFailures(release: string, scratch: string): Promise<Measured<
       if (!("notMeasured" in alone) && !alone.failed.length) break;
     }
     if (!alone || "notMeasured" in alone) failed.push(folder.failed[n]!);
-    else if (alone.failed.length) failed.push(...alone.failed);
-    else flaked.push(file);
+    else if (alone.failed.length) {
+      failed.push(...alone.failed);
+      errors.push(...(alone.errors ?? []).map(error => ({ ...error, run: "alone" as const })));
+    } else flaked.push(file);
   }
-  return { ran: folder.ran, failed, flaked };
+  return { ran: folder.ran, failed, flaked, ...(errors.length ? { errors } : {}) };
 }
 
 /**

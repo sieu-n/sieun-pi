@@ -52,6 +52,30 @@ test("a Playwright report reads as the spec files with a failed test, and a flak
   assert.deepEqual(red, { ran: 4, failed: [{ file: "shell/first-hello.spec.ts", tests: ["a hello fills the sidebar", "a second hello"] }] });
 });
 
+test("a failed test keeps its first error line, the spec line it stopped at with its code, its time and when it started", () => {
+  const failedResult = (startTime: string, error: object) => ({ status: "unexpected", results: [{ status: "timedOut", duration: 30_012, startTime, error }] });
+  const text = JSON.stringify({
+    stats: { expected: 1, unexpected: 2, flaky: 0 }, errors: [],
+    suites: [{ title: "shell", specs: [], suites: [{ specs: [
+      { title: "passes", file: "shell/nav.spec.ts", tests: [{ status: "expected", results: [{ status: "passed", duration: 900, startTime: "2026-12-04T21:36:20.000Z" }] }] },
+      { title: "opens", file: "shell/nav.spec.ts", tests: [failedResult("2026-12-04T21:40:20.000Z", {
+        message: "\u001b[31mTest timeout of 30000ms exceeded.\u001b[39m\n\nCall log:\n  - waiting for locator",
+        location: { file: "/home/sieun/.local/share/sieun-pi-apps-chat/release-811e4ea/apps/chat/test/shell/nav.spec.ts", line: 46, column: 3 },
+        snippet: "  45 |   await page.goto(\"/\");\n\u001b[31m> 46 |\u001b[39m   await expect(page.getByRole(\"navigation\")).toBeVisible();\n     |   ^",
+      })] },
+      { title: "no error object", file: "shell/ui.spec.ts", tests: [{ status: "unexpected", results: [{ status: "failed", duration: 12, startTime: "2026-12-04T21:36:21.000Z" }] }] },
+    ] }] }],
+  });
+  assert.deepEqual(parseSpecReport(text), {
+    ran: 3,
+    failed: [{ file: "shell/nav.spec.ts", tests: ["opens"] }, { file: "shell/ui.spec.ts", tests: ["no error object"] }],
+    errors: [
+      { run: "folder", file: "shell/nav.spec.ts", test: "opens", error: "Test timeout of 30000ms exceeded.", where: "shell/nav.spec.ts:46", code: 'await expect(page.getByRole("navigation")).toBeVisible();', ms: 30_012, start: 240_000 },
+      { run: "folder", file: "shell/ui.spec.ts", test: "no error object", error: "the test ended failed", where: null, code: null, ms: 12, start: 1_000 },
+    ],
+  });
+});
+
 test("a report of no test run, or text that is no report, is no result", () => {
   const none = parseSpecReport(report({ expected: 0, unexpected: 0, flaky: 0 }, [], [{ message: "\u001b[31mError: Timed out waiting 120000ms from config.webServer.\u001b[39m" }]));
   assert.deepEqual(none, { notMeasured: "the spec run ran no test: Error: Timed out waiting 120000ms from config.webServer." });
