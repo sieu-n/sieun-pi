@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { accountState, pendingReset, POOL_PRIORITY_LABEL, REMOVE_UNDO_MS, resetConfirm, usableGrant } from "../../web/src/pages/accounts/model.ts";
 import {
-  AGENT, DM, accountChip, accountRow, escape, openConversation, dialog, openAccounts, openMenu, poolState, postedAction, providerOf, providerTab, readView, resetPool, rowIn, showProvider,
+  AGENT, DM, accountChip, accountRow, escape, hideOtherRuns, openConversation, dialog, openAccounts, openMenu, poolState, postedAction, providerOf, providerTab, readView, resetPool, rowIn, showProvider,
   type AccountLogin, type AccountsView, type PoolAccount, type UsageRefresh,
 } from "./helpers.ts";
 import { fakeLive } from "../fake-live.ts";
@@ -129,6 +129,8 @@ test("14 15 19 Refresh all counts its progress on the button, marks each row, th
   const running: UsageRefresh = { ...base, status: "running", accounts: [entry(rows[0]!, "read"), entry(rows[1]!, "reading"), entry(rows[2]!, "queued")] };
   const done: UsageRefresh = { ...base, status: "done", endedAt: Date.now(), accounts: [entry(rows[0]!, "read"), entry(rows[1]!, "read"), entry(rows[2]!, "failed", "usage endpoint answered 500")] };
   let current: UsageRefresh | null = null;
+  // The page's poll waits for the login read too, and the real one took 3.7 s at load, longer than the wait for the summary.
+  await hideOtherRuns(page);
   await page.route(url => url.pathname === REFRESH, route => {
     if (route.request().method() === "POST") current = running;
     return route.fulfill({ contentType: "application/json", body: JSON.stringify(route.request().method() === "POST" ? current : current ? [current] : []) });
@@ -411,11 +413,20 @@ test("28 the Remove dialog offers Turn off instead, which keeps the sign-in", as
 
 test("39 a name set in the detail shows on the row, and clearing it brings the label back", async ({ page, request }) => {
   const row = spare(providerOf(await readView(request), "anthropic").rows)!;
+  const live = await fakeLive(page);
   await openAccounts(page);
+  await expect.poll(() => live.sockets.some(socket => socket.opened)).toBe(true);
   await accountRow(page, row).getByRole("button", { name: row.label, exact: true }).click();
   const detail = dialog(page);
   await expect(detail.getByRole("heading", { name: row.label })).toBeVisible();
-  await detail.getByRole("textbox", { name: "Name" }).fill("Main seat");
+  const field = detail.getByRole("textbox", { name: "Name" });
+  await field.fill("Main seat");
+  // The page reads the view again each time its live socket opens, and the dialog then gets a new row object. Until 12-05 that new
+  // object put the saved name back in the field and wiped the typed one. The dialog reads the row's threads again on the same change.
+  const reread = page.waitForRequest(req => new URL(req.url()).pathname === "/api/accounts/threads");
+  await live.close();
+  await reread;
+  await expect(field).toHaveValue("Main seat");
   const named = await postedAction<{ provider: string; account: string; name: string | null }>(page, "/api/accounts/name", () => detail.getByRole("button", { name: "Save" }).click());
   expect(named.body).toEqual({ provider: "anthropic", account: row.id, name: "Main seat" });
   await expect(detail.getByRole("heading", { name: "Main seat" })).toBeVisible();
