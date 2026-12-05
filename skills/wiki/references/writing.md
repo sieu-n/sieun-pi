@@ -41,7 +41,7 @@ This is the same fact in the new shape, with the code spot named in words and it
 <table>
 	<tr><th>Part</th><th>File</th></tr>
 	<tr><td>the stuck-ticket alert rule</td><td><code>infra/alerts/tickets.yaml:144</code></td></tr>
-	<tr><td>the relay fix</td><td>commit <code>4c6056652f</code></td></tr>
+	<tr><td>the print relay</td><td><code>shop/relay/printer.ts</code></td></tr>
 </table>
 ```
 
@@ -74,7 +74,7 @@ A page under `apps/` or `domains/` has these sections, in this order.
 | the flow | one diagram first, then the call stack or pipeline as a table or numbered steps with real names |
 | tables and fields | one table per store or config file, with name, type and meaning columns |
 | check it | the commands or queries that show each layer on the live system |
-| refs | file paths, commit ids and message ids, in a table or a `<details>` fold |
+| refs | file paths, the functions in them and message ids, in a table or a `<details>` fold, with no row that only lists commits or staging lands |
 | links | the session log and the pages next to this one |
 
 This file is the only source for how a page reads.
