@@ -619,6 +619,12 @@ export interface Absent {
   outside?: readonly string[];
   /** Folders in his home shown empty and writable for this one command (`HOME_EMPTY`). */
   empty?: readonly string[];
+  /**
+   * On macOS, each runtime releases folder that holds a kept path (`releaseOf`), with the kept paths relative to their release, which the
+   * profile lets the agent read in every release there (`sandboxProfile`). A profile is fixed at the kernel's start while prime-sync points
+   * the skill links at a new release, so a skill read after a swap got EPERM; on Linux the fence makes the links again instead (p592).
+   */
+  releases?: readonly { at: string; paths: readonly string[] }[];
 }
 
 /** The code a fenced kernel runs from pi-host's release, which the module that loads this one names, as with `fenceBin`. */
@@ -721,7 +727,15 @@ function macAllowed(home: string, at: string | undefined, writable: readonly str
   for (const [link, to] of codeLinks(root, keep)) if (!links.has(link)) links.set(link, to);
   const made = [...links].filter(([link]) => trees.some(tree => inside(link, tree)) && !keep.some(path => inside(link, path) && link !== path))
     .map(([link, to]) => [to, link] as const);
-  return { trees, parents: [], bare: [], keep, links: made };
+  const releases = new Map<string, Set<string>>();
+  for (const path of keep) {
+    const release = releaseOf(path);
+    if (!release || !trees.some(tree => inside(release, tree)) || release === path) continue;
+    const at = releases.get(dirname(release)) ?? new Set<string>();
+    at.add(relative(release, path));
+    releases.set(dirname(release), at);
+  }
+  return { trees, parents: [], bare: [], keep, links: made, releases: [...releases].map(([at, paths]) => ({ at, paths: [...paths].sort() })) };
 }
 
 /**
@@ -1398,6 +1412,7 @@ export function sandboxProfile(fence: Fence): string {
       `(deny file-read* file-write* ${paths(fence.absent.trees)})`,
       walked.length ? `(allow file-read-metadata ${literals(walked)})` : "",
       fence.absent.keep.length ? `(allow file-read* ${paths(fence.absent.keep)})` : "",
+      ...(fence.absent.releases ?? []).flatMap(r => releaseRules(r.at, r.paths)),
       fence.writable.length ? `(allow file-write* ${paths(fence.writable)})` : "",
     ] : [],
     fence.hidden.length ? `(deny file-read* file-write* ${paths(fence.hidden)})` : "",
@@ -1426,6 +1441,23 @@ export function sandboxProfile(fence: Fence): string {
       '(deny mach-lookup (global-name-prefix "com.apple.xpc.launchd") (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb"))(deny appleevent-send)',
     ] : [],
   ].join("");
+}
+
+const regexText = (text: string): string => text.replace(/[.^$|?*+()[\]{}\\]/g, "\\$&");
+
+/**
+ * The macOS rules that let the agent read `paths`, relative to a release, in every release folder in `at`, and stat each folder above them
+ * there, so a kernel reads the release prime-sync makes current after its start and nothing else of the runtime (`Absent.releases`).
+ */
+function releaseRules(at: string, paths: readonly string[]): string[] {
+  const release = `^${regexText(at)}/[^/]+`;
+  const above = new Set<string>();
+  for (const path of paths) for (let dir = dirname(path); dir !== "."; dir = dirname(dir)) above.add(dir);
+  // One regex per path and no group in any, as a group's parentheses would read as the profile's own.
+  return [
+    `(allow file-read* ${paths.flatMap(path => [`(regex #"${release}/${regexText(path)}$")`, `(regex #"${release}/${regexText(path)}/.*$")`]).join(" ")})`,
+    `(allow file-read-metadata ${["", ...[...above].sort()].map(path => `(regex #"${release}${path ? `/${regexText(path)}` : ""}$")`).join(" ")})`,
+  ];
 }
 
 /**
