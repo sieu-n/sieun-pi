@@ -5,10 +5,9 @@
   import { stepsSummary } from "./present";
 
   /** `label` replaces the folded summary, such as "Worked quietly" on a turn that sent nothing. */
-  type Props = { steps: Step[]; live?: boolean; liveLabel?: string | null; label?: string | null; onjob?: (job: string) => void };
-  let { steps, live = false, liveLabel = null, label = null, onjob }: Props = $props();
+  type Props = { steps: Step[]; live?: boolean; liveLabel?: string | null; label?: string | null; open?: boolean; onjob?: (job: string) => void };
+  let { steps, live = false, liveLabel = null, label = null, open = $bindable(false), onjob }: Props = $props();
 
-  let open = $state(false);
   let shownOutput = $state<Record<string, boolean>>({});
   /** Each opened step's output by step id, read once on its first open; null while the read runs. */
   let outputs = $state<Record<string, string | null>>({});

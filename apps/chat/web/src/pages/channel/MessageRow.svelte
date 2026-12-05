@@ -117,6 +117,8 @@
   const why = $derived(message?.why ? `${message.why.charAt(0).toUpperCase()}${message.why.slice(1)}` : null);
   /** A turn of an agent that talks through send_message: one bubble per sent message, and its fold on a row of its own. */
   const sent = $derived(turn?.sent ?? null);
+  /** The turn's fold, kept here because the row draws it in another branch once the turn's first send lands. */
+  let stepsOpen = $state(false);
   const pictures = $derived(item.images.filter((image) => image.mimeType.startsWith("image/")));
   const files = $derived(item.images.filter((image) => !image.mimeType.startsWith("image/")));
   /** A tap on a sending message's failed image: the whole send again once it shows Not delivered, else only that upload. */
@@ -569,7 +571,7 @@
       {#if turn && sent}
         {#if turn.steps.length || live}
           <div class="fold" data-fold data-quiet={!sent.length && !live ? "" : undefined}>
-            <StepLine steps={turn.steps} {live} liveLabel={stepLabel} label={!live && !sent.length ? QUIET_TURN : null} onjob={onthread} />
+            <StepLine bind:open={stepsOpen} steps={turn.steps} {live} liveLabel={stepLabel} label={!live && !sent.length ? QUIET_TURN : null} onjob={onthread} />
           </div>
         {/if}
         {#each sent as text, index (index)}
@@ -580,7 +582,7 @@
       {:else if hasBubble}
         {#if turn && (turn.steps.length || (live && stepLabel))}
           <div class="fold" data-fold>
-            <StepLine steps={turn.steps} {live} liveLabel={stepLabel} onjob={onthread} />
+            <StepLine bind:open={stepsOpen} steps={turn.steps} {live} liveLabel={stepLabel} onjob={onthread} />
           </div>
         {/if}
         {#if editing && editable && room}
@@ -624,7 +626,7 @@
         {#if turn && sent}
           {#if turn.steps.length || live}
             <div class="fold" data-fold data-quiet={!sent.length && !live ? "" : undefined}>
-              <StepLine steps={turn.steps} {live} liveLabel={stepLabel} label={!live && !sent.length ? QUIET_TURN : null} onjob={onthread} />
+              <StepLine bind:open={stepsOpen} steps={turn.steps} {live} liveLabel={stepLabel} label={!live && !sent.length ? QUIET_TURN : null} onjob={onthread} />
             </div>
           {/if}
           {#each sent as text, index (index)}
@@ -635,7 +637,7 @@
         {:else if hasBubble}
           <Bubble {own} highlighted={flash} class="msg-bubble">
             {#if turn && (turn.steps.length || (live && stepLabel))}
-              <StepLine steps={turn.steps} {live} liveLabel={stepLabel} onjob={onthread} />
+              <StepLine bind:open={stepsOpen} steps={turn.steps} {live} liveLabel={stepLabel} onjob={onthread} />
             {/if}
             {#if editing && editable && room}
               <PostEditor {room} post={item.id} text={item.text} ondone={() => (editing = false)} ondelete={() => ((editing = false), (deleting = true))} />

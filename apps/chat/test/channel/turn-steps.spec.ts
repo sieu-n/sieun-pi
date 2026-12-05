@@ -58,6 +58,18 @@ test(`a turn of ${STEPS} steps in an open work thread brings and writes each ste
   const thread = ((await (await request.get(`/api/c/${agent.room}`)).json()) as { workThread: string }).workThread;
   expect(thread).toBeTruthy();
   await count(page);
+  // Holds the thread's items from the turn's first send on, so the fold is open when that send moves the turn to MessageRow's other
+  // branch, which drew a new fold, closed, until the fold's open state moved up into MessageRow.
+  const live = await fakeLive(page, {
+    arg: thread,
+    fromServer: (text, socket, thread) => {
+      const state = socket.state as { held?: string[]; letGo?: boolean };
+      if (state.letGo || !/^\{"type":"items(_delta)?"/.test(text) || !text.includes(`"conversation":"${thread}"`)) return text;
+      if (!state.held && !text.includes('"sent":')) return text;
+      (state.held ??= []).push(text);
+      return null;
+    },
+  });
   await open(page, `#/c/${thread}`);
   const sent = await request.post(`/api/c/${thread}/send`, { data: { text: `run ${STEPS} tool steps on the relay`, requestId: crypto.randomUUID() } });
   expect(sent.ok()).toBe(true);
@@ -68,6 +80,15 @@ test(`a turn of ${STEPS} steps in an open work thread brings and writes each ste
   const rows = conversation(page).locator("[data-steps] ol.list > li.tool");
   await expect(rows).toHaveCount(STEPS, { timeout: 60_000 });
   await expect(conversation(page).locator("[data-steps] ol.list > li.tool[data-status=running]")).toHaveCount(0);
+  await expect.poll(() => live.run((socket) => ((socket.state as { held?: string[] }).held ?? []).length, null), { timeout: 30_000 }).toBeGreaterThan(0);
+  await live.run((socket) => {
+    const state = socket.state as { held?: string[]; letGo?: boolean };
+    state.letGo = true;
+    for (const text of state.held ?? []) socket.toPage(text);
+  }, null);
+  await expect(conversation(page).getByText("I checked the canary and the relay, and both answer.")).toBeVisible({ timeout: 20_000 });
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+  await expect(rows).toHaveCount(STEPS);
   // The turn as the server holds it at its end, and the page's kept copy once its last write is in.
   const turn = ((await (await request.get(`/api/c/${thread}/items`)).json()) as { items: { kind: string; live?: boolean; steps?: unknown[] }[] }).items.findLast((item) => item.kind === "turn")!;
   await expect.poll(async () => ((await (await request.get(`/api/c/${thread}/items`)).json()) as { items: { kind: string; live?: boolean }[] }).items.findLast((item) => item.kind === "turn")?.live).toBe(false);
