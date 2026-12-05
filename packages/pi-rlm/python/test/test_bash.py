@@ -734,6 +734,24 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.exit_code, -signal.SIGKILL)
         self.assertIn("output-before-shell-kill", result.output)
 
+    async def test_output_in_pipe_survives_a_pump_that_misses_the_drain_grace(self):
+        # A loaded box can leave the pump without CPU for the whole grace after
+        # the shell dies; bytes already in the pipe must still reach the result.
+        gate = threading.Event()
+        original_pump = bash_module.BashHandle._pump
+
+        def gated_pump(handle_self):
+            gate.wait()
+            original_pump(handle_self)
+
+        with mock.patch.object(bash_module.BashHandle, "_pump", gated_pump):
+            try:
+                result = await bash("printf output-before-shell-kill; kill -KILL $$")
+            finally:
+                gate.set()
+        self.assertEqual(result.exit_code, -signal.SIGKILL)
+        self.assertEqual(result.output, "output-before-shell-kill")
+
     async def test_relative_bash_shell_override_rejected(self):
         with mock.patch.dict(os.environ, {"PRIME_AGENT_BASH_SHELL": "bash"}):
             with self.assertRaises(ValueError):
@@ -1375,11 +1393,14 @@ async def _wait_retired(handle) -> None:
 
 async def _retire_live_handles() -> None:
     while True:
+        # Look at the threads first: a watcher that ends after this look has
+        # already dropped its handle by the time the list below is read.
+        watching = any(t.name.endswith("(_watch)") and t.is_alive() for t in threading.enumerate())
         with bash_module._live_lock:
             live = list(bash_module._live_handles)
         if not live:
             return
-        if not any(t.name.endswith("(_watch)") and t.is_alive() for t in threading.enumerate()):
+        if not watching:
             # A watcher died before retiring its handle; waiting would never end.
             with bash_module._live_lock:
                 bash_module._live_handles.difference_update(live)
