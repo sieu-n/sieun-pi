@@ -44,6 +44,13 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	}
 
 	try {
+		const toolJournal: typeof import("./tool-journal.ts") = await import(join(dir, "tool-journal.ts"));
+		pi.on("tool_result", (event, ctx) => toolJournal.onToolResult(event, ctx as never));
+	} catch (error) {
+		loadFailed("tool-journal.ts", error);
+	}
+
+	try {
 		const kernelGuard: typeof import("./kernel-guard.ts") = await import(join(dir, "kernel-guard.ts"));
 		pi.on("tool_call", (event) => kernelGuard.onToolCall(event));
 	} catch (error) {

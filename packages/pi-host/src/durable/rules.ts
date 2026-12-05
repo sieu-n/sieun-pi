@@ -8,7 +8,8 @@
  *    conversation's kernel folder (`artifactDirOf`), where kernel-cwd.py reports the kernel's cwd. The first `block` refuses the call with its
  *    reason. A handler's edit of the arguments, such as kernel-guard.ts's prelude, is dropped, because `rlm.ts` gives the kernel the prelude
  *    and the thread keeps the call as the model wrote it.
- * 2. `afterTool` emits `tool_result`, and a handler's `content`, such as a repo guard note, replaces the result's output.
+ * 2. `afterTool` emits `tool_result`, and a handler's `content`, such as a repo guard note, replaces the result's output. The pi context
+ *    names the conversation's kernel session (`JOURNAL_SESSION`), under which sieun-rules' tool-journal.ts journals a write or edit call.
  * 3. A handler that throws is logged and skipped, so a guard bug fails open as it does in Prime.
  * 4. `afterTool` then adds each path-scoped `.claude/rules` file the call's writes bring into its context for the first time, or its
  *    touches for an agent with `rulesAt: "touch"` (`scoped-rules.ts`), with the same pi context. `beforeTool` notes where an ipython cell
@@ -18,6 +19,7 @@
  */
 import { defineExtension, hook, ToolTask, type Extension, type Harness, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { CELL_START, cellStart } from "../../../sieun-rules/src/kernel-cwd.ts";
+import { JOURNAL_SESSION } from "../../../sieun-rules/src/tool-journal.ts";
 import { harnessSessionOf } from "./agent-profile.ts";
 import { artifactDirOf, sessionOf } from "./children.ts";
 import { loadPiExtension, piContext, type LoadedPiExtension } from "./pi-extensions.ts";
@@ -46,7 +48,7 @@ export class DurableRules {
 
   private context(thread: RulesThread, conversation: number): Record<string, unknown> {
     const session = { id: sessionOf(thread.id, conversation), name: thread.name(), file: thread.file, cwd: thread.cwd() };
-    return { ...piContext(session), rlmSessionDir: artifactDirOf(thread.file, thread.id, conversation) };
+    return { ...piContext(session), rlmSessionDir: artifactDirOf(thread.file, thread.id, conversation), [JOURNAL_SESSION]: harnessSessionOf(thread.id, conversation) };
   }
 
   /** The hooks one thread's conversations select. */
