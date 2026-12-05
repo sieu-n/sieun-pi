@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { bucketOf } from "../../web/src/lib/api/shared/hello-buckets.ts";
 import { archiveAgent } from "../agents/helpers.ts";
 import { tag } from "../channel/helpers.ts";
+import { fakeLive } from "../fake-live.ts";
 
 /**
  * A `job` or `status` event that moves only a job's status or time gives a DM's posts no new Markdown context. The owner asked "why is
@@ -16,7 +17,7 @@ import { tag } from "../channel/helpers.ts";
 type Json = Record<string, unknown> & { type: string };
 type Row = Record<string, unknown> & { id: string };
 type Hello = Json & { jobs: Row[]; partial?: { jobs?: number[] } };
-type Feed = { socket?: WebSocket; lists: number; sets: number };
+type Feed = { lists: number; sets: number };
 
 const JOBS = 1100;
 const POSTS = 40;
@@ -39,25 +40,22 @@ test("job and status events that move no job name build no list of the names and
     }, { message: "the agent answered every post", timeout: 150_000, intervals: [1000] }).toBeGreaterThanOrEqual(3);
 
     const id = (n: number) => `0f1e9997-0000-4000-8000-${String(n).padStart(12, "0")}:2`;
-    const held = { hello: false };
     const job = (n: number, name = `names job ${n}`): Row => ({
       id: id(n), kind: "job", name, avatar: agent.avatar, model: null, thinkingLevel: null, status: "idle", parent: { id: agent.id, name: agent.name },
       thread: id(n).split(":")[0], conversation: 2, archived: false, createdAt: 1_795_000_000_000 + n, updatedAt: 1_795_000_000_000 + n, preview: "", rooms: [],
       host: agent.host, agent: { id: agent.id, name: agent.name },
     });
-    await page.routeWebSocket(/\/api\/live/, (ws) => {
-      const server = ws.connectToServer();
-      ws.onMessage((message) => server.send(message));
-      server.onMessage((message) => {
-        const text = String(message);
-        const event = JSON.parse(text) as Json;
-        if (event.type !== "hello") return ws.send(text);
-        const hello = event as Hello;
-        held.hello = true;
+    // A fresh page gets a first cut and then the lists, which hold none of these jobs, so the rig hands it one whole hello. The page adds
+    // the jobs to that hello itself, so each job goes in with its bucket for a partial hello.
+    const live = await fakeLive(page, {
+      whole: true,
+      arg: Array.from({ length: JOBS }, (_, n) => ({ bucket: bucketOf(id(n)), row: job(n) })),
+      fromServer: (text, _socket, extra) => {
+        if (!text.startsWith('{"type":"hello"')) return text;
+        const hello = JSON.parse(text) as Hello;
         const sent = hello.partial?.jobs;
-        const jobs = [...hello.jobs, ...Array.from({ length: JOBS }, (_, n) => n).filter((n) => !sent || sent.includes(bucketOf(id(n)))).map((n) => job(n))];
-        ws.send(JSON.stringify({ ...hello, jobs }));
-      });
+        return JSON.stringify({ ...hello, jobs: [...hello.jobs, ...extra.filter((one) => !sent || sent.includes(one.bucket)).map((one) => one.row)] });
+      },
     });
     await page.addInitScript(() => {
       const feed: Feed = { lists: 0, sets: 0 };
@@ -81,19 +79,12 @@ test("job and status events that move no job name build no list of the names and
         if (before === 999 && sizeOf.call(this) === 1000) feed.sets++;
         return this;
       };
-      const Real = WebSocket;
-      (window as unknown as { WebSocket: unknown }).WebSocket = class extends Real {
-        constructor(url: string | URL) {
-          super(url);
-          if (new URL(url, location.href).pathname === "/api/live") feed.socket = this;
-        }
-      };
     });
 
     await page.goto(`/#/c/${agent.room}`);
     const bodies = page.locator("section.conversation [data-message-id] .msg-text");
     await expect(bodies.filter({ hasText: "names job new" })).toBeVisible({ timeout: 15_000 });
-    await expect.poll(() => held.hello, "the hello came").toBe(true);
+    await expect.poll(() => live.hellos().length, "the hello came").toBeGreaterThan(0);
     await expect.poll(() => page.locator('section.conversation .msg-text [data-target^="job:names job "]').count(), "the posts link the hello's job names").toBeGreaterThan(5);
     await page.waitForTimeout(1000);
 
@@ -102,11 +93,11 @@ test("job and status events that move no job name build no list of the names and
       frames.push({ type: "job", job: { ...job(n), status: n % 2 ? "idle" : "working", updatedAt: 1_796_000_000_000 + n } });
       frames.push({ type: "status", conversation: id(500 + n), status: "working" });
     }
-    const built = await page.evaluate(async (list) => {
+    const built = await live.run(async (socket, list) => {
       const feed = (window as unknown as { jobNames: Feed }).jobNames;
       const before = { lists: feed.lists, sets: feed.sets };
       for (const frame of list) {
-        feed.socket!.dispatchEvent(new MessageEvent("message", { data: frame }));
+        socket.toPage(frame);
         await new Promise((resolve) => setTimeout(resolve, 30));
       }
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -116,7 +107,7 @@ test("job and status events that move no job name build no list of the names and
     expect(built, `lists and Sets of 1,000 or more job names built by ${frames.length} events`).toEqual({ lists: 0, sets: 0 });
 
     await expect(bodies.filter({ hasText: "names job new" }).locator('[data-target="job:names job new"]')).toHaveCount(0);
-    await page.evaluate((frame) => (window as unknown as { jobNames: Feed }).jobNames.socket!.dispatchEvent(new MessageEvent("message", { data: frame })), JSON.stringify({ type: "job", job: job(JOBS, "names job new") }));
+    await live.send(JSON.stringify({ type: "job", job: job(JOBS, "names job new") }));
     await expect(bodies.filter({ hasText: "names job new" }).locator('[data-target="job:names job new"]')).toBeVisible();
   } finally {
     await archiveAgent(request, agent.id);
