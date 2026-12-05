@@ -24,12 +24,12 @@ This list is the single source for these rules.
    A leftover stays in your job or session folder, or in `agents/<you>/notes/` when you keep it or a core page links it (rule 17), and you never write or move one into the core wiki, finished or not.
    Before you move a leftover out, put each fact on it that is still true and that no core page holds on the current page that should hold it.
    Gathering "all docs of an app in one folder" means its current pages only, and a study stays out of that folder.
-   Under `apps/` and `domains/`, name a new page for its subject with no date in its path, because the page API refuses a dated one with 422, and put the date inside the page. A dated record goes under `experiments/` or your own folder.
+   Under `apps/` and `domains/`, name a new page for its subject with no date in its path, which the page API refuses, and put the date inside the page. A dated record goes under `experiments/` or your own folder.
 4. Append every user request, verbatim, to `requests.html` in your folder as it arrives.
 5. Present a plan, review, findings or comparison as a page in your folder (`plan.html`, `findings.html`) and link its URL, so the chat message stays a summary.
 6. When you find a stale page, fix it now. When work changes how an app works, put the new facts on that app's current page, and keep the job's report in your folder.
-7. Edit the existing page instead of adding a second one, and place it by topic, with its type in the `kind:` frontmatter.
-8. End every wiki update with a tree sweep: search the topic, merge or retire each overlapping page (`status: superseded`, or `archive/` with `archived_reason`), and prune the hub to one page per topic.
+7. A fact about a subject an existing core page covers goes on that page, as a new section if the page lacks it, even when your brief names a new page or says to link the old one; a page on billing owns how a refund is booked. Tell your parent which page. Place a page on a new subject by topic, with its type in `kind:`.
+8. End every wiki update with a tree sweep: search the topic, merge or retire each overlapping page (`status: superseded`, or `archive/` with `archived_reason`), and keep one hub page per topic.
    Repoint or drop every hub link to a page before you give it a retired status, and change its meta title and first `<h1>` together, because the page API refuses either half-done write.
 9. Two pages that answer one question are a defect to fix before you close the folder.
 10. Write a core page of a kind rule 3 names with `wiki.publish` once the code or decision it describes has landed, through the gate in `references/verification-algorithm.md`.
@@ -39,7 +39,7 @@ This list is the single source for these rules.
 14. Every wiki path starts at the content root, such as `sessions/...`, `agents/...` or `apps/...`, and the API answers 400 to a path with a disk prefix such as `content/`.
 15. Mask a raw `ps` capture or any command output before you save it, because app command lines carry keys, and the page API refuses a page that betterleaks flags.
 16. Close with `wiki.close(outcome, ...)`, which needs `graduated_to`, `gaps_created` or `no_durable_knowledge`, and a closed folder answers 403 to every write except `supersede`.
-17. A curated page links a workspace log (`index.html`), a page it graduated or a page in an agent's `agents/<agent>/notes/`, never another file in a folder, so move a fact you need from such a file into the page and link the log. The prose lint rule `session-link` refuses such a link into `sessions/`, and `job-folder-link` warns on one into a job folder and names its log.
+17. A curated page links a workspace log (`index.html`), a page it graduated or a page in `agents/<agent>/notes/`, never another file in a folder, so move a fact you need into the page and link the log. The prose lint rule `session-link` refuses such a link into `sessions/`, and `job-folder-link` warns on one into a job folder and names its log.
 
 ## The kernel module
 
@@ -74,7 +74,7 @@ A name that starts with `sessions/`, `agents/`, `apps/`, `domains/`, `projects/`
 7. A `read cap` line in a write's `warnings` means you split the page into a short index page and child pages by topic in the same run, and a `hub orphan` line means you add the hub row it names, as `references/module.md` says.
 8. A link for the owner is the `url` each call returns, never a disk path.
 
-Open `references/module.md` when a call answers something this list does not explain, or when a wiki-dream writer saves one page twice.
+Open `references/module.md` when a call answers something this list does not explain.
 
 ## The page format
 
@@ -83,7 +83,7 @@ Open `references/module.md` when a call answers something this list does not exp
 3. A page sets `"doc_kind"` in its header, and the five documentation kinds `start`, `tutorial`, `how-to`, `reference` and `explanation` add the section rules of "Documentation pages" in `references/writing.md` (p174).
 4. A subagent writes every page, one page per subagent, and the parent reviews it.
 5. Before you write a page, read `references/writing.md` and the format section of `references/page-authoring.md`. A plan, spec, design or status page also follows the "Plan, spec and status pages" section of `references/writing.md`.
-6. The page API refuses a write that adds errors from `node apps/wiki/scripts/prose-lint.mjs <page>`, run from the sieun-pi checkout, and its 422 names `references/writing.md`. The lint reads HTML only, and "The prose lint" in `references/writing.md` says how to lint a stored page or a draft file.
+6. The page API refuses a write that adds errors from `node apps/wiki/scripts/prose-lint.mjs <page>`, and its 422 names `references/writing.md`. "The prose lint" in `references/writing.md` says how to lint a stored page or a draft.
 
 ## Query
 
