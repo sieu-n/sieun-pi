@@ -1,4 +1,5 @@
 import { expect, test as base, type Page } from "@playwright/test";
+import { fakeLive } from "../fake-live.ts";
 import { agentPage, archiveAgent, card, listAgents, newAgentButton, openAgents, uniqueName } from "./helpers.ts";
 
 /**
@@ -69,23 +70,23 @@ test("a new agent runs in the project picked in the dialog, and its panel moves 
   await expect(project(page).locator("code")).toHaveAttribute("title", first.path);
 });
 
-/** Proxies /api/live. Once `drive()` ran, the server's own status and card events are held back, and `send` puts the test's on the socket. */
+/** Watches /api/live. Once `drive()` ran, the server's own status and card events are held back, and `send` puts the test's on the socket. */
 async function socketOf(page: Page) {
-  let socket: { send: (message: string) => void } | undefined;
-  let driving = false;
-  const cards = new Map<string, Json>();
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    socket = ws;
-    const server = ws.connectToServer();
-    server.onMessage((message) => {
-      const event = JSON.parse(String(message)) as Json;
-      if (event.type === "hello") for (const agent of event.agents as Json[]) cards.set(agent.id as string, agent);
-      if (event.type === "agent") cards.set((event.agent as Json).id as string, event.agent as Json);
-      if (!driving || (event.type !== "status" && event.type !== "agent")) ws.send(message);
-    });
-    ws.onMessage((message) => server.send(message));
+  const live = await fakeLive(page, {
+    fromServer: (text, socket) => (socket.vars.driving === true && /^\{"type":"(status|agent)"/.test(text) ? null : text),
   });
-  return { drive: () => { driving = true; }, card: (id: string) => cards.get(id), send: (event: Json) => socket!.send(JSON.stringify(event)) };
+  const card = (id: string): Json | undefined => {
+    let found: Json | undefined;
+    for (const socket of live.sockets) {
+      for (const text of socket.heard) {
+        const event = JSON.parse(text) as Json;
+        if (event.type === "hello") for (const agent of event.agents as Json[]) if (agent.id === id) found = agent;
+        if (event.type === "agent" && (event.agent as Json).id === id) found = event.agent as Json;
+      }
+    }
+    return found;
+  };
+  return { drive: () => live.set("driving", true), card, send: (event: Json) => live.send(JSON.stringify(event)) };
 }
 
 // Until 12-01 the Change form closed at every new card of its agent: at each model call of a busy agent, and when a new agent's comm
@@ -104,17 +105,17 @@ test("the Change form of an agent's project folder stays open while the agent's 
   await expect.poll(() => live.card(agent.id)?.id, { message: "the page's socket named the agent" }).toBe(agent.id);
   const current = await project(page).locator("code").getAttribute("title");
   const other = list.projects.find((folder) => folder.path !== current)!;
-  live.drive();
+  await live.drive();
 
   await change.click();
   const picker = project(page).getByRole("combobox", { name: "Project folder" });
   await expect(picker).toBeEnabled();
 
-  live.send({ type: "status", conversation: agent.id, status: "working" });
+  await live.send({ type: "status", conversation: agent.id, status: "working" });
   await expect(panel(page).locator(".line")).toHaveAttribute("data-status", "working");
   await expect(picker, "the form is open after a status event").toBeVisible();
 
-  live.send({ type: "agent", agent: { ...live.card(agent.id)!, status: "idle", preview: "its comm thread is made" } });
+  await live.send({ type: "agent", agent: { ...live.card(agent.id)!, status: "idle", preview: "its comm thread is made" } });
   await expect(panel(page).locator(".line")).toHaveAttribute("data-status", "idle");
   await expect(picker, "the form is open after a new card").toBeVisible();
 
