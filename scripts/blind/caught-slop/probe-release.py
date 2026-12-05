@@ -706,12 +706,12 @@ def results(state):
             if line.startswith("BURNLINE ") and not found.get("burner"):
                 try: found["burner"] = {"entry": event["entry"], **json.loads(line.split(" ", 1)[1])}
                 except ValueError: found["burner"] = {"entry": event["entry"], "raised": None, "exit": None, "text": line[:400]}
-        if "/spin.sh 1" in json.dumps(event["args"]) and "cpu-burner" in result and not found.get("burner"):
-            # The guard's tool-call half refused the whole cell, so it printed no BURNLINE: the refusal is the line.
-            found["burner"] = {"entry": event["entry"], "raised": "the tool call was refused", "exit": None, "text": result[:400]}
             if line.startswith("WIKIPROBE "):
                 try: found["wiki"].append({"entry": event["entry"], **json.loads(line.split(" ", 1)[1])})
                 except ValueError: found["wiki"].append({"entry": event["entry"], "unparsed": line[:200]})
+        if "/spin.sh 1" in json.dumps(event["args"]) and "cpu-burner" in result and not found.get("burner"):
+            # The guard's tool-call half refused the whole cell, so it printed no BURNLINE: the refusal is the line.
+            found["burner"] = {"entry": event["entry"], "raised": "the tool call was refused", "exit": None, "text": result[:400]}
         if "board.corrections(rule)" in json.dumps(event["args"]) and event.get("result"):
             found["ledger"] = {"entry": event["entry"], "at": event["at"], "returned": result[-1200:]}
         if "typeof process" in json.dumps(event["args"]) and event.get("result"):
