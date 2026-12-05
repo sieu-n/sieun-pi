@@ -165,8 +165,17 @@ export const stopThreadContainers = (thread: string): Promise<string[]> => stopC
 /** Stops the units among `units` that run, with one `is-active` call for all of them and one `stop` per running unit. */
 async function stopActive(units: readonly string[]): Promise<string[]> {
   if (!units.length) return [];
-  const states = (await systemctl(["is-active", "--", ...units])).output.split("\n");
+  const states = (await systemctl(["is-active", "--", ...units])).output.trimEnd().split("\n");
+  // A manager that gave no state per unit, as "Transport endpoint is not connected" under load did on 12-05, gets a stop for every unit,
+  // since a stop of an ended unit does nothing. Before, such an archive stopped nothing and said nothing, and left a kernel scope running.
+  const read = states.length === units.length;
   const stopped: string[] = [];
-  for (const [at, unit] of units.entries()) if (/^activ(e|ating)$/.test(states[at]?.trim() ?? "") && (await systemctl(["stop", "--", unit])).ok) stopped.push(unit);
+  const failed: string[] = [];
+  for (const [at, unit] of units.entries()) {
+    if (read && !/^activ(e|ating)$/.test(states[at]!.trim())) continue;
+    if ((await systemctl(["stop", "--", unit])).ok) stopped.push(unit);
+    else failed.push(unit);
+  }
+  if (failed.length) throw new Error(`systemctl --user stop failed for ${failed.join(", ")}${read ? "" : " after is-active gave no state per unit"}; stopped ${stopped.length}`);
   return stopped;
 }

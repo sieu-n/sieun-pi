@@ -159,6 +159,31 @@ test("a job's end asks the systemd user manager only about that job's units", { 
   }
 });
 
+test("an archive whose is-active read fails stops every unit of the thread, and a stop that fails throws with the units", { skip: process.platform !== "linux" }, async () => {
+  const { root, dir } = transientDir();
+  const calls = join(root, "calls");
+  // The manager under load on 12-05: is-active prints nothing and fails; stop of the service fails too in the second round.
+  mkdirSync(join(root, "bin"));
+  const fake = (stopFails: string) =>
+    writeFileSync(join(root, "bin", "systemctl"), `#!/bin/sh\necho "$*" >> ${JSON.stringify(calls)}\n[ "$2" = is-active ] && exit 1\n[ "$4" = "${stopFails}" ] && exit 1\nexit 0\n`);
+  fake("none");
+  chmodSync(join(root, "bin", "systemctl"), 0o755);
+  const before = { path: process.env.PATH, runtime: process.env.XDG_RUNTIME_DIR };
+  process.env.PATH = `${join(root, "bin")}:${before.path ?? ""}`;
+  process.env.XDG_RUNTIME_DIR = root;
+  try {
+    assert.deepEqual(await stopThreadUnits(THREAD, dir), OWN, "with no state read every unit gets a stop");
+    assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), [`--user is-active -- ${OWN.join(" ")}`, ...OWN.map(unit => `--user stop -- ${unit}`)]);
+    fake(OWN[2]!);
+    chmodSync(join(root, "bin", "systemctl"), 0o755);
+    await assert.rejects(stopThreadUnits(THREAD, dir), new RegExp(`stop failed for ${OWN[2]!.replace(".", "\\.")} after is-active gave no state per unit; stopped 2`));
+  } finally {
+    if (before.path === undefined) delete process.env.PATH; else process.env.PATH = before.path;
+    if (before.runtime === undefined) delete process.env.XDG_RUNTIME_DIR; else process.env.XDG_RUNTIME_DIR = before.runtime;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("the unit files read for a thread are every transient service and the kernel scopes that carry the start of its id", async () => {
   const { root, dir } = transientDir();
   try {
