@@ -131,21 +131,43 @@ const shaOf = release => { try { return JSON.parse(readFileSync(join(release, "r
  * failed with the real HOME and only PATH and the locale passed on; all 21 files passed alone in a shell's own environment
  * (~/work/p457-loud-checks/a/pi-host-private-home.log, pi-host-restricted-env.log, pi-host-alone-realhome.tsv).
  */
-function testEnv(root) {
+export function testEnv(root, hold) {
   const TMPDIR = join(root, "t");
   mkdirSync(TMPDIR, { recursive: true, mode: 0o700 });
-  return { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "NODE_PATH"].includes(key))), TMPDIR };
+  return { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "NODE_PATH"].includes(key))), TMPDIR,
+    ...hold ? { PI_RLM_RELAYS_BIND_TO: hold } : {} };
 }
+
+/**
+ * Starts a service that waits for the process `pid` to end and then removes `root`, and returns its unit, or undefined off Linux or where
+ * it did not start. Each test the stage runs gets the unit as PI_RLM_RELAYS_BIND_TO (`testEnv`), which binds every kernel relay scope it
+ * starts to the service (packages/pi-rlm/src/core/kernel.ts), so a relay a test leaves ends with the stage, also when the stage is killed.
+ * On 12-06 4 relays of packages/sieun-rules/test/extensions.test.ts ran 7 to 9 h after their runs, one from an install's test stage (p606).
+ */
+export function holdRun(root, pid = process.pid) {
+  if (process.platform !== "linux" || !process.env.XDG_RUNTIME_DIR) return undefined;
+  const unit = `pi-host-tests-run-${pid}-${Date.now().toString(36)}.service`;
+  const started = spawnSync("systemd-run", ["--user", "--quiet", "--collect", `--unit=${unit}`, `--property=ExecStopPost=/bin/rm -rf "${root}"`, "tail", `--pid=${pid}`, "-f", "/dev/null"],
+    { encoding: "utf8" });
+  if (started.status === 0) return unit;
+  process.stderr.write(`pi-host tests: no service ends the kernel relays a test leaves: ${(started.stderr || started.error?.message || "").trim()}\n`);
+  return undefined;
+}
+
+const endRun = (root, hold) => {
+  if (hold) spawnSync("systemctl", ["--user", "stop", hold], { stdio: "ignore" });
+  rmSync(root, { recursive: true, force: true });
+};
 
 /**
  * What a run of the tests that reach a file changed between the release folder `before` and `sha` takes, in the folder `tree` that holds
  * `sha`, with `root` for its TMPDIR and venvs. The Python files run beside the node files: all 11 took 205 to 215 s at a load of 200 to
  * 350 with a peak of 371 MB on 12-05, test_repl.py alone 198 to 211 s (~/work/p588-pytest-stage/measure).
  */
-function changedTestRun(repo, tree, before, sha, root, named) {
+function changedTestRun(repo, tree, before, sha, root, named, hold) {
   const beforeSha = before && shaOf(before);
   const baseline = beforeSha ? { tree: before, cwd: join(before, "packages/pi-host"), sha: beforeSha } : undefined;
-  const common = { cwd: join(tree, "packages/pi-host"), env: testEnv(root), tree, repo, scope: ["packages", "legacy/prime/user-history/src"], baseline, runners: [NODE_TESTS, ...rootRunners(root), pythonRunner(root)] };
+  const common = { cwd: join(tree, "packages/pi-host"), env: testEnv(root, hold), tree, repo, scope: ["packages", "legacy/prime/user-history/src"], baseline, runners: [NODE_TESTS, ...rootRunners(root), pythonRunner(root)] };
   if (named) return namedTestRun(common, named, "packages/pi-host", NAMED, sha);
   const from = baseOf(repo, beforeSha, sha);
   const range = rangeOf(from, sha);
@@ -157,7 +179,8 @@ function changedTestRun(repo, tree, before, sha, root, named) {
 export async function changedTestsCheck(repo, sha, tree, before, platform = process.platform) {
   if (platform !== "linux") { process.stderr.write("pi-host tests: none on macOS; they run on the Linux install of this commit\n"); return; }
   const root = join("/tmp", `x${process.pid}`);
-  try { await checkTests(changedTestRun(repo, tree, before, sha, root)); } finally { rmSync(root, { recursive: true, force: true }); }
+  const hold = holdRun(root);
+  try { await checkTests(changedTestRun(repo, tree, before, sha, root, undefined, hold)); } finally { endRun(root, hold); }
 }
 
 /**
@@ -168,14 +191,15 @@ export async function changedTestsCheck(repo, sha, tree, before, platform = proc
 export async function testsAfter(repo, release, before, journal = join(homedir(), "work/pi-host-release-tests/last.jsonl"), named = undefined) {
   const sha = shaOf(release);
   const root = join("/tmp", `x${process.pid}`);
+  const hold = holdRun(root);
   try {
-    const run = changedTestRun(repo, release, before, sha, root, named);
+    const run = changedTestRun(repo, release, before, sha, root, named, hold);
     const { redsFile = "test-reds.json", ...tests } = run;
     const reds = await recordTestReds({ ...tests, file: join(release, redsFile), journal, sha, base: run.baseline?.sha ?? null });
     process.stderr.write(`${liveLine(basename(release), reds)}\n`);
     return reds;
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    endRun(root, hold);
   }
 }
 

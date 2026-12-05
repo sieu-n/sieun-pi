@@ -130,10 +130,11 @@ export interface RelayOptions {
 }
 
 /**
- * A unit each relay scope stops with, so a kernel ends once that unit stops. Only a test process names one, a service that ends when that
- * process ends (pi-host test/durable/run-folder.ts). pi-host names none, so its kernels outlive a pi-host restart.
+ * A unit each relay scope stops with, so a kernel ends once that unit stops. Only a test names one, a service that ends when its process
+ * ends: a test process through `bindRelaysTo` (pi-host test/durable/run-folder.ts), or pi-host's release test stage for every test it runs
+ * through PI_RLM_RELAYS_BIND_TO (scripts/pi-host-release-tests.mjs `holdRun`). pi-host names none, so its kernels outlive a pi-host restart.
  */
-let relaysBoundTo: string | undefined;
+let relaysBoundTo: string | undefined = process.env.PI_RLM_RELAYS_BIND_TO || undefined;
 export function bindRelaysTo(unit: string | undefined): void {
   relaysBoundTo = unit;
 }

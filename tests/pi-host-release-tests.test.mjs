@@ -1,11 +1,11 @@
 // scripts/pi-host-release-tests.mjs on temp git repos: which pi-rlm Python and sieun-rules test files a range picks, and red files in test-reds.json.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { pythonTests, rulesTests } from "../scripts/pi-host-release-tests.mjs";
+import { holdRun, pythonTests, rulesTests, testEnv } from "../scripts/pi-host-release-tests.mjs";
 import { liveLine } from "../scripts/release-checks.mjs";
 
 const dirs = [];
@@ -166,4 +166,30 @@ test("a range that changes packages/sieun-rules runs the files in tests/ from th
 test("--tests refuses a path that is no pi-host, pi-rlm or sieun-rules test file", () => {
   const ran = spawnSync(process.execPath, [...IMPORTS, SCRIPT.pathname, "--release", tmpdir(), "--before", tmpdir(), "--tests", `${PY}/src/rlm/bash.py`], { encoding: "utf8" });
   assert.match(ran.stderr, /--tests takes repo paths of test files/);
+});
+
+const systemd = process.platform === "linux" && Boolean(process.env.XDG_RUNTIME_DIR) && spawnSync("systemctl", ["--user", "is-system-running"]).status !== null;
+test("a scope bound to the stage's hold service ends, and the run folder goes, once the stage is killed with SIGKILL", { skip: !systemd && "no systemd user manager" }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-host-release-tests-hold-"));
+  dirs.push(root);
+  const stage = spawn("sleep", ["300"], { stdio: "ignore" });
+  const hold = holdRun(root, stage.pid);
+  assert.match(hold, /^pi-host-tests-run-\d+-\w+\.service$/);
+  const env = testEnv(root, hold);
+  assert.equal(env.PI_RLM_RELAYS_BIND_TO, hold);
+  assert.equal(env.TMPDIR, join(root, "t"));
+  const scope = `pi-host-release-tests-relay-${process.pid}-${Date.now()}`;
+  const active = unit => spawnSync("systemctl", ["--user", "is-active", "--quiet", unit]).status === 0;
+  try {
+    const relay = spawn("systemd-run", ["--user", "--scope", "--quiet", "--collect", `--property=BindsTo=${env.PI_RLM_RELAYS_BIND_TO}`, `--property=After=${env.PI_RLM_RELAYS_BIND_TO}`, `--unit=${scope}`, "sleep", "300"], { stdio: "ignore", detached: true });
+    relay.unref();
+    for (let tries = 0; !active(`${scope}.scope`) && tries < 100; tries++) await new Promise(r => setTimeout(r, 100));
+    assert.ok(active(`${scope}.scope`), "the relay stand-in started");
+    stage.kill("SIGKILL");
+    for (let tries = 0; (active(`${scope}.scope`) || existsSync(root)) && tries < 100; tries++) await new Promise(r => setTimeout(r, 100));
+    assert.deepEqual([active(hold), active(`${scope}.scope`), existsSync(root)], [false, false, false]);
+  } finally {
+    stage.kill("SIGKILL");
+    spawnSync("systemctl", ["--user", "stop", hold, `${scope}.scope`], { stdio: "ignore" });
+  }
 });
