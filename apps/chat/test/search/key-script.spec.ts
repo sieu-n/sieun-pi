@@ -1,4 +1,5 @@
-import { expect, test, type WebSocketRoute } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { fakeLive } from "../fake-live";
 
 /**
  * A key in the Cmd K field runs the page's own matches and builds the rows before the frame that shows it. On live on 12-02 the page held
@@ -17,19 +18,6 @@ const SENTENCE = "the quick brown fox jumps over a lazy dog while";
 declare global {
   interface Window { keyMs: number[]; keyWork: { lists: number; startsWith: number; on: boolean } }
 }
-
-const conversation = (n: number, at: number) => ({
-  id: `key-script-${n}`,
-  kind: n < JOBS ? "job" : (["solo", "channel", "dm"] as const)[n % 3],
-  name: `${n % 5 ? "quick" : "slow"} room ${n}`,
-  status: "idle",
-  archived: n % 7 === 0,
-  lastActivityAt: at,
-  preview: `preview ${n}`,
-  unread: 0,
-  hasNew: false,
-  working: [],
-});
 
 /** A feed post of 300 words, which holds each word of the sentence in one post of 4, so fewer posts match as more words are typed. */
 const OTHER = Array.from({ length: 400 }, (_, n) => `word${n.toString(36)}x`);
@@ -78,17 +66,31 @@ test("a Cmd K key walks no list of every conversation and no word of every feed 
       },
     });
   }, { big: ROOMS + JOBS });
-  await page.routeWebSocket(/\/api\/live/, (ws: WebSocketRoute) => {
-    const server = ws.connectToServer();
-    ws.onMessage(message => server.send(message));
-    server.onMessage(message => {
-      const text = String(message);
-      // A hello can hold a first cut of the lists, and the `lists` answer that follows replaces them, so both carry the extra rows.
-      if (!text.startsWith('{"type":"hello"') && !text.startsWith('{"type":"lists"')) return ws.send(message);
+  // The page itself adds the rooms to each hello and `lists` answer, so its socket opens and hears the server with no trip through the test.
+  // A hello can hold a first cut of the lists, and the `lists` answer that follows replaces them, so both carry the extra rows.
+  // A slice compare, not startsWith, so this change adds no call to the count while keys run.
+  await fakeLive(page, {
+    fromServer: (text, _socket, { rooms, jobs, now }) => {
+      const head = text.slice(0, 15);
+      if (head !== '{"type":"hello"' && head !== '{"type":"lists"') return text;
       const lists = JSON.parse(text) as { conversations: unknown[] };
-      for (let n = 0; n < ROOMS + JOBS; n++) lists.conversations.push(conversation(n, now - n * 1000));
-      ws.send(JSON.stringify(lists));
-    });
+      for (let n = 0; n < rooms; n++) {
+        lists.conversations.push({
+          id: `key-script-${n}`,
+          kind: n < jobs ? "job" : (["solo", "channel", "dm"] as const)[n % 3],
+          name: `${n % 5 ? "quick" : "slow"} room ${n}`,
+          status: "idle",
+          archived: n % 7 === 0,
+          lastActivityAt: now - n * 1000,
+          preview: `preview ${n}`,
+          unread: 0,
+          hasNew: false,
+          working: [],
+        });
+      }
+      return JSON.stringify(lists);
+    },
+    arg: { rooms: ROOMS + JOBS, jobs: JOBS, now },
   });
   const hits = Array.from({ length: FEED }, (_, n) => post(n, now - n * 60_000));
   // A read with `after` asks only for the posts written since, as the server answers it.
