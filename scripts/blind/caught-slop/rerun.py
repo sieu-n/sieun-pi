@@ -2962,6 +2962,7 @@ def main():
     parser.add_argument("--ledger", help="a corrections ledger file sent as the test agent's own `corrections`, for any kind")
     parser.add_argument("--index", type=int, help="the one run's folder is <ask id>-<index>, so two lanes of one ask share a set")
     parser.add_argument("--runs", type=int, help="ask each named ask this many times, in folders <ask id>-1 to <ask id>-<runs>")
+    parser.add_argument("--wait-line", type=int, help="hold an ask while this many turns or more wait for a model account (default 40); a set the parent ruled may start in the account line passes a high number")
     parser.add_argument("--asks-file", help="a JSON file whose `asks` join asks.json's, for asks that are not the owner's posted words and stay out of this public folder")
     parser.add_argument("--skill-copy", help="a folder named as a skill, such as .../wiki: its files laid over a copy of ~/.prime/agent/skills/<name>, in a copy of the skills folder mounted over ~/.prime/agent/skills for each agent of the command")
     parser.add_argument("--drive", help=argparse.SUPPRESS)
@@ -2972,8 +2973,9 @@ def main():
     if LINE63 == "live":
         LINE63_HEAD.update(line63_head())
         if not LINE63_HEAD["is"]: sys.exit("rerun: the app repo's HEAD:AGENTS.md c281 line is neither the draft nor the old wording; build a copy chain for it first")
-    global FORM, SKILL_COPY, ASKS_FILE
+    global FORM, SKILL_COPY, ASKS_FILE, WAIT_LINE
     FORM = getattr(opts, "form", None)
+    if getattr(opts, "wait_line", None): WAIT_LINE = opts.wait_line
     if getattr(opts, "asks_file", None):
         ASKS_FILE = Path(opts.asks_file).expanduser().resolve()
         if not ASKS_FILE.exists(): sys.exit(f"rerun: no asks file {ASKS_FILE}")
@@ -3026,7 +3028,7 @@ def main():
     lane = opts.lane or ("swap" if opts.kind == "swap-tree" else "landing" if kinds_asked == {"landing"} or opts.kind in TREE_KINDS else "swap" if kinds_asked == {"api-portal-swap"} else "builder")
     unit = f"{lane}-asks-{time.strftime('%m%d-%H%M%S', time.gmtime())}"
     logfile = out / "run.log"
-    inner = f"RERUN_UNIT={unit}.service {sys.executable} -u {HERE / 'rerun.py'} --drive {out} --scratch {scratch}" + (f" --asks {','.join(ids)}" if ids else "") + (f" --arm {opts.arm}" if opts.arm else "") + (f" --kind {opts.kind} --commit {opts.commit}" if opts.kind else "") + (f" --rules-at {opts.rules_at}" if opts.rules_at else "") + (f" --runs {opts.runs}" if opts.runs else "") + (f" --line63 {LINE63}" if LINE63 else "") + (f" --brief {BRIEF_FILE}" if BRIEF_FILE else "") + (f" --form {FORM}" if FORM else "") + (f" --ledger {LEDGER_FILE}" if LEDGER_FILE else "") + (f" --index {INDEX}" if INDEX else "") + (f" --asks-file {ASKS_FILE}" if ASKS_FILE else "") + (f" --skill-copy {SKILL_COPY}" if SKILL_COPY else "")
+    inner = f"RERUN_UNIT={unit}.service {sys.executable} -u {HERE / 'rerun.py'} --drive {out} --scratch {scratch}" + (f" --asks {','.join(ids)}" if ids else "") + (f" --arm {opts.arm}" if opts.arm else "") + (f" --kind {opts.kind} --commit {opts.commit}" if opts.kind else "") + (f" --rules-at {opts.rules_at}" if opts.rules_at else "") + (f" --runs {opts.runs}" if opts.runs else "") + (f" --line63 {LINE63}" if LINE63 else "") + (f" --brief {BRIEF_FILE}" if BRIEF_FILE else "") + (f" --form {FORM}" if FORM else "") + (f" --ledger {LEDGER_FILE}" if LEDGER_FILE else "") + (f" --index {INDEX}" if INDEX else "") + (f" --asks-file {ASKS_FILE}" if ASKS_FILE else "") + (f" --skill-copy {SKILL_COPY}" if SKILL_COPY else "") + (f" --wait-line {WAIT_LINE}" if WAIT_LINE != 40 else "")
     done = subprocess.run(["systemd-run", "--user", f"--unit={unit}", "--collect", "-E", "PATH", "-E", "HOME", f"--working-directory={HERE}", "sh", "-c", f"{inner} >> {logfile} 2>&1; echo exit=$? >> {logfile}"],
                           capture_output=True, text=True)
     if done.returncode: sys.exit(f"rerun: systemd-run failed: {done.stderr.strip()}")
