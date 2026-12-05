@@ -43,8 +43,9 @@ test("his post in a channel with no agent says no agent heard it, and the agent 
   await expect(page.getByText(`Added ${agent.name} to #${room.name}`)).toBeVisible();
   await expect(lines(conversation(page))).toHaveCount(0);
   await expect(conversation(page).getByText(`You added ${agent.name}`)).toBeVisible();
-  // The fixture's agent answers the post it was handed, as a reply under it.
-  await expect(post.getByRole("button", { name: /^1 reply/ })).toBeVisible({ timeout: 15_000 });
+  // The fixture's agent answers the late post it was handed in two messages under it (server/host/fixture.ts `messagesFor`), so "1 reply"
+  // shows for about 0.4 s, and a page that gets both posts in one update never shows it. The wait is on the answer's last post.
+  await expect(post.getByRole("button", { name: /^2 replies/ })).toBeVisible({ timeout: 15_000 });
   await expect(lines(conversation(page))).toHaveCount(0);
 });
 
