@@ -120,6 +120,7 @@ lint on a draft, read its findings and fixed one of them.</p>
 
 1. Each step `<li>` holds its own `<pre><code>` block or a `<wiki-figure>` screenshot, because `doc-step-proof` refuses a step without one.
 2. A screenshot goes in the page's `assets/` folder through `wiki.put` and shows with `<wiki-figure src="assets/x.png" caption="...">`.
+   When an edit drops a `<wiki-figure>` or replaces its picture, delete the old file in the same run unless another current page names it, because the daily core wiki audit moves every image no current page names out as a leftover, as it moved 21 sw-factory screenshots on 2026-12-05.
 3. A start page is the intro paragraph, a "Start here" section that links 3 pages, then one `<h2>` per folder with a `<ul>` of one line per page, or a `<wiki-children>` list.
 4. A reference page is the intro, then `<h2>` sections that each hold a sentence or two and a `<table>`.
 5. An explanation page is the intro, then its main `<pre class="mermaid">` diagram, then `<h2>` sections that each lead with a diagram or table.
