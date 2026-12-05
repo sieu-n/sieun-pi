@@ -47,6 +47,8 @@ A page whose own status is superseded, deprecated, archived or retired, or whose
 
 Judge a page by the folder's purpose. Under apps/ and domains/, only how-it-works-now pages, live decisions, runbooks and indexes stay. Under experiments/, an experiment's record and its evidence stay, and a per-run job log, a scratch dump or a duplicate is a leftover. Under projects/, a project's plan, status and decisions stay, and a job report or a one-question answer is a leftover. A moved page's redirect stub never reaches you, because `plan` leaves stubs out. A page can mix: when most of it is current reference and one part is a leftover, such as a dated review, a job's change log or one day's numbers, call it current and set `leftover_part` to that part's heading or first words. Its owner cuts that part in place.
 
+A page the owner asked for by name stays in the core wiki, also when it reads like a study or one measurement. Find that from the page's own history and summary, and search his posts for its subject (`search_messages` with from="owner" and the page's subject words). When such a page's numbers are a dated one-time reading, call it current and set `leftover_part` to those numbers, so its owner replaces them with live numbers and the command that reproduces them, and set `keep_facts` for any fact in that part that no other page holds. Its `why` names his post.
+
 ## Where a leftover goes
 
 Pick one, and give a path.
