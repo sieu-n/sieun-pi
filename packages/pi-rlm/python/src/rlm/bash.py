@@ -273,6 +273,9 @@ class BashHandle:
         self._wake_write = -1
         # True only while the pump moves a chunk from the pipe into the buffer.
         self._pump_transfer = False
+        # Held by whoever reads the capture pipe or closes it: the pump, or the
+        # drain when its grace runs out.
+        self._pipe_lock = threading.Lock()
         self._job: int | None = None
         self._completion_marker: bytes | None = None
         self._capture_links: frozenset[str] = frozenset()
@@ -480,25 +483,32 @@ class BashHandle:
             return
         fd = stdout.fileno()
         try:
+            # Non-blocking: the drain may take the bytes between select and read.
+            os.set_blocking(fd, False)
             with selectors.DefaultSelector() as sel:
                 sel.register(fd, selectors.EVENT_READ)
                 while True:
                     sel.select()
-                    self._pump_transfer = True
-                    try:
-                        chunk = os.read(fd, _READ_CHUNK)
-                        if not chunk:
-                            break
-                        self._consume_output(chunk)
-                    finally:
-                        self._pump_transfer = False
+                    with self._pipe_lock:
+                        self._pump_transfer = True
+                        try:
+                            chunk = os.read(fd, _READ_CHUNK)
+                            if chunk:
+                                self._consume_output(chunk)
+                        except BlockingIOError:
+                            continue
+                        finally:
+                            self._pump_transfer = False
+                    if not chunk:
+                        break
         except (OSError, ValueError):
             pass
         self._abandon_completion()
-        try:
-            stdout.close()
-        except OSError:
-            pass
+        with self._pipe_lock:
+            try:
+                stdout.close()
+            except OSError:
+                pass
         self._eof.set()
 
     def _consume_output(self, chunk: bytes) -> None:
@@ -661,23 +671,50 @@ class BashHandle:
             if current == size:
                 return
             size = current
+        self._read_pipe_snapshot()
+
+    def _read_pipe_snapshot(self) -> None:
+        # The grace ran out with bytes in the pipe, such as when a loaded box gave
+        # the pump no CPU. Read the count queued now, once: output written before
+        # the shell died is kept, and a child that keeps writing cannot stretch this.
+        if not _IS_POSIX:
+            return
+        stdout = self._proc.stdout
+        if stdout is None:
+            return
+        with self._pipe_lock:
+            if stdout.closed:
+                return
+            fd = stdout.fileno()
+            left = self._pipe_pending_bytes()
+            while left > 0:
+                try:
+                    chunk = os.read(fd, left)
+                except OSError:
+                    return
+                if not chunk:
+                    return
+                left -= len(chunk)
+                self._consume_output(chunk)
 
     def _pipe_pending(self) -> bool:
+        return self._pipe_pending_bytes() > 0
+
+    def _pipe_pending_bytes(self) -> int:
         # POSIX only: FIONREAD on the capture pipe; Windows keeps the
         # quiescence heuristic (best-effort parity).
         if not _IS_POSIX or self._eof.is_set():
-            return False
+            return 0
         import fcntl
         import struct
         import termios
         stdout = self._proc.stdout
         if stdout is None:
-            return False
+            return 0
         try:
-            pending = struct.unpack("i", fcntl.ioctl(stdout.fileno(), termios.FIONREAD, struct.pack("i", 0)))[0]
+            return struct.unpack("i", fcntl.ioctl(stdout.fileno(), termios.FIONREAD, struct.pack("i", 0)))[0]
         except (OSError, ValueError):
-            return False
-        return pending > 0
+            return 0
 
     def _finalize(self, exit_code: int, output: str | None = None) -> None:
         with self._callback_lock:
