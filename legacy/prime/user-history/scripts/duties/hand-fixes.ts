@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, readlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -711,6 +711,9 @@ for pid in filter(str.isdigit, os.listdir('/proc')):
 PY
 `;
 
+/** `git rev-parse --verify --quiet` exits 1 for a missing ref; any other failure, such as the source deadline's abort, is rethrown. */
+export const gitRefMissing = (error: unknown): false => { if (error instanceof Error && error.message.startsWith("git exit 1:")) return false; throw error; };
+
 function run(command: string, args: string[], signal: AbortSignal, input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     // A command with no input gets no stdin pipe: on 10-18 a ps, lsof or git that exited before the empty write crashed the run with EPIPE.
@@ -763,7 +766,8 @@ export async function macProcesses(signal: AbortSignal): Promise<MacProcess[]> {
     if (!isSessionProcess(command) || startedByTest(pid, table)) continue;
     let script = scriptOf(command);
     if (script && !isAbsolute(script)) {
-      const cwd = (await run("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], signal).catch(() => "")).split("\n").find(item => item.startsWith("n"))?.slice(1);
+      // /proc first: each lsof took 0.7 s on us-metal02, and on 12-05 this loop spent the whole source deadline on them, so the git reads after it aborted.
+      const cwd = await readlink(`/proc/${pid}/cwd`).catch(async () => (await run("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], signal).catch(() => "")).split("\n").find(item => item.startsWith("n"))?.slice(1));
       script = cwd ? join(cwd, script) : null;
     }
     const writes = script ? WRITES.test(await scriptText(script).catch(() => "")) : false;
@@ -986,7 +990,8 @@ async function main(): Promise<void> {
     registry: async () => withFillActors(JSON.parse(await readFile(REGISTRY_FILE, "utf8")), file => run("git", ["-C", REPO, "show", `HEAD:${file}`], signal)),
     board: chat => new BoardStore(join(homedir(), ".prime/agent/browser-chat")).read(chat) as never,
     declared: gitDeclaredCaps(args => run("git", ["-C", REPO, ...args], signal)),
-    gitRef: ref => run("git", ["-C", REPO, "rev-parse", "--verify", "--quiet", ref.startsWith("branch:") ? `refs/heads/${ref.slice(7)}` : `${ref.slice(7)}^{commit}`], signal).then(() => true, () => false),
+    // Only exit 1 means the ref is missing; an aborted or failed read throws, so faults_without_job reads unmeasured instead of counting the fault as jobless (12-05 08:0xZ read 4).
+    gitRef: ref => run("git", ["-C", REPO, "rev-parse", "--verify", "--quiet", ref.startsWith("branch:") ? `refs/heads/${ref.slice(7)}` : `${ref.slice(7)}^{commit}`], signal).then(() => true, gitRefMissing),
     releaseHolds: gitReleaseHolds(args => run("git", ["-C", REPO, ...args], signal)),
     box: () => run("ssh", ["-o", "BatchMode=yes", BOX, "bash -s"], signal, BOX_SCRIPT),
     runnerImage: () => runnerImageOf(REPO),
