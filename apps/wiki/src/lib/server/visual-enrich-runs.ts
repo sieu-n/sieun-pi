@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { runHistory } from './run-history';
 import { wikiConfig } from '../wiki-config.mjs';
 
-/** What crawler-v3 `POST /api/profiles/<username>/visual-enrich` answers inside `data`. */
+/** What crawler-v3 `POST /api/stored/instagram/profile/visual-enrich?handle=<username>` answers inside `data`. */
 interface VisualEnrichAnswer {
 	username: string;
 	snapshot_b64: string;
@@ -124,7 +124,7 @@ export async function visualEnrich(opts: {
 	const base = opts.base.replace(/\/$/, '');
 	const health = crawlerHealth(base);
 	const startedAt = new Date();
-	const upstream = await fetch(`${base}/api/profiles/${encodeURIComponent(opts.username)}/visual-enrich`, {
+	const upstream = await fetch(`${base}/api/stored/instagram/profile/visual-enrich?handle=${encodeURIComponent(opts.username)}`, {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json', 'X-API-Key': opts.key },
 		body: JSON.stringify(opts.body),
