@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DutyMetric } from "../src/shared/chat-duties.ts";
-import { type BillingData, convexAdmin, houseOrgs, HOUSE_ORGS_SQL, type Operation, type ReadGroup, type RequestLine, type UsageRow, expectedCharge, offInBoth, withListPrices, PAIR_LEAD_MS, PROBES, probePrice, reconcile, reconcileBalances, report, usdMicros, V2_CREATOR_PROBE, v2PartResults } from "../scripts/duties/portal-billing.ts";
+import { type BillingData, convexAdmin, houseOrgs, HOUSE_ORGS_SQL, type Operation, type ReadGroup, type RequestLine, type UsageRow, expectedCharge, offInBoth, withListPrices, PAIR_LEAD_MS, PROBES, probePrice, reconcile, reconcileBalances, report, starterOfferUnpaid, STARTER_SINCE, usdMicros, V2_CREATOR_PROBE, v2PartResults } from "../scripts/duties/portal-billing.ts";
 
 const NOW = Date.parse("2026-10-19T16:00:00Z");
 const AT = NOW - 6 * 3_600_000;
@@ -208,4 +208,33 @@ test("house orgs come from product.house_orgs, the stored house setting, and an 
   assert.deepEqual(asked, [HOUSE_ORGS_SQL]);
   assert.deepEqual(house, { ids: ["org_house"], prefixes: ["org_duty_"] });
   await assert.rejects(houseOrgs(async () => []), /product\.house_orgs is empty/);
+});
+
+test("starter_offer_unpaid_orgs counts orgs that paid $1 while the offer was open and hold less than $5 from it (p410, org_3MzrmFrk on 12-04)", () => {
+  const house = { ids: ["org_house"], prefixes: ["org_duty_"] };
+  const day = STARTER_SINCE + 14 * 86_400_000;
+  const credit = (orgId: string, kind: string, createdAt: number, amountMicros = 1_000_000, paidCents = 100, adminKey?: string) =>
+    ({ orgId, kind, status: "completed", amountMicros, paidCents, createdAt, actorUserId: `user_${orgId}`, ...adminKey ? { adminKey } : {} });
+  const credits = [
+    credit("org_scx", "custom", day),
+    credit("org_granted", "custom", day), credit("org_granted", "admin_grant", day + 1, 4_000_000, 0, "starter-bonus-missed-org_granted"),
+    credit("org_other_grant", "custom", day), credit("org_other_grant", "admin_grant", day + 1, 4_000_000, 0, "seed_backfill_x"),
+    credit("org_used", "starter_bonus", day, 5_000_000), credit("org_used", "custom", day + 1),
+    credit("org_later", "custom", day), credit("org_later", "starter_bonus", day + 60_000, 5_000_000),
+    credit("org_old", "custom", STARTER_SINCE - 1),
+    credit("org_ten", "standard", day, 10_000_000, 1_000),
+    credit("org_house", "custom", day),
+    { ...credit("org_failed", "custom", day), status: "failed" },
+  ];
+  const check = starterOfferUnpaid(credits, house);
+  assert.deepEqual(check.unpaid.map(miss => [miss.orgId, miss.heldMicros, miss.at]), [["org_scx", 1_000_000, day], ["org_other_grant", 1_000_000, day]]);
+  assert.equal(check.payments, 7);
+  const metrics = [...METRICS, { key: "starter_offer_unpaid_orgs", label: "", op: "<=" as const, target: 0 }];
+  const out = report({ now: NOW, probes: [], errors: [], starter: { ...check, unpaid: [{ ...check.unpaid[0]!, email: "scx@yourenshop.com" }] } }, metrics);
+  assert.equal(out.metrics.starter_offer_unpaid_orgs, 1);
+  assert.equal((out.n as Record<string, number>).starter_offer_unpaid_orgs, 7);
+  assert.ok(out.flagged!.some(slice => slice.kind === "starter_offer_unpaid" && slice.excerpt.includes("org_scx") && slice.excerpt.includes("scx@yourenshop.com")));
+  const broken = report({ now: NOW, probes: [], errors: [{ source: "prod starter offer", message: "HTTP 500" }] }, metrics);
+  assert.ok(broken.metrics.starter_offer_unpaid_orgs! > 0);
+  assert.ok(broken.flagged!.some(slice => slice.kind === "source_error" && slice.excerpt.startsWith("prod starter offer")));
 });

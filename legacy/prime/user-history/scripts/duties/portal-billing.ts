@@ -47,6 +47,11 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  *    first, then the ledger once the outbox sent every row written before the read (crawl job and dataset charges still go through it); a charge
  *    that lands during the read can still split across it, so an org counts only when a second read agrees.
  *    On 11-28 all 11 such orgs matched over 74,817 charges and 6 refunds (p60, reconcile.py).
+ * 5. starter_offer_unpaid_orgs: prod orgs that paid $1 for a standard or custom top-up since STARTER_SINCE while the "Pay $1, get $5" offer
+ *    was open (no completed starter_bonus credit before it) and never got the $5. The $1 credit plus admin grants keyed
+ *    `starter-bonus-missed-<orgId>` must reach $5, and an org whose starter_bonus completed later got the offer. It reads Convex
+ *    apiPortalCredits and leaves out the same house orgs. On 12-04 org_3MzrmFrk claimed the offer, then paid a custom $1 and got $1, and
+ *    org_3JokpTzE did the same on 09-25; both got $4 by hand (convex-run 47465756374, 47467638829) and auto-sns-agent 7c924b939 fixes the cause.
  * The ledger is the ClickHouse table product.usage_events on both tiers (estate_ch_prod, estate_ch_stg), since promote 74 moved prod's
  * usage database into product on 2026-11-25.
  * A gateway call's charge row comes from api-portal (producer api-portal) and a crawl job or dataset charge from Convex's ledgerOutbox
@@ -55,7 +60,7 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  * The targets (METRICS) are all <= 0, because a mismatch is money the customer should not pay or a call the portal gave away, and the
  * gateway's own rule since 10-18 is that both never happen.
  * A source that failed makes the metrics it feeds read missValue() and adds a source_error flag.
- * The card's lights (`billingLights`) are the four counts in the order above, each at 0. A count whose source failed (missValue) or that
+ * The card's lights (`billingLights`) are the five counts in the order above, each at 0. A count whose source failed (missValue) or that
  * read 0 calls, probes or orgs reads amber "not measured", and a probe count of 0 with a probe the run could not judge is amber too. The duty's definition is portal-billing.duty.json beside this file.
  * Both 24 h counts give `lastEventAt`, the epoch ms of the newest call they count (a served-free call's start, a charge-on-error row's
  * creation, an unbilled read's time), and none when the count is 0. On 10-20 a 24 h count still read prod's fail-open rate check calls
@@ -68,6 +73,7 @@ export const METRICS: readonly DutyMetric[] = [
   { key: "unbilled_reads_24h", label: "Prod reads of priced operations served with no charge row in 24 h", op: "<=", target: 0 },
   { key: "empty_charged_probe", label: "Probe calls charged another amount than their answer is worth", op: "<=", target: 0 },
   { key: "balance_mismatch_orgs", label: "Prod orgs whose balance is not their credits minus their ledger charges", op: "<=", target: 0 },
+  { key: "starter_offer_unpaid_orgs", label: "Prod workspaces that paid $1 while the Pay $1, get $5 offer was open and hold less than $5 of credit from it", op: "<=", target: 0 },
 ];
 const OPERATIONS = "apps/api-portal/src/lib/server/operations.ts";
 const CLICKHOUSE = { uid: "grafana_clickhouse", type: "grafana-clickhouse-datasource" };
@@ -127,7 +133,7 @@ export interface V2Probe { name: string; path: string; query: { handle: string; 
 /** One entry of a v2 answer's meta.parts (server/v2/call.ts runParts). */
 export interface V2Part { part?: unknown; operation?: unknown; status?: unknown; request_id?: unknown }
 
-export type Source = "prod catalog" | "prod requests" | "prod ledger" | "prod reads" | "staging probes" | "prod probes" | "prod balances";
+export type Source = "prod catalog" | "prod requests" | "prod ledger" | "prod reads" | "staging probes" | "prod probes" | "prod balances" | "prod starter offer";
 export const FEEDS: Readonly<Record<Source, readonly string[]>> = {
   "prod catalog": ["billing_mismatches_24h", "unbilled_reads_24h"],
   "prod requests": ["billing_mismatches_24h"],
@@ -136,6 +142,7 @@ export const FEEDS: Readonly<Record<Source, readonly string[]>> = {
   "staging probes": ["empty_charged_probe"],
   "prod probes": ["empty_charged_probe"],
   "prod balances": ["balance_mismatch_orgs"],
+  "prod starter offer": ["starter_offer_unpaid_orgs"],
 };
 
 /** The prod crawl reads of one operation in the window: how many, how many had no charge row, the newest of those and up to 3 of their charge ids. */
@@ -149,6 +156,7 @@ export interface BillingData {
   reads?: ReadGroup[];
   probes: ProbeResult[];
   balances?: BalanceCheck;
+  starter?: StarterCheck;
   errors: { source: Source; message: string }[];
 }
 
@@ -158,6 +166,21 @@ export interface BalanceMiss { orgId: string; balance: number; credits: number; 
 export interface BalanceCheck { orgs: number; off: BalanceMiss[] }
 /** The house orgs, the shape org/settings:houseOrgs answers in auto-sns-agent. */
 export interface HouseOrgs { ids: readonly string[]; prefixes: readonly string[] }
+export const isHouse = (house: HouseOrgs, orgId: string): boolean => house.ids.includes(orgId) || house.prefixes.some(prefix => orgId.startsWith(prefix));
+
+/** The day starter_offer_unpaid_orgs starts counting (p410). */
+export const STARTER_SINCE = Date.parse("2026-11-20T00:00:00Z");
+/** What the starter offer charges and what it credits (STARTER_TOPUP in apps/api-portal topup-selection.ts). */
+export const STARTER_PAID_CENTS = 100;
+export const STARTER_CREDIT_MICROS = 5_000_000;
+/** The adminKey prefix of a grant that pays a missed starter bonus, so a rerun of the grant adds nothing. */
+export const STARTER_GRANT_KEY = "starter-bonus-missed-";
+/** One apiPortalCredits row, as far as the starter check reads it. */
+export interface CreditRow { orgId: string; kind: string; status: string; amountMicros: number; paidCents: number; adminKey?: string; actorUserId?: string; createdAt: number; completedAt?: number }
+/** An org that paid $1 while the offer was open: the first such top-up's time and member, and the credit it holds from the offer in micros. */
+export interface StarterMiss { orgId: string; at: number; heldMicros: number; actorUserId?: string; email?: string }
+/** The $1 payments judged since STARTER_SINCE and the orgs that hold less than $5 from them. */
+export interface StarterCheck { payments: number; unpaid: StarterMiss[] }
 
 // ---- pure ----
 
@@ -257,16 +280,33 @@ export const usdMicros = (usd: string): number => {
  *  org_test_promote77_1795649166874 and org_test_funnel_proof_11251507 on 11-28. */
 export function reconcileBalances(balances: readonly { orgId: string; balanceMicros: number }[], credits: readonly { orgId: string; status: string; amountMicros: number }[],
   charged: ReadonlyMap<string, number>, house: HouseOrgs): BalanceCheck {
-  const isHouse = (orgId: string) => house.ids.includes(orgId) || house.prefixes.some(prefix => orgId.startsWith(prefix));
   const balance = new Map<string, number>(), credit = new Map<string, number>();
   for (const row of balances) balance.set(row.orgId, (balance.get(row.orgId) ?? 0) + row.balanceMicros);
   for (const row of credits) if (row.status === "completed") credit.set(row.orgId, (credit.get(row.orgId) ?? 0) + row.amountMicros);
-  const orgs = [...balance.keys()].filter(orgId => !isHouse(orgId)).sort();
+  const orgs = [...balance.keys()].filter(orgId => !isHouse(house, orgId)).sort();
   const off = orgs.map(orgId => {
     const row = { orgId, balance: balance.get(orgId)!, credits: credit.get(orgId) ?? 0, charged: charged.get(orgId) ?? 0 };
     return { ...row, diff: row.balance - (row.credits - row.charged) };
   }).filter(row => row.diff !== 0);
   return { orgs: orgs.length, off };
+}
+
+/** Each non-house org's first standard or custom $1 top-up at or after `since` made while it had no completed starter_bonus, when the
+ *  org never completed a starter_bonus and that credit plus its STARTER_GRANT_KEY grants stay under STARTER_CREDIT_MICROS. */
+export function starterOfferUnpaid(credits: readonly CreditRow[], house: HouseOrgs, since = STARTER_SINCE): StarterCheck {
+  const at = (row: CreditRow) => row.completedAt ?? row.createdAt;
+  const done = credits.filter(row => row.status === "completed" && !isHouse(house, row.orgId)).sort((a, b) => at(a) - at(b));
+  const dollar = done.filter(row => row.paidCents === STARTER_PAID_CENTS && ["starter_bonus", "standard", "custom"].includes(row.kind) && at(row) >= since);
+  const unpaid: StarterMiss[] = [];
+  for (const orgId of new Set(dollar.filter(row => row.kind !== "starter_bonus").map(row => row.orgId))) {
+    const rows = done.filter(row => row.orgId === orgId);
+    if (rows.some(row => row.kind === "starter_bonus")) continue;
+    const paid = dollar.find(row => row.orgId === orgId)!;
+    const granted = rows.filter(row => row.kind === "admin_grant" && row.adminKey?.startsWith(STARTER_GRANT_KEY)).reduce((sum, row) => sum + row.amountMicros, 0);
+    const heldMicros = paid.amountMicros + granted;
+    if (heldMicros < STARTER_CREDIT_MICROS) unpaid.push({ orgId, at: at(paid), heldMicros, ...paid.actorUserId ? { actorUserId: paid.actorUserId } : {} });
+  }
+  return { payments: dollar.length, unpaid };
 }
 
 /** The orgs off in both reads, with the second read's numbers. */
@@ -359,6 +399,12 @@ export function report(data: BillingData, dutyMetrics: readonly DutyMetric[]): P
       flagged.push({ at, kind: "balance_mismatch", excerpt: `${miss.orgId} holds ${miss.balance} micros where completed credits ${miss.credits} minus ledger charges ${miss.charged} leave ${miss.credits - miss.charged}, off by ${miss.diff}` });
   }
 
+  if (data.starter) {
+    metrics.starter_offer_unpaid_orgs = data.starter.unpaid.length;
+    for (const miss of data.starter.unpaid)
+      flagged.push({ at, kind: "starter_offer_unpaid", excerpt: `${miss.orgId} (${miss.email ?? "no member email"}) paid $1 at ${utc(miss.at)} while the Pay $1, get $5 offer was open and holds ${miss.heldMicros} micros from it; grant the rest with apiPortal/adminLedger:grantCredit and adminKey ${STARTER_GRANT_KEY}${miss.orgId}`.slice(0, 300) });
+  }
+
   const replaced = settle(dutyMetrics, metrics, unmeasured);
   if (replaced.length) flagged.push(unmeasuredFlag(replaced, at));
   for (const key of unmeasured) delete lastEventAt[key];
@@ -367,6 +413,7 @@ export function report(data: BillingData, dutyMetrics: readonly DutyMetric[]): P
   if ("unbilled_reads_24h" in metrics) n.unbilled_reads_24h = reads?.judged ?? 0;
   if ("empty_charged_probe" in metrics) n.empty_charged_probe = judged.length;
   if ("balance_mismatch_orgs" in metrics) n.balance_mismatch_orgs = data.balances?.orgs ?? 0;
+  if ("starter_offer_unpaid_orgs" in metrics) n.starter_offer_unpaid_orgs = data.starter?.payments ?? 0;
   return { metrics, flagged, n, ...Object.keys(lastEventAt).length ? { lastEventAt } : {} };
 }
 
@@ -382,6 +429,7 @@ export function billingLights({ metrics, n = {}, flagged = [] }: PrecheckOutput)
     one("prod reads served with no charge row, last 24 h", "unbilled_reads_24h"),
     probes.color === "green" && unjudged ? { ...probes, value: `0 of ${counts.empty_charged_probe} judged, ${unjudged} not judged`, color: "amber" as const } : probes,
     one("prod orgs with a wrong balance", "balance_mismatch_orgs"),
+    one("prod orgs that paid $1 for $5 and hold less than $5", "starter_offer_unpaid_orgs"),
   ];
 }
 
@@ -479,11 +527,22 @@ export async function houseOrgs(ledger: SqlRead): Promise<HouseOrgs> {
   return { ids: of("id"), prefixes: of("prefix") };
 }
 
-async function prodBalances(ledger: SqlRead, signal: AbortSignal): Promise<BalanceCheck> {
+async function prodBalances(ledger: SqlRead, houseRead: Promise<HouseOrgs>, signal: AbortSignal): Promise<BalanceCheck> {
   const query = await convexAdmin("prod", signal);
-  const house = await houseOrgs(ledger);
+  const house = await houseRead;
   const first = await balanceRead(query, ledger, house, signal);
   return first.off.length ? offInBoth(first, await balanceRead(query, ledger, house, signal)) : first;
+}
+
+/** The starter check on prod's apiPortalCredits, with the email of each flagged org's paying member from orgMembers. */
+async function prodStarterOffer(houseRead: Promise<HouseOrgs>, signal: AbortSignal): Promise<StarterCheck> {
+  const query = await convexAdmin("prod", signal);
+  const check = starterOfferUnpaid(await tableRows<CreditRow>(query, "apiPortalCredits"), await houseRead);
+  if (!check.unpaid.length) return check;
+  // actorUserId is the token identifier, such as https://clerk.virev.ai|user_3Mzrm..., and orgMembers keys the bare Clerk user id.
+  const members = await tableRows<{ orgId: string; clerkUserId: string; email?: string }>(query, "orgMembers");
+  const email = (miss: StarterMiss) => (members.find(row => row.orgId === miss.orgId && row.clerkUserId === miss.actorUserId?.split("|").at(-1)) ?? members.find(row => row.orgId === miss.orgId && row.email))?.email;
+  return { ...check, unpaid: check.unpaid.map(miss => { const address = email(miss); return address ? { ...miss, email: address } : miss; }) };
 }
 
 /** The commit of the newest READY api-portal production deployment (vercelApi in auto-sns-agent scripts/repo/env/vercel-blobs.mjs). */
@@ -684,12 +743,14 @@ async function measure(now: number, signal: AbortSignal): Promise<BillingData> {
     return async (rawSql: string) => frameRows(await query({ datasource: CLICKHOUSE, rawSql, format: 1, queryType: "sql" }));
   });
   const prodLedger = grafana.then(query => ledgerOf("prod", query));
+  const prodHouse = prodLedger.then(houseOrgs);
+  prodHouse.catch(() => undefined);
   const catalogOf = async (sha: Promise<string>): Promise<Catalog> => { const commit = await sha; return { sha: commit, operations: await catalogAt(commit, signal) }; };
   const prodCatalog = catalogOf(prodSha().then(sha => (data.sha = sha)));
   const stagingCatalog = catalogOf(stagingSha(signal));
   // Each catalog is awaited by a source that reports its failure, but a staging seed that fails first never awaits stagingCatalog.
   for (const catalog of [prodCatalog, stagingCatalog]) catalog.catch(() => undefined);
-  const [operations, requests, ledger, reads, staging, prod, balances] = await Promise.all([
+  const [operations, requests, ledger, reads, staging, prod, balances, starter] = await Promise.all([
     step("prod catalog", async () => (await prodCatalog).operations),
     clickhouse.then(read => read && step("prod requests", async () => (await read(REQUESTS_SQL(now))).map((row): RequestLine => ({
       rid: String(row.rid), method: String(row.method), path: String(row.path), status: Number(row.status), start: Number(row.start), durationMs: Number(row.duration) || 0,
@@ -698,9 +759,11 @@ async function measure(now: number, signal: AbortSignal): Promise<BillingData> {
     step("prod reads", async () => (await (await prodLedger)(UNBILLED_SQL(now))).map(readGroup)),
     step("staging probes", async () => stagingProbes(ledgerOf("staging", await grafana), stagingCatalog, signal)),
     step("prod probes", async () => prodProbes(await prodLedger, prodCatalog, signal)),
-    step("prod balances", async () => prodBalances(await prodLedger, signal)),
+    step("prod balances", async () => prodBalances(await prodLedger, prodHouse, signal)),
+    step("prod starter offer", async () => prodStarterOffer(prodHouse, signal)),
   ]);
   if (balances) data.balances = balances;
+  if (starter) data.starter = starter;
   if (operations) data.operations = operations;
   if (requests) {
     if (!requests.length) data.errors.push({ source: "prod requests", message: "otel_logs holds no api-portal /v1 request line for the last 24 h" });
