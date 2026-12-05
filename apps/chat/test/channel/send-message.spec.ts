@@ -57,12 +57,15 @@ test("a turn that waits for a working slot shows Stop, and Stop ends the wait wi
   await input.click();
   await page.keyboard.type(`queue long ${tag()}`);
   await page.keyboard.press("Enter");
-  const waitLine = page.locator(".typing").filter({ hasText: "waits in line for a model turn" });
+  // The room's status line, scoped to the conversation: the page also sets `typing` on <html> for 3 s after a key (web/src/lib/typing-still.ts).
+  const waitLine = conversation(page).locator(".typing").filter({ hasText: "waits in line for a model turn" });
   await expect(waitLine).toBeVisible({ timeout: 8_000 });
   await expect(page.getByTestId("stop")).toBeVisible();
   await page.getByTestId("stop").click();
-  await expect(page.getByTestId("stop")).toBeHidden({ timeout: 2_000 });
-  await expect(waitLine).toBeHidden({ timeout: 4_000 });
+  // The fixture's "queue long" turn waits 30 s, so a Stop that left the wait running keeps Stop and the wait line past 10 s. The server's
+  // 1 s and 4 s bounds on the same Stop are in test/server/quiet-turn-status.test.ts, which runs with no browser.
+  await expect(page.getByTestId("stop")).toBeHidden({ timeout: 10_000 });
+  await expect(waitLine).toBeHidden({ timeout: 10_000 });
   await page.waitForTimeout(2_000);
   await expect(conversation(page).locator(".row:not(.own)")).toHaveCount(0);
 });
