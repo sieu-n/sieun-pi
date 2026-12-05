@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { agentPage, agentsFilter, agentsSidebar, archiveAgent, card, grid, listAgents, listJobs, newAgentButton, openAgents, roomOf, uniqueName, type Agent } from "./helpers.ts";
-import { wholeHello } from "../channel/whole-hello.ts";
+import { fakeLive } from "../fake-live.ts";
 
 // Chrome drops in-flight dev-server loads with ERR_NETWORK_CHANGED when the box's interfaces change, so one rerun covers that.
 test.describe.configure({ retries: 1 });
@@ -134,7 +134,7 @@ test("Stop sends the abort for that agent", async ({ page, request }) => {
   test.skip(!target, "no agents on this server");
   const working = { ...target!, status: "working" as const };
   await page.route(/\/api\/agents\?archived=1$/, (route) => route.fulfill({ json: agents.map((agent) => (agent.id === working.id ? working : agent)) }));
-  await page.routeWebSocket(/\/api\/live/, () => {});
+  await fakeLive(page, { shut: true });
   let aborted = "";
   await page.route("**/api/c/*/abort", (route) => {
     aborted = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]!);
@@ -153,49 +153,54 @@ type Json = Record<string, unknown>;
 const HELD = new Set(["agent", "agent_removed", "job", "job_removed", "times", "status"]);
 
 /**
- * Proxies /api/live and, from its hello on, holds back the server's events that change a card, so the grid keeps the hello's cards in
- * their order and state while a test works it. Other specs make and archive agents on the shared fixture server meanwhile: on 11-30 one
- * landed before the card a test had moved to, and the card the test then read at that place was another one
+ * Wraps the page's /api/live socket and, from its hello on, holds back the server's events that change a card, so the grid keeps the hello's
+ * cards in their order and state while a test works it. Other specs make and archive agents on the shared fixture server meanwhile: on 11-30
+ * one landed before the card a test had moved to, and the card the test then read at that place was another one
  * (~/work/send-scroll-red/runs/folder-agents-4.log). `agents` are the hello's live agents and `jobs` its live jobs, and `send` puts an
  * event on the page's socket as the server would.
  */
-async function ownGrid(page: Page): Promise<{ agents: Promise<Json[]>; jobs: Promise<Json[]>; send: (event: Json) => void; address: () => string }> {
-  let socket: { send: (message: string) => void; url: () => string } | undefined;
-  /** The first hello as the server sent it, with the `list_part` messages a big one comes in (server/app.ts `helloMessages`). */
-  const first: string[] = [];
+async function ownGrid(page: Page): Promise<{ agents: Promise<Json[]>; jobs: Promise<Json[]>; send: (event: Json) => Promise<void>; address: () => string }> {
   let whole!: (lists: { agents: Json[]; jobs: Json[] }) => void;
   const lists = new Promise<{ agents: Json[]; jobs: Json[] }>((resolve) => (whole = resolve));
   const live = (items: Json[]) => items.filter((item) => !item.archived);
-  const done = () => {
+  // The page hands over the first hello as the server sent it, with the `list_part` messages a big one comes in (server/app.ts `helloMessages`).
+  await page.exposeFunction("__cardsFirstHello", (first: string[]) => {
     const [hello, ...parts] = first.map((message) => JSON.parse(message) as Json);
     whole({ agents: live(hello!.agents as Json[]), jobs: live([hello!, ...parts].flatMap((part) => part.jobs as Json[])) });
-  };
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    socket = ws;
-    const server = ws.connectToServer();
-    /** How many `list_part` messages of this socket's hello are still to come, and whether that hello is the first one. */
-    let left = 0;
-    let own = false;
-    server.onMessage(wholeHello(server, (message) => {
-      const event = JSON.parse(String(message)) as Json;
-      if (HELD.has(event.type as string)) return;
-      if (event.type !== "hello" && !(event.type === "list_part" && left)) return ws.send(message);
-      if (event.type === "hello") {
-        left = (event.parts as number | undefined) ?? 0;
-        own = !first.length;
-      } else left -= 1;
-      if (own) {
-        first.push(String(message));
-        ws.send(message);
-        if (!left) done();
-      } else if (event.type === "hello") {
-        // A socket that opens again gets the first hello again, whole, so the page's lists stay the ones the test read.
-        void lists.then(() => first.forEach((kept) => ws.send(kept)));
-      }
-    }));
-    ws.onMessage((message) => server.send(message));
   });
-  return { agents: lists.then((held) => held.agents), jobs: lists.then((held) => held.jobs), send: (event) => socket!.send(JSON.stringify(event)), address: () => socket!.url() };
+  const rig = await fakeLive(page, {
+    whole: true,
+    arg: [...HELD],
+    fromServer: (text, socket, held) => {
+      const type = /^\{"type":"([a-z_]+)"/.exec(text)?.[1] ?? "";
+      if (held.includes(type)) return null;
+      /** How many `list_part` messages of this socket's hello are still to come, and whether that hello is the one the test reads. */
+      const own = socket.state as { left?: number; first?: boolean };
+      if (type !== "hello" && !(type === "list_part" && own.left)) return text;
+      const kept = socket.vars as { first?: string[]; done?: boolean };
+      if (type === "hello") {
+        own.left = (JSON.parse(text) as { parts?: number }).parts ?? 0;
+        own.first = !kept.done;
+        if (own.first) kept.first = [];
+      } else own.left = (own.left ?? 0) - 1;
+      if (own.first) {
+        kept.first!.push(text);
+        if (!own.left) {
+          kept.done = true;
+          void (window as unknown as { __cardsFirstHello: (first: string[]) => Promise<void> }).__cardsFirstHello(kept.first!);
+        }
+        return text;
+      }
+      // A socket that opens again gets the first hello again, whole, so the page's lists stay the ones the test read.
+      return type === "hello" ? kept.first! : null;
+    },
+  });
+  return {
+    agents: lists.then((held) => held.agents),
+    jobs: lists.then((held) => held.jobs),
+    send: (event) => rig.send(JSON.stringify(event)),
+    address: () => rig.sockets.at(-1)!.url,
+  };
 }
 
 /** The ids of the grid's cards in their order, once the grid shows the hello's agents. */
@@ -218,7 +223,7 @@ test("the page asks for row times, and a card whose time alone moved goes first 
   test.skip(ids.length < 2, "needs two agents");
   expect(new URL(live.address()).searchParams.get("times")).toBe("ids");
   const last = ids.at(-1)!;
-  live.send({ type: "times", at: Date.now() + 60_000, ids: [last] });
+  await live.send({ type: "times", at: Date.now() + 60_000, ids: [last] });
   const order = () => grid(page).getByRole("gridcell").evaluateAll((cells) => cells.map((cell) => (cell as HTMLElement).dataset.agentId!));
   await expect.poll(order).toEqual([last, ...ids.slice(0, -1)]);
 });
@@ -255,10 +260,10 @@ test("the card that has the keyboard focus keeps it when the grid sorts again, a
   const focused = ids[1]!;
   const other = ids.at(-1)!;
   await card(page, { id: focused }).focus();
-  runs(other, newest + 1);
+  await runs(other, newest + 1);
   await expect(front).toHaveAttribute("data-agent-id", other);
   await expect(card(page, { id: focused })).toBeFocused();
-  runs(focused, newest + 2);
+  await runs(focused, newest + 2);
   await expect(front).toHaveAttribute("data-agent-id", focused);
   await expect(card(page, { id: focused })).toBeFocused();
   await page.keyboard.press("Enter");
