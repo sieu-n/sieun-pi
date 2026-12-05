@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { bucketOf } from "../../web/src/lib/api/shared/hello-buckets.ts";
 import { tag } from "./helpers.ts";
-import { wholeHello } from "./whole-hello.ts";
+import { fakeLive } from "../fake-live.ts";
 
 /**
  * An agent, status or times event of an agent walks no job for the page's away threads. Under a shot of his Mac's memory panel the owner
@@ -26,7 +26,7 @@ type Json = Record<string, unknown> & { type: string };
 type Row = Record<string, unknown> & { id: string };
 type Agent = Row & { name: string; avatar: unknown; host: string; archived: boolean; thread: string };
 type Hello = Json & { agents: Agent[]; jobs: Row[]; conversations: Row[]; partial?: { jobs?: number[] } };
-type Feed = { socket?: WebSocket; passes: number; kept: number; built: number; stacks: string[] };
+type Feed = { passes: number; kept: number; built: number; stacks: string[] };
 
 const ROWS = 5000;
 
@@ -35,28 +35,27 @@ test("100 agent, status and times events of an agent walk no job for the away th
   const room = ((await (await request.post("/api/rooms", { data: { name: `away-threads-${tag()}`, kind: "channel", test: true } })).json()) as { id: string }).id;
   await request.post(`/api/c/${room}/send`, { data: { text: "a post", requestId: crypto.randomUUID() } });
 
-  const state: { agent?: Agent } = {};
   const id = (n: number) => `0f1e9996-0000-4000-8000-${String(n).padStart(12, "0")}:2`;
-  const job = (n: number, agent: Agent): Row => ({
-    id: id(n), kind: "job", name: `away job ${n}`, avatar: agent.avatar, model: null, thinkingLevel: null, status: "idle", parent: { id: agent.id, name: agent.name },
-    thread: id(n).split(":")[0], conversation: 2, archived: false, createdAt: 1_795_000_000_000 + n, updatedAt: 1_795_000_000_000 + n, preview: "", rooms: [], host: agent.host,
-    agent: { id: agent.id, name: agent.name },
-  });
-  const rows = Array.from({ length: ROWS }, (_, n) => n);
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    const server = ws.connectToServer();
-    ws.onMessage((message) => server.send(message));
-    server.onMessage(wholeHello(server, (text) => {
-      const event = JSON.parse(text) as Json;
-      if (event.type !== "hello") return ws.send(text);
-      const hello = event as Hello;
-      state.agent ??= hello.agents.find((agent) => !agent.archived);
-      if (!state.agent) return ws.send(text);
+  const rows = Array.from({ length: ROWS }, (_, n) => ({ n, id: id(n), bucket: bucketOf(id(n)) }));
+  const live = await fakeLive(page, {
+    whole: true,
+    arg: rows,
+    fromServer: (text, _socket, rows) => {
+      if (!text.startsWith('{"type":"hello"')) return text;
+      const hello = JSON.parse(text) as Hello;
+      const agent = hello.agents.find((one) => !one.archived);
+      if (!agent) return text;
+      const job = ({ n, id }: { n: number; id: string }): Row => ({
+        id, kind: "job", name: `away job ${n}`, avatar: agent.avatar, model: null, thinkingLevel: null, status: "idle", parent: { id: agent.id, name: agent.name },
+        thread: id.split(":")[0], conversation: 2, archived: false, createdAt: 1_795_000_000_000 + n, updatedAt: 1_795_000_000_000 + n, preview: "", rooms: [], host: agent.host,
+        agent: { id: agent.id, name: agent.name },
+      });
       const sent = hello.partial?.jobs;
-      const jobs = [...hello.jobs, ...rows.filter((n) => !sent || sent.includes(bucketOf(id(n)))).map((n) => job(n, state.agent!))];
-      ws.send(JSON.stringify({ ...hello, jobs }));
-    }));
+      const jobs = [...hello.jobs, ...rows.filter((row) => !sent || sent.includes(row.bucket)).map(job)];
+      return JSON.stringify({ ...hello, jobs });
+    },
   });
+  const agentOf = () => (live.hellos() as Hello[]).map((hello) => hello.agents?.find((agent) => !agent.archived)).filter((agent) => agent).at(-1);
 
   await page.addInitScript(() => {
     const feed: Feed = { passes: 0, kept: 0, built: 0, stacks: [] };
@@ -81,31 +80,24 @@ test("100 agent, status and times events of an agent walk no job for the away th
     };
     Array.prototype[Symbol.iterator] = counted;
     Array.prototype.values = counted;
-    const Real = WebSocket;
-    (window as unknown as { WebSocket: unknown }).WebSocket = class extends Real {
-      constructor(url: string | URL) {
-        super(url);
-        if (new URL(url, location.href).pathname === "/api/live") feed.socket = this;
-      }
-    };
   });
   await page.goto(`/#/c/${room}`);
   await expect(page.locator("section.conversation [data-message-id]").first()).toBeVisible();
-  await expect.poll(() => state.agent, "the hello lists an agent").toBeTruthy();
+  await expect.poll(agentOf, "the hello lists an agent").toBeTruthy();
   // The room's own view reads none of the padded lists, so nothing on it says they landed: the hello's own tasks get this long.
   await page.waitForTimeout(1500);
-  const agent = state.agent!;
+  const agent = agentOf()!;
 
   const frames: Json[] = [];
   for (let n = 0; n < 34; n++) frames.push({ type: "agent", agent: { ...agent, preview: `round ${n}` } });
   // A working or failed turn of its own sets the agent's status without a look at its jobs (agent-status.ts).
   for (let n = 0; n < 33; n++) frames.push({ type: "status", conversation: agent.thread, status: n % 2 ? "failed" : "working" });
   for (let n = 0; n < 33; n++) frames.push({ type: "times", at: 1_796_000_000_000 + n, ids: [agent.id] });
-  const counts = await page.evaluate(async (list) => {
+  const counts = await live.run(async (socket, list) => {
     const feed = (window as unknown as { awayThreads: Feed }).awayThreads;
     const before = { passes: feed.passes, kept: feed.kept, built: feed.built, stacks: feed.stacks.length };
     for (const frame of list) {
-      feed.socket!.dispatchEvent(new MessageEvent("message", { data: frame }));
+      socket.toPage(frame);
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
