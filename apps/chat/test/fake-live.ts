@@ -198,7 +198,10 @@ function pageSide(config: PageConfig, fromServer: Change<unknown> | null, fromPa
     if (out === null) return;
     for (const one of typeof out === "string" ? [out] : out) through(pipes, at + 1, one, deliver);
   };
-  /** server/hello-lists.ts `firstCut` to one whole hello; the port of test/channel/whole-hello.ts. */
+  /**
+   * server/hello-lists.ts `firstCut` to one whole hello. It asks the server for the whole lists, holds what comes meanwhile, and hands on one
+   * hello with the whole lists and no `rest` or `parts`, then the held messages in their order, so the page never asks for the lists.
+   */
   const wholeHello = (toServer: (text: string) => void) => {
     let held: { hello: Json; cutParts: number; lists?: Json; parts: number; jobs: unknown[]; conversations: unknown[]; queue: string[] } | undefined;
     return (text: string): string | readonly string[] | null => {
