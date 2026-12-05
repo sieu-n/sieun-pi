@@ -934,14 +934,26 @@ export function primePrompt(options: PrimePromptOptions): Extension {
    * pi-durable stores the move as the entries its order change gives (`planSections`): one that removes every section and one that
    * holds them all. The pinned sections keep their text, and the base prompt keeps the depth and the parent it states.
    * The measure of how long old contexts live and how often they turn cold is ~/work/p467-prompt-slop/old-contexts/REPORT.md.
+   *
+   * A context that already has this layout moves at a cold request too when it lags (`lags`). Until 12-06 it kept its update sections and
+   * the base prompt lines cut after it began until its next compaction: Search product, misc.'s DM comm context carried about 10,500 tokens
+   * a new comm context goes without, and in the 7 days to 12-05 the current-layout contexts of 61 agent roots sent 3,180,004 characters
+   * of update sections in 407 cold requests (d10, ~/work/d10-261206/dm-comm-search-product-misc.md finding 1).
    */
+  const lags = async (input: PromptInput, context: Context, preamble: string): Promise<boolean> =>
+    [...UPDATED_SECTIONS].some(key => Boolean(input.shown[updateSection(key)]))
+    // Every root of an agent's thread goes without Prime's progress paragraph (`baseCuts`); a job keeps it, so only a root is tested.
+    || (preamble.includes(PROGRESS_CUT.from) && input.conversationId === ROOT_CONVERSATION_ID && await threadAgent(input.read, context) !== undefined);
   const moving = new WeakMap<object, Promise<boolean>>();
   const moves = (input: PromptInput, context: Context): Promise<boolean> => {
     let pending = moving.get(input);
     if (!pending) {
-      const old = typeof input.shown.preamble === "string" && !(input.shown[THREAD_SECTION] !== undefined && holdsUpdates(input.shown));
-      pending = old && keepsContext(input.read)
-        ? input.read.context(input.conversationId, context).then(view => coldAt(view.messages, (options.now ?? Date.now)()))
+      const { shown: { preamble }, read } = input;
+      pending = typeof preamble === "string" && keepsContext(read)
+        ? (async () => {
+          const old = !(input.shown[THREAD_SECTION] !== undefined && holdsUpdates(input.shown)) || await lags(input, context, preamble);
+          return old && coldAt((await read.context(input.conversationId, context)).messages, (options.now ?? Date.now)());
+        })()
         : Promise.resolve(false);
       moving.set(input, pending);
     }

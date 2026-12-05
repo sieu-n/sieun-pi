@@ -245,6 +245,81 @@ test("a work thread's context from before both layouts keeps its layout while wa
   }
 });
 
+test("a context with the current layout whose context-new holds text moves at its first cold request and at no warm one, and a cold one that does not lag stays", async () => {
+  const f = fixture("lags");
+  const { threads, requests, time, ask } = threadsOn(f);
+  try {
+    const { id } = await threads.create({ name: "vent" });
+    await threads.docPut(id, "agent.ref", { agent: "ag_vent", dir: f.folder, role: "work" });
+    const first = sectionsOf((await ask(id, "first"))[0]!);
+    assert.ok(first[THREAD_SECTION] !== undefined && holdsUpdates(first) && first["context-new"] === "", "the context has the current layout");
+    assert.ok(!first.preamble!.includes("As the user-facing root agent"), "a work root goes without Prime's progress paragraph");
+
+    // Warm, one rule changed: the change goes out as context-new alone, and the context keeps its sections.
+    writeFileSync(join(f.cwd, "AGENTS.md"), repoRules([...RULES, "13. Measure our own side first."]));
+    time.now += MIN;
+    let systems = await ask(id, "second");
+    let count = systems.length;
+    const update = sectionsOf(systems.at(-1)!);
+    assert.deepEqual(Object.keys(update), ["context-new"]);
+    assert.match(update["context-new"]!, /13\. Measure our own side first\./);
+
+    // Warm again with no change: nothing is written, though context-new holds text.
+    time.now += MIN;
+    assert.equal((await ask(id, "third")).length, count);
+
+    // Cold: the context lags, so the request moves it. The order stays, so pi-durable stores only the sections that change: the whole
+    // context with the rule in it, and an empty update.
+    time.now += COLD_MS;
+    systems = await ask(id, "fourth");
+    assert.deepEqual(systems.slice(count).map(sectionsOf), [{ context: sectionsOf(systems.at(-1)!).context, "context-new": "" }]);
+    const moved = sectionsOf(systems.at(-1)!);
+    assert.match(moved.context!, /13\. Measure our own side first\./);
+    const prompt = getCurrentSystemPrompt(requests.at(-1)!.messages);
+    assert.equal(prompt.split("13. Measure our own side first.").length - 1, 1, "the model reads the rule once, in Project Context");
+    count = systems.length;
+
+    // Warm after the move: nothing is written. Cold again with nothing that lags: the context stays as it is.
+    time.now += MIN;
+    assert.equal((await ask(id, "fifth")).length, count);
+    time.now += COLD_MS;
+    assert.equal((await ask(id, "sixth")).length, count);
+  } finally {
+    await threads.shutdown();
+  }
+});
+
+test("an agent root with the current layout that still shows Prime's progress paragraph loses it at its first cold request and at no warm one", async () => {
+  const f = fixture("progress");
+  const { threads, time, ask } = threadsOn(f);
+  try {
+    const { id } = await threads.create({ name: "vent" });
+    await threads.docPut(id, "agent.ref", { agent: "ag_vent", dir: f.folder, role: "work" });
+    const first = (await ask(id, "first"))[0]!;
+    const fresh = sectionsOf(first);
+    // The base prompt a context that began before the cut shows: the same parts with Prime's paragraph kept.
+    const input = conversationPromptInput({ agentDir: f.agentDir, bundledSkillsDir: f.bundled, ledgerDir: f.ledgerDir },
+      { conversationId: ROOT_CONVERSATION_ID, cwd: f.cwd, agent: { agent: "ag_vent", dir: f.folder, role: "work" }, thread: { id, file: threads.fileOf(id), name: "vent" } });
+    const preamble = (await primePromptParts({ ...input, keepBase: true })).find(part => part.key === "preamble")!.text;
+    assert.ok(preamble.includes("As the user-facing root agent") && !fresh.preamble!.includes("As the user-facing root agent"));
+    const open = await threads.thread(id);
+    await open.harness.commit(async tx => {
+      await tx.appendEntry(ROOT_CONVERSATION_ID, { kind: "pi.compaction", head: "self", model: [{ role: "user", content: "summary", timestamp: time.now }] } as never);
+      await tx.appendEntry(ROOT_CONVERSATION_ID, { kind: "pi.system", model: [{ ...first, sections: { ...fresh, preamble }, timestamp: time.now }] } as never);
+    }, BACKGROUND_CONTEXT);
+
+    time.now += MIN;
+    const count = (await ask(id, "second")).length;
+    time.now += MIN;
+    assert.equal((await ask(id, "third")).length, count, "warm, the context keeps the paragraph");
+    time.now += COLD_MS;
+    const systems = await ask(id, "fourth");
+    assert.deepEqual(systems.slice(count).map(sectionsOf), [{ preamble: fresh.preamble }], "cold, the base prompt becomes a new context's");
+  } finally {
+    await threads.shutdown();
+  }
+});
+
 test("a context from before the corrections update section gets it at the move, and a compaction would have given the same sections", async () => {
   const f = fixture("oldest");
   const { threads, time, ask, startOld } = threadsOn(f);
