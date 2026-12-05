@@ -48,6 +48,12 @@ def _win_spawn(procs=None, resume=True):
 
 
 class BashTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncTearDown(self):
+        # A handle's watcher writes its inactive journal record once its group
+        # dies, into whatever journal the environment names at that moment. A
+        # handle left running would write into a later test's journal.
+        await _retire_live_handles()
+
     async def test_await_returns_result(self):
         result = await bash("echo hi")
         self.assertEqual(result.exit_code, 0)
@@ -197,8 +203,9 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
             ):
                 handle = bash('echo "$NO_COLOR $TERM"')
                 result = await handle
-                # The inactive record lands slightly after finalize, once the group exits.
-                records = await _poll_journal(journal, count=2)
+                # The inactive record lands after finalize, once the group exits.
+                await _wait_retired(handle)
+                records = _read_journal(journal)
             self.assertEqual(result.exit_code, 0)
             lines = result.output.splitlines()
             self.assertEqual(lines[0], "prefixed")
@@ -222,16 +229,16 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
                 },
             ):
                 handle = bash("echo fg; sleep 30 &")
-                result = await asyncio.wait_for(handle, timeout=5)
+                result = await handle
                 self.assertEqual(result.exit_code, 0)
                 self.assertIn("fg", result.output)
                 # The shell stays alive as group leader, anchoring its background job.
                 os.killpg(handle.pid, 0)
-                records = await _poll_journal(journal, count=1)
-                self.assertTrue(records[-1]["active"])
+                self.assertEqual([r["active"] for r in _read_journal(journal)], [True])
                 handle.kill(signal.SIGKILL)
-                records = await _poll_journal(journal, count=2)
-            self.assertFalse(records[-1]["active"])
+                await _wait_retired(handle)
+                records = _read_journal(journal)
+            self.assertEqual([r["active"] for r in records], [True, False])
 
     async def test_early_shell_exit_returns_and_kills_group(self):
         handle = bash("sleep 30 & exit 7")
@@ -250,16 +257,23 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
                     "PRIME_AGENT_KERNEL_OWNER_PID": str(os.getpid()),
                 },
             ):
-                handle = bash("sh -c 'trap \"\" TERM; echo ready; sleep 30' &")
-                await asyncio.wait_for(handle, timeout=5)
-                for _ in range(100):
-                    if "ready" in handle.output():
-                        break
+                marker = os.path.join(tmp, "marker")
+                handle = bash(f"sh -c 'trap \"\" TERM; echo ready; sleep 30; touch {marker}' &")
+                await handle
+                while "ready" not in handle.output():
                     await asyncio.sleep(0.05)
                 handle.kill(signal.SIGTERM)
-                records = await _poll_journal(journal, count=2, timeout=10)
-            self.assertFalse(records[-1]["active"])
-            await _poll_group_dead(handle.pid)
+                await _wait_retired(handle)
+                records = _read_journal(journal)
+                self.assertEqual([r["active"] for r in records], [True, False])
+                # Without escalation the group lives until sleep 30 ends and the marker lands.
+                while True:
+                    try:
+                        os.killpg(handle.pid, 0)
+                    except ProcessLookupError:
+                        break
+                    await asyncio.sleep(0.05)
+                self.assertFalse(os.path.exists(marker))
 
     async def test_delivered_status_wins_when_shell_dies_during_completion(self):
         entered = threading.Event()
@@ -744,7 +758,7 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
                                         if handle._reaped:
                                             break
                                         await asyncio.sleep(0.05)
-            active = [r for r in await _poll_journal(journal, count=1) if r["active"]]
+            active = [r for r in _read_journal(journal) if r["active"]]
             self.assertEqual(len(active), 1)
             self.assertIn("processStartId", active[0])
 
@@ -1208,17 +1222,14 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
             ):
                 handle = bash("sleep 30")
                 try:
-                    records = await _poll_journal(journal, count=1)
-                    self.assertTrue(records[-1]["active"])
+                    self.assertEqual([r["active"] for r in _read_journal(journal)], [True])
                     with mock.patch.object(bash_module, "_signal_group", return_value=False):
                         bash_module._kill_live_handles()
-                    await asyncio.sleep(0.2)  # give any (wrong) inactive write time to land
-                    records = await _poll_journal(journal, count=1)
-                    self.assertEqual(len(records), 1)
-                    self.assertTrue(records[-1]["active"])
+                    # _kill_live_handles writes its records before it returns.
+                    self.assertEqual([r["active"] for r in _read_journal(journal)], [True])
                 finally:
                     handle.kill(signal.SIGKILL)
-                    await asyncio.wait_for(handle, timeout=5)
+                    await handle
 
     async def test_signal_group_reports_delivery(self):
         if not bash_module._IS_POSIX:
@@ -1347,16 +1358,30 @@ async def _poll_group_dead(pgid: int, timeout: float = 5.0) -> None:
     raise AssertionError(f"process group {pgid} still alive after {timeout}s")
 
 
-async def _poll_journal(path: str, count: int, timeout: float = 2.0) -> list[dict]:
-    deadline = asyncio.get_running_loop().time() + timeout
-    records: list[dict] = []
-    while asyncio.get_running_loop().time() < deadline:
-        with open(path) as f:
-            records = [json.loads(line) for line in f if line.strip()]
-        if len(records) >= count:
-            return records
+def _read_journal(path: str) -> list[dict]:
+    with open(path) as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+async def _wait_retired(handle) -> None:
+    # The watcher drops a handle from _live_handles after its journal write.
+    while True:
+        with bash_module._live_lock:
+            if handle not in bash_module._live_handles:
+                return
         await asyncio.sleep(0.05)
-    return records
+
+
+async def _retire_live_handles() -> None:
+    while True:
+        with bash_module._live_lock:
+            live = list(bash_module._live_handles)
+        if not live:
+            return
+        for handle in live:
+            if not handle._reaped:
+                bash_module._signal_group(handle._pid, signal.SIGKILL)
+        await asyncio.sleep(0.05)
 
 
 if __name__ == "__main__":
