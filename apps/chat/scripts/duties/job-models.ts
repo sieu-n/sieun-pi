@@ -65,12 +65,16 @@ interface Flag { kind: string; sig: string; excerpt: string }
 const sqlString = (text: string): string => `'${text.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
 const at = (ms: number): string => `fromUnixTimestamp64Milli(toInt64(${Math.floor(ms)}), 'UTC')`;
 
-/** The query: each job of `agent` (its name in the store) whose first call came in the 24 h before `now`. */
+/**
+ * The query: each job of `agent` (its name in the store) whose first call came in the 24 h before `now`. A test agent's calls carry its
+ * maker as `agent` and its own name as `test_agent` (p570), so a thread's own conversation is matched against the test agent's name: its
+ * work thread is no job of the maker's, and its jobs are.
+ */
 export function jobStartsSql(agent: string, now: number, table = "ai_usage.model_calls"): string {
   return `SELECT thread, any(thread_name) AS name, session, argMin(model, call_at) AS model, toUnixTimestamp64Milli(min(call_at)) AS at
 FROM ${table} FINAL
 WHERE agent = ${sqlString(agent)} AND call_at >= ${at(now - LOOKBACK_MS)} AND call_at < ${at(now)}
-  AND NOT (session = '1' AND (thread_name = agent OR startsWith(thread_name, concat(agent, ' · '))))
+  AND NOT (session = '1' AND (thread_name = if(test_agent != '', test_agent, agent) OR startsWith(thread_name, concat(if(test_agent != '', test_agent, agent), ' · '))))
 GROUP BY thread, session
 HAVING min(call_at) >= ${at(now - DAY_MS)}
 ORDER BY at`;

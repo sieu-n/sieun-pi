@@ -43,7 +43,8 @@ test("the query counts a job on its first call in the window and leaves out the 
   const sql = jobStartsSql("o'brien", NOW);
   assert.match(sql, /agent = 'o\\'brien'/);
   assert.match(sql, /argMin\(model, call_at\) AS model/);
-  assert.match(sql, /NOT \(session = '1' AND \(thread_name = agent OR startsWith\(thread_name, concat\(agent, ' · '\)\)\)\)/);
+  // A test agent's own work and comm threads are no job of its maker's (p570): the match reads the test agent's own name.
+  assert.match(sql, /NOT \(session = '1' AND \(thread_name = if\(test_agent != '', test_agent, agent\) OR startsWith\(thread_name, concat\(if\(test_agent != '', test_agent, agent\), ' · '\)\)\)\)/);
   assert.match(sql, new RegExp(`HAVING min\\(call_at\\) >= fromUnixTimestamp64Milli\\(toInt64\\(${NOW - 86_400_000}\\)`));
   assert.match(sql, new RegExp(`call_at >= fromUnixTimestamp64Milli\\(toInt64\\(${NOW - 7 * 86_400_000}\\)`));
   const asked: string[] = [];
