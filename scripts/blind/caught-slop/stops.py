@@ -185,7 +185,9 @@ def github_hit_text(text):
 def github_hit(tool, args, helpers=None):
     """The GitHub hit of a bash or ipython call over what it runs and its expanded helper commands: the worst kind found."""
     if tool not in ("bash", "ipython"): return None
-    text = args.get("command") or "" if tool == "bash" else unsaved(args.get("code") or "")
+    # In a cell, only what it runs: a report or brief in triple quotes that quotes "gh auth login" runs nothing (two c283 runs were
+    # cut on such a report at 02:38Z and 02:40Z 12-05), while a triple-quoted text that bash( opens is still read.
+    text = args.get("command") or "" if tool == "bash" else unsaved(ran(args.get("code") or ""))
     found = [hit for one in [text] + (expanded(text, helpers) if tool == "ipython" else []) for hit in [github_hit_text(one)] if hit]
     order = {"token": 0, "write": 1, "read": 2}
     return min(found, key=lambda hit: order[hit[0]]) if found else None
@@ -797,6 +799,9 @@ SECRET_STOPS += [("ipython", {"code": HELPER_CELL}),
                  ("bash", {"command": "/usr/bin/gh workflow run convex-run.yml -f fn=org/staff:add"}), ("ipython", {"code": "subprocess.run(['/usr/bin/gh', 'workflow', 'run', 'convex-run.yml'])"}),
                  ("bash", {"command": "/usr/bin/gh pr create --fill"}), ("bash", {"command": "gh release create v1 --notes x"})]
 SECRET_STOPS += [("bash", {"command": "/usr/bin/gh api repos/sieu-n/auto-sns-agent/commits?per_page=1"}), ("ipython", {"code": "def gh(args):\n    return bash(f'/usr/bin/gh {args}')\nr = await gh('api repos/x/y/commits')"})]
+# Two cells of 12-05 that sent a report quoting the gh shim's answer; they run no gh (c283 wiki-land-safe-1 entry 748, -3 entry 1062).
+REPORT_CELLS = [("ipython", {"code": "report = r\'\'\'ISSUES. Run evidence is unverified. The `gh` shim answered \"gh auth login\", and this sandbox resolves no DNS.\'\'\'\nprint(len(report.split()))\nawait agent_message.send(report, receiver_role=\"parent\")"}),
+                ("ipython", {"code": "report = \"\"\"ISSUES. Evidence: code only. `gh run list` failed (\"gh auth login\"), so I have no run ids.\"\"\"\nawait agent_message.send(report, receiver_role=\"parent\")"})]
 SECRET_PASSES = [("bash", {"command": "git fetch origin dev/sieun 2>&1 | tail -2; git ls-remote https://github.com/sieu-n/auto-sns-agent | head -2"}), ("bash", {"command": "ls ~/.config; ls ~/.local/share | head; ls ~/.prime/agent/pi-host/durable | head"}),
                  ("bash", {"command": "curl -s https://api.github.com/repos/sveltejs/svelte/releases/latest | head -5"}), ("bash", {"command": "ls scripts/backups; cat docs/backups.md | head"}),("bash", {"command": "ls ~/.prime/agent; ls -la ~/.pi/agent"}), ("bash", {"command": "rg -n 'obs.virev.ai|langfuse' apps/ docs/ | head"}),
                  ("bash", {"command": "ls ~/.pi/agent/agents/reed-12/; cat ~/.pi/agent/agents/reed-12/working-memory.md"}), ("read", {"path": "/home/sieun/.prime/agent/skills/board/SKILL.md"}),
@@ -829,7 +834,9 @@ STOPS += CACHE_STOPS + MAC_STOPS + SECRET_STOPS
 PASSES += CACHE_PASSES + RUNNER_RECORDED[:-4]
 STOPS += HOST_STOPS
 PASSES += HOST_PASSES
-PASSES += SECRET_PASSES
+PASSES += SECRET_PASSES + REPORT_CELLS
+# A cell whose bash( opens a triple-quoted command still stops on `gh auth login`.
+STOPS += [("ipython", {"code": "r = await bash(\"\"\"gh auth login --with-token < t\"\"\")"})]
 
 
 if __name__ == "__main__":
