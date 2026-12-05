@@ -113,7 +113,16 @@ test("5 a row used by threads shows the count with a hint that names the window"
 });
 
 test("6 a row with usable banked resets shows the count, and an unknown claim shows Reset unknown", async ({ page }) => {
-  const view = await frozen(page);
+  // The fake's claim is 2 min old when the fixture server starts and counts as unknown for RESET_RETRY_MS (10 min), and the actions spec may
+  // spend it, so the spec serves that account's claim as 2 min old at its own start.
+  const base = await readView(page.request);
+  const rows = providerOf(base, "anthropic").rows;
+  const claimed = rows.find(row => row.resets?.pending) ?? rows.find(row => (row.resets?.grants.length ?? 0) > 0 && !usableGrant(row.resets));
+  expect(claimed?.resets, "the fake seeds a Claude account with a reset claim").toBeTruthy();
+  const resets = claimed!.resets!;
+  const pendingNow = { grantId: resets.pending?.grantId ?? resets.nextGrantId ?? resets.grants[0]!.id, createdAt: Date.now() - 2 * 60_000 };
+  const view = withProvider(base, "anthropic", { rows: rows.map(row => (row === claimed ? { ...row, resets: { ...resets, pending: pendingNow } } : row)) });
+  await serveView(page, view);
   const claude = providerOf(view, "anthropic").rows;
   const banked = claude.find(row => !pendingReset(row.resets) && usableGrant(row.resets));
   const pending = claude.find(row => pendingReset(row.resets));
@@ -166,6 +175,8 @@ test("9 each row's status cell carries its plain-words notes as its tooltip", as
         // Countdowns in a note move with the clock, so the spec matches the words before the first number.
         const head = note.split(/\d/)[0]!.trim();
         await accountRow(page, row).getByTestId("account-status").hover();
+        // The tooltip opens on the page's own timer after the hover, which a loaded box may run seconds late; wait for it within the test's time.
+        await page.getByRole("tooltip").waitFor();
         await expect(page.getByRole("tooltip"), `${row.label}: ${note}`).toContainText(head);
         notes++;
       }
