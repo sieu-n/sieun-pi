@@ -17,8 +17,9 @@
  *   2. The sessions that worked on it: the comm thread turn the post's delivery started, the pieces of the work thread that turn's
  *      messages started, the jobs spawned there whose brief holds the post's message id or names the post and its room, their children,
  *      the pieces their reports started, and the pieces that posted or edited the agent's reply. A job spawned elsewhere in the work
- *      thread whose brief holds the id is linked when it started before the last edit of the agent's reply. A job that is linked only
- *      by its place is a candidate and is not counted.
+ *      thread whose brief holds the id is linked when it started before the last edit of the agent's reply. So is a root job thread of
+ *      the agent on this box whose brief or a message to it holds the id, also when its comm thread runs on another box. A job that is
+ *      linked only by its place is a candidate and is not counted.
  *   3. Each `;` part of the kind's `Before the answer` line is done when a call before the agent's last post or edit in the ask's
  *      thread has the mark of one of its names. A `Not firm yet` part is checked and shown and stays out of the headline.
  *   4. Each section with a `When` line, of any kind: every linked thread or job whose call shows the `When` mark makes each part of its
@@ -40,7 +41,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, matchesGlob, relative, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -61,7 +62,8 @@ const LIVE_DATA_DIR = join(homedir(), ".pi/agent/chat");
 
 // ---------- the definition
 
-export interface Part { text: string; tokens: string[] }
+/** `markupOnly`: the part starts "for a markup change, " and is owed only by a pair whose sessions changed markup (`changesMarkup`). */
+export interface Part { text: string; tokens: string[]; markupOnly?: true }
 export interface Kind {
   key: string; name: string; paragraph: string; posts: string[];
   before: string | null; notFirm: string | null; from: string | null; inRule13: boolean;
@@ -86,8 +88,11 @@ export type Mark =
 
 const tokensOf = (text: string): string[] => [...text.matchAll(/`([^`]+)`/g)].map(m => m[1]!);
 
+const MARKUP_ONLY = "for a markup change, ";
+
 const partsOf = (line: string | null): Part[] =>
-  (line ?? "").split(";").map(text => text.trim().replace(/\.$/, "")).filter(Boolean).map(text => ({ text, tokens: tokensOf(text) }));
+  (line ?? "").split(";").map(text => text.trim().replace(/\.$/, "")).filter(Boolean)
+    .map(text => ({ text, tokens: tokensOf(text), ...(text.startsWith(MARKUP_ONLY) ? { markupOnly: true as const } : {}) }));
 
 const RIGHT_SOURCES = "Where the right number lives";
 
@@ -200,6 +205,10 @@ export interface Call {
   id: string; name: string; text: string; resultChars: number; images: number; ts: number; entry: number; resultTs?: number; result?: string; printed?: string[];
   /** The texts of `ThreadFile.shownTexts` that the call's result holds. */
   shows?: string[];
+  /** The `.claude/rules` files pi-host showed on the call's result (`shownRules`), each with the globs that loaded it. */
+  rules?: ShownRule[];
+  /** The folders a `swap-in.mjs start` in the call made copies in (`swapDirs`). */
+  swapDirs?: string[];
 }
 
 /**
@@ -329,6 +338,50 @@ export function callMatches(mark: Mark, call: Call, addresses: readonly string[]
   }
 }
 
+/** A Svelte component or a stylesheet, such as `PortalGate.svelte` or `app.css`, and no rune module such as `intro-close.svelte.ts`. */
+const UI_FILE = String.raw`\.(?:svelte(?![.\w])|css\b)`;
+/** A path written in quotes: an import such as `'./intro-close.svelte'` or `'$lib/X.svelte'` starts with `.`, `$` or `@` and is no file the call writes. */
+const UI_PATH = new RegExp(String.raw`['"](?![.$@])[^'"\s]*${UI_FILE}['"]`);
+/** A write whose target is a variable or names a component or a stylesheet: Python's open(..., "w"), writeFileSync, the edit skill, or a shell line. */
+const UI_WRITE = new RegExp([
+  String.raw`\bopen\(\s*(?:[A-Za-z_]\w*|[^,)\n]*${UI_FILE}[^,)\n]*)\s*,\s*['"][wa]`,
+  String.raw`writeFile(?:Sync)?\(\s*(?:[A-Za-z_]\w*\s*,|[^,)\n]*${UI_FILE})`,
+  String.raw`\bedit\(\s*path\s*=\s*(?:[A-Za-z_]\w*|[^,)\n]*${UI_FILE})`,
+  String.raw`\.write_text\(`,
+  String.raw`(?:sed -i|\btee\b|>)[^\n|;&]*${UI_FILE}`,
+].join("|"));
+const NO_NAME_BEFORE = String.raw`(?:(?<![\w$.)\]])|(?<=\\[nt]))`;
+/** An element tag other than a script block, a component tag with an attribute, and a class or style attribute. A bare wrapper such as `<PortalGate>` draws nothing of its own. */
+const MARKUP = [new RegExp(`${NO_NAME_BEFORE}<(?!script\\b)[a-z][\\w-]*(?=[\\s/>\\\\])`), new RegExp(`${NO_NAME_BEFORE}<[A-Z][\\w.]*\\s+[^>\\s/]`), /\b(?:class|style)(?:=|:[\w-])/];
+/** What shows a component write is script: its script tag, a rune, or a JavaScript import. A change of words alone shows none, and counts as markup. */
+const SCRIPT = /<script\b|\$(?:props|derived|state|effect)\b|\bimport\s+[\w{*][^;\n]*?\bfrom\s+['"]/;
+
+const stringsOf = (value: unknown): string[] =>
+  typeof value === "string" ? [value] : Array.isArray(value) ? value.flatMap(stringsOf) : value && typeof value === "object" ? Object.values(value).flatMap(stringsOf) : [];
+
+/**
+ * Whether a call that writes a component or a stylesheet changes what a person sees, or undefined when it writes neither. It is false only
+ * for a component write with no markup in it and script in it, such as the job of #1128 p379 on 12-04, which wrote three .svelte files with
+ * script lines and bare wrappers while the designer drew the close button (p548). A stylesheet write is true.
+ */
+export function changesMarkup(call: Call): boolean | undefined {
+  if (isText(call)) return undefined;
+  let texts: string[];
+  if (call.name === "write" || call.name === "edit") {
+    let args: { path?: unknown };
+    try { args = JSON.parse(call.text) as { path?: unknown }; } catch { return undefined; }
+    if (typeof args.path !== "string" || !new RegExp(`${UI_FILE}$`).test(args.path)) return undefined;
+    if (args.path.endsWith(".css")) return true;
+    texts = stringsOf(args);
+  } else {
+    const code = withoutSent(call.text);
+    if (!UI_PATH.test(code) || !UI_WRITE.test(code)) return undefined;
+    if (/\.css\b/.test(code)) return true;
+    texts = [call.text];
+  }
+  return texts.some(text => MARKUP.some(markup => markup.test(text))) || !texts.some(text => SCRIPT.test(text));
+}
+
 // ---------- one pi-host thread file
 
 interface Sub { request: string | undefined; entry: number; answer: number | undefined }
@@ -361,6 +414,26 @@ export class ThreadFile {
     const file = join(dir, `${id}.sqlite`);
     if (!ThreadFile.open.has(file)) ThreadFile.open.set(file, existsSync(file) ? new ThreadFile(id, file) : undefined);
     return ThreadFile.open.get(file);
+  }
+
+  private static readonly spans = new Map<string, { first: number; last: number } | undefined>();
+  /**
+   * The times of conversation 1's first and newest entries, read on a handle that is closed again, so a look over an agent's root job
+   * threads opens for good only those that worked after an ask. An entry with no time reads as no bound.
+   */
+  static span(dir: string, id: string): { first: number; last: number } | undefined {
+    const file = join(dir, `${id}.sqlite`);
+    if (!ThreadFile.spans.has(file)) {
+      let span: { first: number; last: number } | undefined;
+      if (existsSync(file)) {
+        const db = new DatabaseSync(file, { readOnly: true });
+        const at = (end: "min" | "max"): number | null =>
+          (db.prepare(`SELECT json_extract(record, '$.model[0].timestamp') AS ts FROM entries WHERE id = (SELECT ${end}(id) FROM entries WHERE conversation_id = 1)`).get() as { ts: number | null } | undefined)?.ts ?? null;
+        try { span = { first: at("min") ?? -Infinity, last: at("max") ?? Infinity }; } finally { db.close(); }
+      }
+      ThreadFile.spans.set(file, span);
+    }
+    return ThreadFile.spans.get(file);
   }
 
   private constructor(readonly id: string, file: string) {
@@ -413,6 +486,13 @@ export class ThreadFile {
     return this.inputsAll;
   }
 
+  /** The first message this thread sent into a job's conversation after the entry `after`: where a steer sent at `after` arrived. */
+  arrival(conv: number, after: number): number | undefined {
+    return (this.db.prepare(
+      "SELECT min(id) AS id FROM entries WHERE conversation_id = ? AND id > ? AND instr(substr(record, 1, 40), '\"kind\":\"agent.message\"') > 0 AND json_extract(record, '$.data.from') = ?",
+    ).get(conv, after, this.id) as { id: number | null }).id ?? undefined;
+  }
+
   /** The first entry of conversation 1 at or after a time, by a binary search over its entries, whose ids rise with time. */
   entryAt(ts: number): number | undefined {
     if (this.entryBy.has(ts)) return this.entryBy.get(ts);
@@ -459,6 +539,10 @@ export class ThreadFile {
           if (printed.length) call.printed = printed;
           const shows = ThreadFile.shownTexts.filter(text => result.includes(text));
           if (shows.length) call.shows = shows;
+          const rules = shownRules(result);
+          if (rules.length) call.rules = rules;
+          const swaps = call.text.includes("swap-in") ? swapDirs(result) : [];
+          if (swaps.length) call.swapDirs = swaps;
           call.images = Array.isArray(message.content) ? message.content.filter(part => (part as { type?: string }).type === "image").length : 0;
           if (call.name === "edit_message" || SENDS.test(call.text)) call.result = result;
         }
@@ -549,7 +633,8 @@ export class ThreadFile {
 // ---------- the link from one ask and one agent to its sessions
 
 export interface Piece { thread: ThreadFile; kind: "comm" | "work"; conv: number; lo: number; hi: number; turnHi: number; how: string }
-export interface Job { thread: ThreadFile; conv: number; name: string; how: string }
+/** `from` is set for a running job a steer linked: its calls from that entry on are the ask's, and earlier ones belong to the ask it was started for. */
+export interface Job { thread: ThreadFile; conv: number; name: string; how: string; from?: number }
 export interface Link {
   state: "linked" | "not_on_box" | "not_delivered";
   note?: string;
@@ -621,8 +706,9 @@ function jobLink(kid: Kid, brief: string, piece: Piece, ask: Ask, msg: string | 
  * The names of running jobs a linked work turn steered with the ask: an `agent_message.send` to a child in a call whose code holds the ask's
  * message id, or names the post and the room. On 12-01 API portal's work thread added #1128 p188, p196, p202 and p204 to jobs already on the
  * same page this way, and the check, which linked only jobs whose brief named the ask, counted all four as asks with no reads.
+ * `sentAt` gets the entry of the first such send to each name.
  */
-export function steered(calls: readonly Call[], ask: Pick<Ask, "room" | "roomName"> & { post: { id: string } }, msg: string | undefined, until: number): string[] {
+export function steered(calls: readonly Call[], ask: Pick<Ask, "room" | "roomName"> & { post: { id: string } }, msg: string | undefined, until: number, sentAt?: Map<string, number>): string[] {
   const names: string[] = [];
   for (const call of calls) {
     if (call.name !== "ipython" || call.ts > until || !call.text.includes("agent_message.send(")) continue;
@@ -632,10 +718,33 @@ export function steered(calls: readonly Call[], ask: Pick<Ask, "room" | "roomNam
     for (const send of call.text.split("agent_message.send(").slice(1)) {
       if (!/receiver_role\s*=\s*["']child["']/.test(send)) continue;
       const name = /receiver_name\s*=\s*["']([^"']+)["']/.exec(send)?.[1];
-      if (name && !names.includes(name)) names.push(name);
+      if (name && !names.includes(name)) { names.push(name); if (!sentAt?.has(name)) sentAt?.set(name, call.entry); }
     }
   }
   return names;
+}
+
+/**
+ * The agent's root job threads on this box (`AgentStore.aliasedTo`, less its work and comm threads) whose brief, or a message that reached
+ * conversation 1 after his post, holds the ask's message id, each with its subagents. On 12-05 the designer, whose comm and work threads
+ * run on the Mac, steered its us-metal02 job 7022d101 with #1128 p401's id mx9bt4cq, and no link reached that job (p548).
+ */
+export function rootJobs(store: AgentStore, threadsDir: string, ask: Ask, agent: AgentRecord, msg: string | undefined, until: number): Job[] {
+  if (!msg) return [];
+  const found: Job[] = [];
+  for (const id of store.aliasedTo(agent.id)) {
+    if (id === agent.workThread || store.commOwner(id)) continue;
+    const span = ThreadFile.span(threadsDir, id);
+    if (!span || span.last < ask.post.at || span.first > until) continue;
+    const thread = ThreadFile.at(threadsDir, id)!;
+    const how = thread.brief({ conv: 1, spawnAt: null, started: null, name: null, brief: null }).includes(msg) ? "its brief holds the ask's message id"
+      : thread.inputs().some(input => input.ts >= ask.post.at && input.ts <= until && input.text.includes(msg)) ? "a message to it holds the ask's message id" : undefined;
+    if (!how) continue;
+    const name = `job ${id.slice(0, 8)}`;
+    const children = (conv: number): Kid[] => thread.kids(conv).flatMap(kid => [kid, ...children(kid.conv)]);
+    found.push({ thread, conv: 1, name, how }, ...children(1).map(kid => ({ thread, conv: kid.conv, name: kid.name ?? `job ${kid.conv}`, how: `a child of the linked job ${name}` })));
+  }
+  return found;
 }
 
 /** Whether a post is in the ask's thread: a DM is one thread, and a channel thread is its root, its replies and any post that names his as the one it answers. */
@@ -647,8 +756,18 @@ export function linkAsk(store: AgentStore, threadsDir: string, ask: Ask, agent: 
   const link: Link = { state: "linked", pieces: [], jobs: [], candidates: [], handedOn: false };
   const delivery = (ask.post.deliveries ?? (ask.post.delivery ? [ask.post.delivery] : [])).find(d => d.target === agent.id && d.state === "delivered" && !d.testSend);
   if (!delivery?.thread || delivery.submission === undefined) return { ...link, state: "not_delivered", note: "the post has no delivery to a comm thread of this agent" };
+  // This agent's posts that name his post as the one they answer. The time of their last edit bounds the links that are made by the
+  // message id alone, since a brief or a message of a later week can quote the id of a post of his as a rule (rule 9 of config/AGENTS.md
+  // quotes mwto3ob0). With no such post yet, only the jobs spawned in a linked piece and the root jobs that got the id are linked.
+  const replies = store.postsOf(ask.room).filter(post => post.author === agent.id && post.answers === ask.post.id && post.deletedAt === undefined);
+  const replyEnd = replies.length ? Math.max(...replies.map(reply => reply.editedAt ?? reply.at)) : undefined;
+  const until = replyEnd ?? Infinity;
   const commThread = ThreadFile.at(threadsDir, delivery.thread);
-  if (!commThread) return { ...link, state: "not_on_box", note: `the comm thread ${delivery.thread} is not on this box` };
+  if (!commThread) {
+    const roots = rootJobs(store, threadsDir, ask, agent, messageId(ask.post, delivery.thread), until);
+    if (!roots.length) return { ...link, state: "not_on_box", note: `the comm thread ${delivery.thread} is not on this box` };
+    return { ...link, jobs: roots, handedOn: true, note: `the comm thread ${delivery.thread} is not on this box, so only the agent's root jobs here are linked` };
+  }
   const placed = commThread.submission(delivery.submission);
   if (!placed || placed.request !== delivery.requestId || placed.entry === undefined) return { ...link, state: "not_delivered", note: "the delivery's input was never placed in the comm thread" };
   const commPiece = commThread.piece(placed.entry, placed.conv);
@@ -673,22 +792,18 @@ export function linkAsk(store: AgentStore, threadsDir: string, ask: Ask, agent: 
       if (how.startsWith("candidate")) candidates.set(kid.conv, row);
       else if (!jobs.has(kid.conv)) jobs.set(kid.conv, row);
     }
-    for (const name of steered(work.calls(1, piece.lo, piece.turnHi), ask, msg, until)) {
+    // A steered job worked on an earlier ask until the steer arrived, so only its calls from then on count (p548: the p363 job's reads counted for p376).
+    const sentAt = new Map<string, number>();
+    for (const name of steered(work.calls(1, piece.lo, piece.turnHi), ask, msg, until, sentAt)) {
       const kid = work.kids(1).filter(one => one.name === name && one.spawnAt !== null && one.spawnAt <= piece.turnHi).at(-1);
-      if (kid && !jobs.has(kid.conv)) jobs.set(kid.conv, { thread: work, conv: kid.conv, name, how: "a steer message to it holds the ask's message id" });
+      const sent = sentAt.get(name)!;
+      if (kid && !jobs.has(kid.conv)) jobs.set(kid.conv, { thread: work, conv: kid.conv, name, how: "a steer message to it holds the ask's message id", from: work.arrival(kid.conv, sent) ?? sent });
     }
   };
   const workPiece = (entry: number, how: string): Piece | undefined => {
     const piece = work?.piece(entry);
     return work && piece ? { thread: work, kind: "work", conv: 1, ...piece, how } : undefined;
   };
-
-  // This agent's posts that name his post as the one they answer. The time of their last edit bounds the links that are made by the
-  // message id alone, since a brief or a message of a later week can quote the id of a post of his as a rule (rule 9 of config/AGENTS.md
-  // quotes mwto3ob0). With no such post yet, only the jobs spawned in a linked piece are linked.
-  const replies = store.postsOf(ask.room).filter(post => post.author === agent.id && post.answers === ask.post.id && post.deletedAt === undefined);
-  const replyEnd = replies.length ? Math.max(...replies.map(reply => reply.editedAt ?? reply.at)) : undefined;
-  const until = replyEnd ?? Infinity;
 
   add(comm);
   link.handedOn = commThread.calls(comm.conv, comm.lo, comm.hi).some(call => call.name === "ipython" && call.text.includes("agent_message.send"));
@@ -722,9 +837,9 @@ export function linkAsk(store: AgentStore, threadsDir: string, ask: Ask, agent: 
   }
   if (work) {
     const children = (conv: number): Kid[] => work.kids(conv).flatMap(kid => [kid, ...children(kid.conv)]);
-    for (const job of [...jobs.values()]) for (const kid of children(job.conv)) if (!jobs.has(kid.conv)) jobs.set(kid.conv, { thread: work, conv: kid.conv, name: kid.name ?? `job ${kid.conv}`, how: `a child of the linked job ${job.name}` });
+    for (const job of [...jobs.values()]) for (const kid of children(job.conv)) if (!jobs.has(kid.conv)) jobs.set(kid.conv, { thread: work, conv: kid.conv, name: kid.name ?? `job ${kid.conv}`, how: `a child of the linked job ${job.name}`, from: job.from });
   }
-  link.jobs = [...jobs.values()];
+  link.jobs = [...jobs.values(), ...rootJobs(store, threadsDir, ask, agent, msg, until)];
   link.candidates = [...candidates.values()].filter(row => !jobs.has(row.conv)).map(({ conv, name, how }) => ({ conv, name, how }));
   return link;
 }
@@ -735,6 +850,8 @@ export interface PartResult {
   part: string; firm: boolean; done: boolean; by: ThreadKind[]; with?: string;
   /** For a part of a `When` section: its name, and each thread or job that made the trigger call, by "<thread>:<conversation>", with whether it made the read before its first such call. */
   when?: string; writers?: { who: string; kind: ThreadKind; read: boolean }[];
+  /** A part for a markup change in a pair whose sessions wrote components and changed no markup: shown, and not firm. */
+  noMarkup?: true;
 }
 export type PairState = "checked" | "answer_pending" | "stood_by" | "not_measured";
 export interface PairResult {
@@ -747,6 +864,8 @@ export interface PairResult {
   skillLists: string[];
   /** For a ui_build ask, each linked job: whether its brief carries the `REAL_SCREEN` call and whether it ran it before the answer. */
   realScreen?: { job: string; brief: boolean; ran: boolean }[];
+  /** For a ui_build ask, the rule files a linked thread or job got after an earlier write they match (`lateRules`). */
+  lateRules?: LateRule[];
 }
 
 /**
@@ -807,6 +926,66 @@ export function whenParts(def: Definition, calls: readonly CallRow[], addresses:
   });
 }
 
+/** A `.claude/rules` file shown on a call's result, as claude-rules' `render` writes it, with the globs its `paths:` holds. */
+export interface ShownRule { file: string; globs: string[] }
+const RULE_SHOWN = /Contents of (\S+\/\.claude\/rules\/\S+\.md) \(rule from \.claude\/rules, loaded because this session touched a file matching (.*?)(?:; the file changed[^)]*)?\)\. Follow it:/g;
+
+/** The scoped rule files a tool result shows. An unscoped file has no globs and is left out. */
+export function shownRules(result: string): ShownRule[] {
+  return [...result.matchAll(RULE_SHOWN)].map(match => ({ file: match[1]!, globs: match[2]!.split(", ") }));
+}
+
+/** The copy folders of the lines `<repo path> copied|new -> <copy>` that the app repo's `swap-in.mjs start` prints, one per file it notes in `.swap-in.json`. */
+export function swapDirs(result: string): string[] {
+  const dirs = [...result.matchAll(/^(\S+) (?:copied|new) -> (\/\S+)$/gm)].flatMap(([, path, copy]) => (copy!.endsWith(`/${path}`) ? [copy!.slice(0, -path!.length - 1)] : []));
+  return [...new Set(dirs)];
+}
+
+/** A written file as a path of the repo at `root`: a file under a swap-in copy folder is the repo file it will replace. Null outside both. */
+export function repoPathOf(path: string, root: string, swaps: readonly string[]): string | null {
+  for (const dir of [...swaps, root]) if (path.startsWith(`${dir}/`)) return relative(dir, path);
+  return null;
+}
+
+/** The files a write or edit tool call names. A cell or a shell command that writes is not read, so a first write it made is missed and no late rule is made up. */
+const writtenFiles = (call: Call): string[] => {
+  if (call.name !== "write" && call.name !== "edit") return [];
+  try {
+    const args = JSON.parse(call.text) as { path?: unknown; file_path?: unknown };
+    return [args.path, args.file_path].filter((path): path is string => typeof path === "string");
+  } catch {
+    return [];
+  }
+};
+
+/** A rule file pi-host showed a thread or job after an earlier call of it wrote a file the rule's globs match. */
+export interface LateRule { who: string; kind: ThreadKind; rule: string; shownAt: number; write: { entry: number; path: string } }
+
+/**
+ * The rule files each thread or job got late. pi-host shows a scoped rule on the result of the first call that writes a matching file in
+ * the repo (`scoped-rules.ts`), so a write to a swap-in copy under ~/scratch brings none: on 12-04 job 311527 of API portal wrote
+ * intro-close.svelte.ts in its swap folder at entry 312453, and svelte.md came on the `swap-in.mjs apply` result at 312504. Here a copy
+ * counts as its repo path, and a rule is late when its first show comes on a later call than the first write it matches.
+ */
+export function lateRules(calls: readonly CallRow[]): LateRule[] {
+  const late: LateRule[] = [];
+  for (const who of new Set(calls.map(row => row.who))) {
+    const mine = calls.filter(row => row.who === who).sort((a, b) => a.call.entry - b.call.entry);
+    const swaps = mine.flatMap(row => row.call.swapDirs ?? []);
+    const writes = mine.flatMap(row => writtenFiles(row.call).map(path => ({ entry: row.call.entry, path })));
+    const seen = new Set<string>();
+    for (const row of mine) for (const rule of row.call.rules ?? []) {
+      if (seen.has(rule.file)) continue;
+      seen.add(rule.file);
+      const root = rule.file.slice(0, rule.file.indexOf("/.claude/rules/"));
+      const first = writes.map(write => ({ entry: write.entry, path: repoPathOf(write.path, root, swaps) }))
+        .find(write => write.entry < row.call.entry && write.path !== null && rule.globs.some(glob => matchesGlob(write.path!, glob)));
+      if (first) late.push({ who, kind: row.kind, rule: rule.file, shownAt: row.call.entry, write: { entry: first.entry, path: first.path! } });
+    }
+  }
+  return late;
+}
+
 /** What one agent's sessions did for one ask, checked against the kind's parts. */
 export function checkPair(store: AgentStore, def: Definition, kind: Kind, ask: Ask, agent: AgentRecord, link: Link, now: number): PairResult {
   const base = { agent: agent.id, agentName: agent.name, candidates: link.candidates, parts: [], allDone: false, missing: [], skillGaps: [], skillLists: [] } satisfies Partial<PairResult>;
@@ -825,9 +1004,12 @@ export function checkPair(store: AgentStore, def: Definition, kind: Kind, ask: A
   const end = state === "checked" && answerAt !== undefined ? answerAt : Infinity;
   const calls: CallRow[] = [
     ...link.pieces.flatMap(piece => piece.thread.calls(piece.conv, piece.lo, piece.hi, piece.turnHi).map(call => ({ call, kind: piece.kind as ThreadKind, who: `${piece.thread.id}:${piece.conv}` }))),
-    ...link.jobs.flatMap(job => job.thread.calls(job.conv).map(call => ({ call, kind: "job" as const, who: `${job.thread.id}:${job.conv}` }))),
+    ...link.jobs.flatMap(job => job.thread.calls(job.conv, job.from).map(call => ({ call, kind: "job" as const, who: `${job.thread.id}:${job.conv}` }))),
   ].filter(row => row.call.ts <= end);
   const addresses = marksOf(def, "address");
+  // A part for a markup change is owed only when a linked session changed markup: a pair whose component writes are all script lines leaves it to the session that drew the change.
+  const writes = calls.flatMap(row => changesMarkup(row.call) ?? []);
+  const noMarkup = writes.length > 0 && !writes.includes(true);
   const parts: PartResult[] = [...kind.parts.map(part => ({ part, firm: true })), ...kind.notFirmParts.map(part => ({ part, firm: false }))].map(({ part, firm }) => {
     const by = new Set<ThreadKind>();
     let first: string | undefined;
@@ -836,7 +1018,8 @@ export function checkPair(store: AgentStore, def: Definition, kind: Kind, ask: A
       if (!mark) continue;
       for (const row of calls) if (callMatches(mark, row.call, addresses)) { by.add(row.kind); first ??= token; }
     }
-    return { part: part.text, firm, done: by.size > 0, by: [...by], ...(first ? { with: first } : {}) };
+    const notOwed = noMarkup && part.markupOnly === true;
+    return { part: part.text, firm: firm && !notOwed, done: by.size > 0, by: [...by], ...(first ? { with: first } : {}), ...(notOwed ? { noMarkup: true as const } : {}) };
   });
   parts.push(...whenParts(def, calls, addresses));
   const missing = parts.filter(part => part.firm && !part.done).map(part => part.part);
@@ -852,9 +1035,9 @@ export function checkPair(store: AgentStore, def: Definition, kind: Kind, ask: A
   const realScreen = kind.key === "ui_build" ? link.jobs.map(job => ({
     job: job.name,
     brief: job.thread.brief({ conv: job.conv, spawnAt: null, started: null, name: null, brief: null }).includes(REAL_SCREEN),
-    ran: job.thread.calls(job.conv).some(call => call.ts <= end && haystack(call).includes(REAL_SCREEN)),
+    ran: job.thread.calls(job.conv, job.from).some(call => call.ts <= end && haystack(call).includes(REAL_SCREEN)),
   })) : undefined;
-  return { ...base, state, ...(answerAt !== undefined ? { answerAt } : {}), threads, parts, allDone: missing.length === 0, missing, skillGaps, skillLists: lists.map(row => `${row.thread.id}:${row.conversation}`), ...(realScreen ? { realScreen } : {}) };
+  return { ...base, state, ...(answerAt !== undefined ? { answerAt } : {}), threads, parts, allDone: missing.length === 0, missing, skillGaps, skillLists: lists.map(row => `${row.thread.id}:${row.conversation}`), ...(realScreen ? { realScreen } : {}), ...(kind.key === "ui_build" ? { lateRules: lateRules(calls) } : {}) };
 }
 
 // ---------- the kind of each ask
@@ -1125,6 +1308,7 @@ if (isMain(import.meta.url)) {
   const uiJobs = results.filter(ask => ask.kind === "ui_build").flatMap(ask => ask.pairs.filter(pair => pair.state === "checked" || pair.state === "answer_pending").flatMap(pair => (pair.realScreen ?? []).map(job => ({ ask, pair, ...job }))));
   const uiBriefs = uiJobs.filter(job => job.brief).length;
   const uiRan = uiJobs.filter(job => job.ran).length;
+  const lateShown = results.filter(ask => ask.kind === "ui_build").flatMap(ask => ask.pairs.filter(pair => pair.state === "checked" || pair.state === "answer_pending").flatMap(pair => (pair.lateRules ?? []).map(late => ({ ask, pair, late }))));
   const shots = shotsLight(hours, values.now ? now : undefined);
 
   const perKind = def.kinds.map(kind => {
@@ -1191,6 +1375,9 @@ if (isMain(import.meta.url)) {
     `The real-screen call (${REAL_SCREEN}) in UI build jobs: ${uiBriefs} of ${uiJobs.length} briefs carry it, and ${uiRan} of ${uiJobs.length} jobs ran it before the answer.`,
     ...uiJobs.filter(job => !job.brief || !job.ran).map(job => `- ${where(job.ask, job.pair)}, job ${job.job}: ${job.brief ? "brief carries it" : "brief lacks it"}, ${job.ran ? "ran it" : "did not run it"}`),
     "",
+    `Rule files shown late in UI build work (${lateShown.length}): pi-host showed each after an earlier write its paths match, a write to a swap-in copy counted as one to its repo file.`,
+    ...lateShown.map(({ ask, pair, late }) => `- ${where(ask, pair)}, ${late.who}: ${late.rule.split("/").pop()} at entry ${late.shownAt}, after the write of ${late.write.path} at ${late.write.entry}`),
+    "",
     `Skills in the list: ${gaps.lacking} of ${gaps.read} linked conversations have a stored skill list that lacks a skill the definition names.`,
     ...gaps.rows.map(gap => `- ${gap.skill}: not in ${gap.lacking} lists (${gap.where}), such as ${gap.example}`),
     "",
@@ -1204,7 +1391,7 @@ if (isMain(import.meta.url)) {
     metrics: {
       asks_all_reads_pct: pct(checked.filter(done).length, checked.length), asks_checked: checked.length, asks_missing_reads: checked.length - checked.filter(done).length,
       asks_unsure: unsure.length, asks_unmeasured: unmeasured.length, asks_answer_pending: pending.length, kind_model_calls: judged.called,
-      skill_lists_lacking: gaps.lacking, ui_jobs: uiJobs.length, ui_briefs_real_screen: uiBriefs, ui_jobs_ran_real_screen: uiRan,
+      skill_lists_lacking: gaps.lacking, ui_jobs: uiJobs.length, ui_briefs_real_screen: uiBriefs, ui_jobs_ran_real_screen: uiRan, ui_rules_late: lateShown.length,
     },
     lights: [
       light(READS_LABEL, pct(checked.filter(done).length, checked.length), ">=", 100, "%", checked.length),
