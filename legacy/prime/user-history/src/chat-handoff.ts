@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Server as NetServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -80,16 +80,23 @@ const NOTIFY_MS = 30_000;
  * it opened at the first write the running chat passed on and held the start's own stalls: the first line after the 13:49:44Z take-over
  * read a 13.2 s loop stall and a 7.5 s GC that its CPU profile put at 13:46:06Z and 13:47:01Z, minutes before it answered a read, and the
  * 14:29:22Z one, written 0.1 s after the take-over, read a 2.6 s stall. Returns the clause the take-over's log line ends with.
+ *
+ * The window starts over after the GC and one loop turn past the loop monitor's tick, so the monitor and the CPU probe file the run that just
+ * ended (the icons, `drawAppAssets`, and this GC) under the start. Until 12-05 it started over first: the 02:16:31Z line after release-23481fe
+ * took the port read a 2.6 s gap, 1.9 s of it drawing icons while the running chat still answered, and the 0.4 s GC of this call.
  */
-export function settleBeforeTakeover(collect: () => void = fullGc): string {
-  const start = takeLatency();
+export async function settleBeforeTakeover(collect: () => void = fullGc): Promise<string> {
   const before = getHeapStatistics().used_heap_size;
   const at = performance.now();
   collect();
   const ms = Math.round(performance.now() - at);
   const freed = Math.round((before - getHeapStatistics().used_heap_size) / 2 ** 20);
+  await new Promise(resolve => { setTimeout(resolve, LOOP_TICK_MS); });
+  const start = takeLatency();
   return `a full GC freed ${freed} MB in ${ms} ms first` + (start ? `, and the start's longest loop stall of ${start.loopMs} ms${start.gcMs ? ` (a ${start.gc} GC of ${start.gcMs} ms)` : ""} stays off the latency line` : "");
 }
+/** Longer than the loop monitor's 20 ms resolution (chat-latency.ts `watchLoop`), so its tick after a long run fires before the window starts over. */
+const LOOP_TICK_MS = 30;
 
 /** V8's full GC; the service runs without --expose-gc, so the flag is set here and the function read from a fresh context. */
 function fullGc(): void {
@@ -250,15 +257,23 @@ export function descendants(root: number, except: number, table: ReadonlyMap<num
   return out;
 }
 
-/** Each process's parent, from /proc/<pid>/stat; the command name in parentheses may hold spaces, so the fields after its last ")" count. */
-function processParents(): Map<number, number> {
+/**
+ * Each parent of the processes in this process's own cgroup, the ones a stop's SIGKILL ends, from /proc/<pid>/stat; the command name in
+ * parentheses may hold spaces, so the fields after its last ")" count. Until 12-05 it read the stat of every process on the box: 3,496 on
+ * us-metal02, 0.4 to 0.7 s of reads on an idle loop, and at 02:06:37Z the fence of the chat handing over to release-c7c36d5 held its main
+ * thread 1.6 s in them, blocked in the kernel, while it still answered reads; d7 counted 02:07Z dirty.
+ */
+export function processParents(cgroup = (() => { try { return readFileSync("/proc/self/cgroup", "utf8"); } catch { return ""; } })()): Map<number, number> {
   const table = new Map<number, number>();
-  for (const name of (() => { try { return readdirSync("/proc"); } catch { return []; } })()) {
-    if (!/^\d+$/.test(name)) continue;
+  const path = cgroup.split("\n").find(line => line.startsWith("0::"))?.slice(3);
+  if (path === undefined) return table;
+  let pids: string[];
+  try { pids = readFileSync(join("/sys/fs/cgroup", path, "cgroup.procs"), "utf8").split("\n").filter(Boolean); } catch { return table; }
+  for (const pid of pids) {
     try {
-      const stat = readFileSync(`/proc/${name}/stat`, "utf8");
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
       const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
-      if (Number.isInteger(parent)) table.set(Number(name), parent);
+      if (Number.isInteger(parent)) table.set(Number(pid), parent);
     } catch { /* gone */ }
   }
   return table;
@@ -322,7 +337,7 @@ export class HandoffParent {
         let timer: NodeJS.Timeout | undefined;
         const waited = await Promise.race([ready.then(() => "ready" as const), new Promise<"late">(resolve => { timer = setTimeout(() => resolve("late"), takeoverMs); timer.unref(); })]);
         clearTimeout(timer);
-        const settled = settleBeforeTakeover();
+        const settled = await settleBeforeTakeover();
         server.on("request", handler);
         server.on("upgrade", upgrade);
         await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen({ fd: this.listenFd }, () => { server.off("error", reject); resolve(); }); });
