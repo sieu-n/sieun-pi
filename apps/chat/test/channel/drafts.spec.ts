@@ -4,15 +4,19 @@ import { composerInput, conversation, FRONTEND, open, tag, VENT } from "./helper
 const sidebarRow = (page: Page, id: string) => page.locator(`a[data-sidebar-row][href="#/c/${id}"]`);
 const draftsRow = (page: Page) => page.locator('a[data-sidebar-row][href="#/c/drafts"]');
 
-async function firstChannel(request: APIRequestContext): Promise<{ id: string; name: string }> {
-  const sidebar = (await (await request.get("/api/sidebar")).json()) as { channels: { id: string; name: string }[] };
-  const channel = sidebar.channels[0];
-  if (!channel) throw new Error("the fixture has no channel");
-  return channel;
+/**
+ * A channel of the test's own. The fixture server is shared by every spec of a run, and until 12-05 this took the sidebar's first channel,
+ * which in a run of many files could be one another spec made and then left: its sidebar row was gone, so the draft's pencil never showed.
+ */
+async function ownChannel(request: APIRequestContext): Promise<{ id: string; name: string }> {
+  const name = `drafts-${tag()}`;
+  const made = await request.post("/api/rooms", { data: { name, kind: "channel" } });
+  if (!made.ok()) throw new Error(`POST /api/rooms: ${made.status()} ${await made.text()}`);
+  return { id: ((await made.json()) as { id: string }).id, name };
 }
 
 test("a half-written message marks its room with a pencil and waits in Drafts, where Delete has an Undo", async ({ page, request }) => {
-  const channel = await firstChannel(request);
+  const channel = await ownChannel(request);
   const text = `half written ${tag()}`;
   await open(page, `#/c/${channel.id}`);
   await composerInput(conversation(page)).click();
@@ -49,7 +53,7 @@ test("a half-written message marks its room with a pencil and waits in Drafts, w
 });
 
 test("a thread reply draft is kept per room and opens its thread from Drafts", async ({ page, request }) => {
-  const channel = await firstChannel(request);
+  const channel = await ownChannel(request);
   const text = `thread reply ${tag()}`;
   const thread = "p1";
   await open(page, `#/c/${channel.id}?thread=${thread}`);
