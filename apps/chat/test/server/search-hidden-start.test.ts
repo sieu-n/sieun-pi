@@ -26,11 +26,15 @@ const post = (text: string): PostDoc => ({
   dm: false, listed: true, ownerPost: true, kind: "room.post", has: [],
 });
 
-/** Own Meilisearch, with the waits on this engine's own document sends held until `release`, as a Meilisearch seconds behind holds them. */
-function slowSends(meili: Meili): { meili: Meili; release: () => void } {
+/**
+ * Own Meilisearch, with the waits on this engine's own document sends held until `release`, as a Meilisearch seconds behind holds them.
+ * `held()` settles at the next wait the hold catches, so a case tells whether a call waits on a send without a clock.
+ */
+function slowSends(meili: Meili): { meili: Meili; release: () => void; held: () => Promise<"held"> } {
   const mine = new Set<number>();
   let release!: () => void;
   const open = new Promise<void>(resolve => (release = resolve));
+  let caught = (): void => undefined;
   const slow = Object.create(meili) as Meili;
   slow.put = async (uid, docs) => {
     const task = await meili.put(uid, docs);
@@ -38,10 +42,13 @@ function slowSends(meili: Meili): { meili: Meili; release: () => void } {
     return task;
   };
   slow.waitTask = async task => {
-    if (mine.has(task.taskUid)) await open;
+    if (mine.has(task.taskUid)) {
+      caught();
+      await open;
+    }
     return meili.waitTask(task);
   };
-  return { meili: slow, release };
+  return { meili: slow, release, held: () => new Promise<"held">(resolve => (caught = () => resolve("held"))) };
 }
 
 function engine(hidden: readonly string[], text: string, store: { cursors: Map<string, string>; flagged: string[] }, meili: Meili): SearchEngine {
@@ -59,8 +66,7 @@ function engine(hidden: readonly string[], text: string, store: { cursors: Map<s
 }
 
 const entries = (one: SearchEngine) => and(eq("source", "entry"), ...one.hiddenFilter());
-const within = <T>(work: Promise<T>, ms: number) =>
-  Promise.race([work.then(() => true), new Promise<false>(resolve => setTimeout(() => resolve(false), ms))]);
+const done = (work: Promise<unknown>) => work.then(() => "done" as const);
 
 test("a start names no flagged thread in its filter, and marks a newly hidden thread while its own sends wait in Meilisearch", async () => {
   const store = { cursors: new Map<string, string>(), flagged: [] as string[] };
@@ -73,14 +79,17 @@ test("a start names no flagged thread in its filter, and marks a newly hidden th
   // The next server hides the test agent's thread too, and its start sends the post edited while no server ran.
   const slow = slowSends(own.meili);
   const second = engine(["t_comm", "t_test"], "a wombat post, edited", store, slow.meili);
+  // The case reads what the index holds: at load 400 a Meilisearch slower than the 1 s wait gave the search a partial answer from memory.
+  second.meiliWaitMs = 2 ** 31 - 1;
   try {
     await second.start();
     const filter = filterText(entries(second));
     assert.ok(!filter.includes("t_comm"), `the start named the flagged thread: ${filter}`);
-    assert.ok(await within(second.flagHidden(), 5_000), "marking the newly hidden thread waited for the start's own send");
+    assert.equal(await Promise.race([done(second.flagHidden()), slow.held()]), "done", "marking the newly hidden thread waited for the start's own send");
     const after = filterText(entries(second));
     assert.ok(!after.includes("t_test") && !after.includes("t_comm"), `a marked thread is still named: ${after}`);
     const found = await second.search("wombat", entries(second), { sort: "recent", limit: 100 });
+    assert.equal(found.partial, undefined);
     assert.deepEqual(found.docs.map(doc => doc.source === "entry" && doc.threads[0]), ["t_work"]);
     assert.equal(found.total, 1);
     assert.deepEqual([...store.flagged].sort(), ["t_comm", "t_test"]);
@@ -103,7 +112,7 @@ test("a send flagged before a thread became hidden is waited for before the thre
     await one.start();
     await one.flagHidden();
     hidden = ["t_work"];
-    assert.equal(await within(one.flagHidden(), 1_000), false, "the thread counted as marked before the send that flagged it otherwise landed");
+    assert.equal(await Promise.race([done(one.flagHidden()), slow.held()]), "held", "the thread counted as marked before the send that flagged it otherwise landed");
     assert.ok(filterText(entries(one)).includes("t_work"));
   } finally {
     slow.release();
