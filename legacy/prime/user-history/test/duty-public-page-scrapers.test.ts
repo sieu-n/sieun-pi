@@ -167,7 +167,8 @@ test("a link preview fetching an image counts as wanted only from its vendor's o
 /** acts() of auto-sns-agent scripts/repo/vercel/firewall.mjs for the condition ops these cases use, without its compile step. */
 const fakeActs: Acts = (file, request) => file.rules.flatMap(rule => rule.groups.flatMap((group, at) => group.conditions.every(condition => {
   const have = condition.type === "path" ? request.path : condition.type === "user_agent" ? request.headers["user-agent"]
-    : condition.type === "header" ? request.headers[condition.key!] : condition.type === "geo_as_number" ? request.asn : request.country;
+    : condition.type === "header" ? request.headers[condition.key!] : condition.type === "geo_as_number" ? request.asn
+    : condition.type === "ja4_digest" ? request.ja4 : request.country;
   const met = condition.op === "nex" ? have === undefined : condition.op === "eq" ? have === condition.value : have !== undefined && new RegExp(String(condition.value)).test(have);
   return met !== Boolean(condition.neg);
 }) ? [`${rule.name} group ${at}`] : []));
@@ -207,9 +208,9 @@ test("a hand group ending within 7 days is kept only while it blocks requests no
   const fns: FirewallFns = { acts: fakeActs, ipMatches: (ip, entry) => ip === entry, MAX_GROUPS: 25, GROUP_DAYS: 28,
     groupEnd: (_rule, group) => group.expires ?? new Date(Date.parse(`${group.added}T00:00:00Z`) + 28 * DAY).toISOString().slice(0, 10) };
   const rows: DeniedRow[] = [
-    { ua: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36", ip: "198.51.100.9", ref: "", path: "/profile/a", calls: 5 },
-    { ua: "Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/124.0", ip: "104.28.1.1", ref: "", path: "/tools/x", calls: 16 },
-    { ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Gecko Chrome/150.0.0.0", ip: "36.1.1.1", ref: "", path: "/profile/b", calls: 3 },
+    { ua: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36", ip: "198.51.100.9", ref: "", ja4: "", path: "/profile/a", calls: 5 },
+    { ua: "Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/124.0", ip: "104.28.1.1", ref: "", ja4: "", path: "/tools/x", calls: 16 },
+    { ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Gecko Chrome/150.0.0.0", ip: "36.1.1.1", ref: "", ja4: "", path: "/profile/b", calls: 3 },
   ];
   const output = endingGroups(file, rows, new Map(), fns, Date.parse("2026-12-14T06:00:00Z"));
   assert.equal(output.metrics.ending_groups_still_blocking, 2, "the log has no country, so the China group is tried as CN");
@@ -219,6 +220,19 @@ test("a hand group ending within 7 days is kept only while it blocks requests no
   assert.deepEqual(output.flagged!.filter(slice => slice.kind === "firewall_group_quiet").map(slice => /group (\d+)/.exec(slice.excerpt)![1]), ["1", "2"],
     "the Safari group met nothing, and the no-KHTML group's requests also meet the group that stays");
   assert.equal(blockLights(output).at(-1)!.color, "red");
+});
+
+test("a hand group keyed on a TLS print counts the denied requests that carry its print, so its end-day read sees it still blocking (fable build read, 12-05)", () => {
+  const fleet = "t13d1516h2_8daaf6152771_d8a2da3f94cd";
+  const file: FirewallFile = { own_ua_env: "FIREWALL_OWN_UA", rules: [{ name: "scraper-blocklist", action: { action: "deny" }, groups_end: true, groups: [
+    { added: "2026-11-20", label: "AWS fleet print", conditions: [{ type: "ja4_digest", op: "eq", value: fleet }, { type: "geo_as_number", op: "eq", value: "16509" }] }] }] };
+  const fns: FirewallFns = { acts: fakeActs, ipMatches: (ip, entry) => ip === entry, MAX_GROUPS: 25, GROUP_DAYS: 28,
+    groupEnd: (_rule, group) => group.expires ?? new Date(Date.parse(`${group.added}T00:00:00Z`) + 28 * DAY).toISOString().slice(0, 10) };
+  const aws: Asn = { asn: 16509, name: "AMAZON-02, US", cc: "US" };
+  const rows: DeniedRow[] = [{ ua: WIN(144), ip: "3.1.1.1", ref: "", ja4: fleet, path: "/blog/a", calls: 4 }, { ua: WIN(144), ip: "3.1.1.2", ref: "", ja4: "", path: "/blog/b", calls: 9 }];
+  const output = endingGroups(file, rows, new Map(rows.map((row): [string, Asn] => [row.ip, aws])), fns, Date.parse("2026-12-14T06:00:00Z"));
+  assert.equal(output.metrics.ending_groups_still_blocking, 1);
+  assert.match(output.flagged!.find(slice => slice.kind === "firewall_group_ending")!.excerpt, /it met 4 denied requests from 1 IPs/);
 });
 
 test("unblocked_crawlers' lastEventAt is the newest call of a client still getting through, and none once every client stopped (ops guy, 2026-11-10)", () => {

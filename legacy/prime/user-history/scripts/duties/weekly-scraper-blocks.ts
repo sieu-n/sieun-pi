@@ -88,7 +88,7 @@ export interface FirewallGroup { label?: string; added?: string; expires?: strin
 export interface FirewallRule { name: string; action: { action: string }; groups_end?: boolean; groups: FirewallGroup[] }
 export interface FirewallFile { own_ua_env: string; rules: FirewallRule[] }
 /** A request in the shape acts() of auto-sns-agent scripts/repo/vercel/firewall.mjs reads. */
-export interface FirewallRequest { path: string; ip: string; asn: string | undefined; country: string | undefined; headers: Record<string, string | undefined> }
+export interface FirewallRequest { path: string; ip: string; asn: string | undefined; country: string | undefined; headers: Record<string, string | undefined>; ja4?: string | undefined }
 /** acts() of that file: the `rule group <n>` names a request meets. */
 export type Acts = (file: FirewallFile, request: FirewallRequest, env: Record<string, string>) => string[];
 /** Whether the published rules would now deny a passed call of this shape, whatever the fields the log lacks hold. */
@@ -132,8 +132,8 @@ function unknowns(file: FirewallFile) {
  */
 export const ENDING_DAYS = 7;
 
-/** One (UA, IP, referer, first path part) of the requests that a `groups_end` rule denied or challenged in the 7 days, with one of its paths. */
-export interface DeniedRow { ua: string; ip: string; ref: string; path: string; calls: number }
+/** One (UA, IP, referer, TLS print, first path part) of the requests that a `groups_end` rule denied or challenged in the 7 days, with one of its paths. */
+export interface DeniedRow { ua: string; ip: string; ref: string; ja4: string; path: string; calls: number }
 
 /** What groupsMet() and endingGroups() take from auto-sns-agent scripts/repo/vercel/firewall.mjs. */
 export interface FirewallFns { acts: (file: FirewallFile, request: FirewallRequest, env: Record<string, string>, today: string | null) => string[];
@@ -158,12 +158,12 @@ export function groupsMet(file: FirewallFile, fns: FirewallFns): (row: DeniedRow
   const seen = new Map<string, Set<string>>();
   return (row, asn) => {
     const path = row.path.split("?")[0] || "/";
-    const key = [row.ua, row.ref, path, asn?.asn ?? "", named.some(entry => fns.ipMatches(row.ip, entry)) ? row.ip : ""].join("\t");
+    const key = [row.ua, row.ref, row.ja4, path, asn?.asn ?? "", named.some(entry => fns.ipMatches(row.ip, entry)) ? row.ip : ""].join("\t");
     const known = seen.get(key);
     if (known) return known;
     const met = new Set<string>();
     for (const hint of hints) for (const country of countries) for (const as of asn ? [String(asn.asn)] : anyAsn) {
-      const request = { path, ip: row.ip, asn: as, country, headers: { "user-agent": row.ua, referer: row.ref || undefined, "sec-ch-ua": hint } };
+      const request = { path, ip: row.ip, asn: as, country, ja4: row.ja4 || undefined, headers: { "user-agent": row.ua, referer: row.ref || undefined, "sec-ch-ua": hint } };
       for (const name of fns.acts(ended, request, env, null)) {
         const match = /^(.+) group (\d+)$/.exec(name);
         const part = match?.[1] ? parts.get(match[1]) : undefined;
@@ -492,17 +492,17 @@ GROUP BY user, day
 SETTINGS max_threads = 2, log_comment = 'duty weekly-scraper-blocks'`;
 
 /**
- * The requests a `groups_end` rule of firewall.json denied or challenged in the 7 days, one row per (UA, IP, referer, first path part after the
- * locale) with one of its paths, each counted once by its Vercel id. vercel.proxy.wafRule names the live rule as rule_<name with _>_<id>, so
+ * The requests a `groups_end` rule of firewall.json denied or challenged in the 7 days, one row per (UA, IP, referer, TLS print, first path part
+ * after the locale) with one of its paths, each counted once by its Vercel id. vercel.proxy.wafRule names the live rule as rule_<name with _>_<id>, so
  * scraper-blocklist-2 reads rule_scraper_blocklist_2_<id>. On 12-02 the week held 95,352 such rows for 369,815 requests and read in 8 s.
  */
 export function endingSql(end: number, rules: readonly string[]): string {
   const ids = `^rule_(?:${rules.map(name => escape(name.replaceAll("-", "_"))).join("|")})_`;
-  return `SELECT ${UA_SQL} AS ua, LogAttributes['vercel.proxy.clientIp'] AS ip, ${REF} AS ref, extract(${PATH}, '^/(?:(?:en|ko|ja)/)?([^/?]*)') AS part,
+  return `SELECT ${UA_SQL} AS ua, LogAttributes['vercel.proxy.clientIp'] AS ip, ${REF} AS ref, LogAttributes['vercel.ja4Digest'] AS ja4, extract(${PATH}, '^/(?:(?:en|ko|ja)/)?([^/?]*)') AS part,
   any(${PATH}) AS path, uniqExact(LogAttributes['vercel.requestId']) AS calls
 FROM otel.otel_logs WHERE ${PROD} AND ${weekWindow(end)}
   AND LogAttributes['vercel.proxy.wafAction'] IN ('deny', 'challenge') AND match(LogAttributes['vercel.proxy.wafRule'], ${sqlText(ids)})
-GROUP BY ua, ip, ref, part
+GROUP BY ua, ip, ref, ja4, part
 SETTINGS max_threads = 2, log_comment = 'duty weekly-scraper-blocks'`;
 }
 
@@ -523,7 +523,7 @@ export async function measure(query: DsQuery, end: number, signal: AbortSignal):
   const rows = raw instanceof Error ? raw : weekRows(raw);
   const forged = forgedRaw instanceof Error ? forgedRaw : weekRows(forgedRaw);
   const denied = deniedRaw instanceof Error ? deniedRaw : deniedRaw.map((row): DeniedRow => ({ ua: String(row.ua ?? ""), ip: String(row.ip ?? ""),
-    ref: String(row.ref ?? ""), path: String(row.path ?? ""), calls: Number(row.calls) }));
+    ref: String(row.ref ?? ""), ja4: String(row.ja4 ?? ""), path: String(row.path ?? ""), calls: Number(row.calls) }));
   const accounts = accountRows instanceof Error ? accountRows : accountRows.map((row): AccountDay => ({ user: String(row.user), day: String(row.day),
     views: Number(row.views), ips: Number(row.ips) }));
   const errors: string[] = [];
