@@ -11,7 +11,7 @@ import { tag } from "./helpers.ts";
  * The page hears a room's row change over its socket, then the socket closes and opens again. The new hello must not carry the bucket of
  * that room's row, since the page holds the row as the server does.
  */
-type Hello = { type: "hello"; partial?: { jobs?: number[]; conversations?: number[] }; parts?: number };
+type Hello = { type: "hello"; partial?: { jobs?: number[]; conversations?: number[] }; rows?: { jobs?: Record<string, string>; conversations?: Record<string, string> }; parts?: number };
 
 test("a socket that opens again after an event names the row the event brought, and its hello leaves that row's bucket out", async ({ page, request }) => {
   const room = ((await (await request.post("/api/rooms", { data: { name: `hello-current-${tag()}`, kind: "channel" } })).json()) as { id: string }).id;
@@ -24,7 +24,11 @@ test("a socket that opens again after an event names the row the event brought, 
   };
   const rowEvents = (socket: LiveSocket) => socket.heard.filter(text => text.startsWith('{"type":"conversation"') && text.includes(`"id":"${room}"`)).length;
   await page.goto("/");
-  await expect.poll(() => live.sockets.some(socket => helloOf(socket)), { timeout: 15_000 }).toBe(true);
+  // Each try the page made, so a timeout tells a dropped try from a slow server.
+  const tries = () => JSON.stringify(live.sockets.map(({ index, opened, closed, heard }) => ({ index, opened, closed, heard: heard.length })));
+  await expect.poll(() => live.sockets.some(socket => helloOf(socket)), { timeout: 15_000 }).toBe(true).catch((error: Error) => {
+    throw new Error(`no socket heard a hello; tries: ${tries()}`, { cause: error });
+  });
   const first = live.sockets.find(socket => helloOf(socket))!;
   // The first hello and its parts reach the lists before the post, so the post's row is the one change the page has to hold.
   await expect(page.getByRole("navigation", { name: "Conversations" })).toBeVisible();
@@ -38,8 +42,13 @@ test("a socket that opens again after an event names the row the event brought, 
 
   await live.close(first.index);
   const next = () => live.sockets.find(socket => socket.index > first.index && helloOf(socket));
-  await expect.poll(() => next() !== undefined, { timeout: 15_000 }).toBe(true);
-  const sent = helloOf(next())!.partial?.conversations;
+  await expect.poll(() => next() !== undefined, { timeout: 15_000 }).toBe(true).catch((error: Error) => {
+    throw new Error(`no socket after the close heard a hello; tries: ${tries()}`, { cause: error });
+  });
+  const hello = helloOf(next())!;
+  const sent = hello.partial?.conversations;
   expect(sent, "the hello after the reopen is a partial one").toBeDefined();
   expect(sent).not.toContain(bucketOf(room));
+  // Since 07838404b a socket that comes back with its row mark gets a changed bucket's rows in `rows`, keyed by bucket.
+  expect(Object.keys(hello.rows?.conversations ?? {}), "the hello's changed rows").not.toContain(String(bucketOf(room)));
 });
