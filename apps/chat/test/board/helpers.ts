@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test as base, type APIRequestContext } from "@playwright/test";
-import WebSocket from "ws";
+import { fakeLive } from "../fake-live";
 
 export const HARNESS = "0f1e0000-0000-4000-8000-000000000002";
 export const VENT = "0f1e0000-0000-4000-8000-000000000001";
@@ -26,7 +26,8 @@ async function startFixtureServer(): Promise<{ url: string; stop: () => Promise<
   const port = await freePort();
   const dataDir = mkdtempSync(join(tmpdir(), "apps-chat-board-"));
   const child = spawn(process.execPath, ["--import", "tsx", "server/main.ts", "--fixture", "--port", String(port), "--data-dir", dataDir], {
-    cwd: join(import.meta.dirname, "../.."),
+    // A spec-clean run loads this file from its overlay path, so the app folder comes from the run (scripts/spec-clean.mjs).
+    cwd: process.env.SPEC_CLEAN_RELEASE ?? join(import.meta.dirname, "../.."),
     stdio: ["ignore", "ignore", "pipe"],
   });
   let stderr = "";
@@ -51,7 +52,8 @@ async function startFixtureServer(): Promise<{ url: string; stop: () => Promise<
 /**
  * Board specs change the fixture's asks, duties and check-ins, and every board change reaches every open page live. Two spec files that
  * shared one fixture server reset and answered each other's asks mid-test, so each worker runs its own fixture server and its pages' /api
- * and /wiki calls and the live socket go there. `chatServer` is that server's URL for the spec's own requests.
+ * and /wiki calls and the live socket go there. fakeLive (test/fake-live.ts) points the page's own socket at that server, because a socket
+ * routed through the test process lost its tries at high box load. `chatServer` is that server's URL for the spec's own requests.
  */
 export const test = base.extend<{ chatServer: string }, { workerServer: string }>({
   workerServer: [async ({}, use) => {
@@ -62,7 +64,7 @@ export const test = base.extend<{ chatServer: string }, { workerServer: string }
   context: async ({ context, workerServer, baseURL }, use) => {
     const web = new URL(baseURL!).host.replace(/[.]/g, "\\.");
     const target = new URL(workerServer);
-    const ours = new RegExp(`^(http|ws)://${web}/(api|wiki)([/?]|$)`);
+    const ours = new RegExp(`^http://${web}/(api|wiki)([/?]|$)`);
     const swap = (raw: string, protocol: string) => {
       const url = new URL(raw);
       url.protocol = protocol;
@@ -70,16 +72,7 @@ export const test = base.extend<{ chatServer: string }, { workerServer: string }
       return url.toString();
     };
     await context.route(ours, route => route.continue({ url: swap(route.request().url(), "http:") }));
-    await context.routeWebSocket(ours, route => {
-      const upstream = new WebSocket(swap(route.url(), "ws:"));
-      const early: (string | Buffer)[] = [];
-      upstream.on("open", () => { for (const message of early.splice(0)) upstream.send(message); });
-      upstream.on("message", (data, binary) => route.send(binary ? (data as Buffer) : String(data)));
-      upstream.on("close", () => void route.close().catch(() => undefined));
-      upstream.on("error", () => void route.close().catch(() => undefined));
-      route.onMessage(message => (upstream.readyState === WebSocket.OPEN ? upstream.send(message) : early.push(message)));
-      route.onClose(() => upstream.close());
-    });
+    await fakeLive(context, { server: workerServer });
     await use(context);
   },
 });
