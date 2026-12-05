@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { bucketOf } from "../../web/src/lib/api/shared/hello-buckets.ts";
+import { fakeLive, type LiveSocket } from "../fake-live.ts";
 import { tag } from "./helpers.ts";
 
 /**
@@ -16,34 +17,29 @@ test("a socket that opens again after an event names the row the event brought, 
   const room = ((await (await request.post("/api/rooms", { data: { name: `hello-current-${tag()}`, kind: "channel" } })).json()) as { id: string }).id;
   await request.post(`/api/c/${room}/send`, { data: { text: "a post before the page loads", requestId: crypto.randomUUID() } });
 
-  const sockets: { close: () => void; hello?: Hello; rowEvents: number; seen: string[] }[] = [];
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    const server = ws.connectToServer();
-    const socket: (typeof sockets)[number] = { close: () => ws.close(), rowEvents: 0, seen: [] };
-    sockets.push(socket);
-    ws.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      const text = String(message);
-      if (!socket.hello && text.startsWith('{"type":"hello"')) socket.hello = JSON.parse(text) as Hello;
-      if (text.includes(room)) socket.seen.push(text.slice(0, 40));
-      if (text.startsWith('{"type":"conversation"') && text.includes(`"id":"${room}"`)) socket.rowEvents += 1;
-      ws.send(text);
-    });
-  });
+  const live = await fakeLive(page);
+  const helloOf = (socket?: LiveSocket) => {
+    const text = socket?.heard.find(one => one.startsWith('{"type":"hello"'));
+    return text ? (JSON.parse(text) as Hello) : undefined;
+  };
+  const rowEvents = (socket: LiveSocket) => socket.heard.filter(text => text.startsWith('{"type":"conversation"') && text.includes(`"id":"${room}"`)).length;
   await page.goto("/");
-  await expect.poll(() => sockets[0]?.hello !== undefined, { timeout: 15_000 }).toBe(true);
+  await expect.poll(() => live.sockets.some(socket => helloOf(socket)), { timeout: 15_000 }).toBe(true);
+  const first = live.sockets.find(socket => helloOf(socket))!;
   // The first hello and its parts reach the lists before the post, so the post's row is the one change the page has to hold.
   await expect(page.getByRole("navigation", { name: "Conversations" })).toBeVisible();
   await page.waitForTimeout(1_000);
 
   await request.post(`/api/c/${room}/send`, { data: { text: "a post the page hears over its socket", requestId: crypto.randomUUID() } });
-  await expect.poll(() => sockets[0]!.rowEvents, { timeout: 10_000, message: `frames naming the room: ${JSON.stringify(sockets[0]!.seen)}` }).toBeGreaterThan(0);
+  const seen = () => first.heard.filter(text => text.includes(room)).map(text => text.slice(0, 40));
+  await expect.poll(() => rowEvents(first), { timeout: 10_000, message: `frames naming the room: ${JSON.stringify(seen())}` }).toBeGreaterThan(0);
   // The page builds its lists at its next quiet frame, at most 100 ms after an event (stores.svelte.ts LIST_BUILD_GAP_MS).
   await page.waitForTimeout(500);
 
-  sockets[0]!.close();
-  await expect.poll(() => sockets[1]?.hello !== undefined, { timeout: 15_000 }).toBe(true);
-  const sent = sockets[1]!.hello!.partial?.conversations;
+  await live.close(first.index);
+  const next = () => live.sockets.find(socket => socket.index > first.index && helloOf(socket));
+  await expect.poll(() => next() !== undefined, { timeout: 15_000 }).toBe(true);
+  const sent = helloOf(next())!.partial?.conversations;
   expect(sent, "the hello after the reopen is a partial one").toBeDefined();
   expect(sent).not.toContain(bucketOf(room));
 });
