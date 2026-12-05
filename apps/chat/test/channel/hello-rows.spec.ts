@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { bucketOf } from "../../web/src/lib/api/shared/hello-buckets.ts";
 import { entryDigests, partDigest, type PartDelta } from "../../web/src/lib/api/shared/hello-parts.ts";
 import type { AgentSummary } from "../../web/src/lib/api/types.ts";
+import { fakeLive, type LiveSocket } from "../fake-live.ts";
 import { tag } from "./helpers.ts";
 
 /**
@@ -10,42 +11,46 @@ import { tag } from "./helpers.ts";
  * (stores.svelte.ts `takeLists`). Until 12-02 such a bucket carried every row of it: a page that dropped its socket for 120 s on live
  * got 1.13 MB for about 70 changed rows (~/work/d2-return-hello/gap120.jsonl).
  *
- * The route passes the page nothing but pongs while a room gets a post, so the page misses the room's row event, and then closes the
+ * The rig (test/fake-live.ts) passes the page nothing but pongs while a room gets a post, so the page misses the room's row event, and then closes the
  * socket, as a lossy link ends it.
  */
 type Hello = { type: "hello"; n?: number; rest?: true; same?: string[]; sidebar?: unknown; agents?: unknown; times?: unknown; delta?: PartDelta; partial?: { jobs?: number[]; conversations?: number[] }; rows?: { jobs?: Record<string, string>; conversations?: Record<string, string> }; conversations: { id: string }[] };
-type Socket = { url: string; hello?: Hello; sent: string[]; got: string[]; missed: string[]; close: () => void };
+type Socket = LiveSocket;
+type Rig = { sockets: Socket[]; mute: (socket: Socket) => Promise<void>; close: (socket: Socket) => Promise<void> };
 
-async function rig(page: Page, tamper?: (hello: Hello) => Hello): Promise<{ sockets: Socket[]; mute: (on: boolean) => void }> {
-  const sockets: Socket[] = [];
-  let muted = false;
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    const server = ws.connectToServer();
-    const socket: Socket = { url: ws.url(), sent: [], got: [], missed: [], close: () => ws.close() };
-    sockets.push(socket);
-    ws.onMessage((message) => {
-      socket.sent.push(String(message));
-      server.send(message);
-    });
-    server.onMessage((message) => {
-      let text = String(message);
-      // A muted socket still answers the page's pings, so the page keeps it until the spec closes it.
-      if (muted && !text.startsWith('{"type":"pong"')) {
-        socket.missed.push(text);
-        return;
-      }
-      if (!socket.hello && text.startsWith('{"type":"hello"')) {
-        socket.hello = JSON.parse(text) as Hello;
-        if (tamper && sockets.length > 1) {
-          socket.hello = tamper(socket.hello);
-          text = JSON.stringify(socket.hello);
-        }
-      }
-      socket.got.push(text.slice(0, 60));
-      ws.send(text);
-    });
+const hellos = new WeakMap<Socket, Hello>();
+/** The first hello the server sent the socket, as it sent it. */
+function helloOf(socket: Socket): Hello | undefined {
+  const kept = hellos.get(socket);
+  if (kept) return kept;
+  const text = socket.heard.find(one => one.startsWith('{"type":"hello"'));
+  if (!text) return undefined;
+  const hello = JSON.parse(text) as Hello;
+  hellos.set(socket, hello);
+  return hello;
+}
+
+/**
+ * Runs the socket through test/fake-live.ts, in the page. With `tamper`, every socket after the page's first hands the page its first hello
+ * with the first conversation bucket's digest set to 00000000.
+ */
+async function rig(page: Page, tamper = false): Promise<Rig> {
+  const live = await fakeLive(page, {
+    arg: { tamper },
+    fromServer: (text, socket, arg) => {
+      // A muted socket still answers the page's pings (they pass the rig untouched), so the page keeps it until the spec closes it. Only the
+      // socket named is muted, so the next one passes all with no second call into the page, which took 4 s at box load 330 on 12-05.
+      if (socket.vars.muted === socket.index) return null;
+      if (socket.state.hello || !text.startsWith('{"type":"hello"')) return text;
+      socket.state.hello = true;
+      if (!arg.tamper || socket.index === 0) return text;
+      const hello = JSON.parse(text) as { rows?: { conversations?: Record<string, string> } };
+      const rows = hello.rows?.conversations ?? {};
+      const bucket = Object.keys(rows)[0];
+      return bucket ? JSON.stringify({ ...hello, rows: { ...hello.rows, conversations: { ...rows, [bucket]: "00000000" } } }) : text;
+    },
   });
-  return { sockets, mute: (on) => (muted = on) };
+  return { sockets: live.sockets, mute: socket => live.set("muted", socket.index), close: socket => live.close(socket.index) };
 }
 
 /** Loads the page, posts to a new room while no socket passes the page the row event, then closes the socket; returns the socket after. */
@@ -54,29 +59,28 @@ async function rig(page: Page, tamper?: (hello: Hello) => Hello): Promise<{ sock
  * are done, and a socket that drops before then names no mark. At box load 187 on 12-03 a case dropped its socket before the rest came.
  */
 async function wholeLists(sockets: readonly Socket[]): Promise<void> {
-  await expect.poll(() => sockets.some(socket => (socket.hello && !socket.hello.rest) || socket.got.some(text => text.startsWith('{"type":"lists"'))),
+  await expect.poll(() => sockets.some(socket => (helloOf(socket) && !helloOf(socket)!.rest) || socket.heard.some(text => text.startsWith('{"type":"lists"'))),
     { timeout: 60_000, message: "the page got the whole lists" }).toBe(true);
 }
 
-async function missOnePost(page: Page, request: Parameters<Parameters<typeof test>[2]>[0]["request"], tamper?: (hello: Hello) => Hello) {
+async function missOnePost(page: Page, request: Parameters<Parameters<typeof test>[2]>[0]["request"], tamper = false) {
   const room = ((await (await request.post("/api/rooms", { data: { name: `hello-rows-${tag()}`, kind: "channel" } })).json()) as { id: string }).id;
-  const { sockets, mute } = await rig(page, tamper);
+  const { sockets, mute, close } = await rig(page, tamper);
   await page.goto("/");
-  await expect.poll(() => sockets[0]?.hello !== undefined, { timeout: 30_000 }).toBe(true);
+  await expect.poll(() => sockets.some(socket => helloOf(socket) !== undefined), { timeout: 30_000 }).toBe(true);
   await expect(page.getByRole("navigation", { name: "Conversations" })).toBeVisible({ timeout: 30_000 });
   await wholeLists(sockets);
   await page.waitForTimeout(1_000);
   const first = sockets.at(-1)!;
-  mute(true);
+  await mute(first);
   await request.post(`/api/c/${room}/send`, { data: { text: "a post the page misses", requestId: crypto.randomUUID() } });
-  await expect.poll(() => sockets.some(socket => socket.missed.some(text => text.startsWith('{"type":"conversation"') && text.includes(`"id":"${room}"`))),
+  await expect.poll(() => first.heard.some(text => text.startsWith('{"type":"conversation"') && text.includes(`"id":"${room}"`)),
     { timeout: 30_000, message: "the page missed the room's row" }).toBe(true);
   const opened = sockets.length;
-  mute(false);
-  sockets.at(-1)!.close();
-  await expect.poll(() => sockets.slice(opened).find(socket => socket.hello) !== undefined, { timeout: 30_000 }).toBe(true);
-  const next = sockets.slice(opened).find(socket => socket.hello)!;
-  expect(new URL(next.url).searchParams.get("n"), `the reopen names its last row event; hello keys ${Object.keys(next.hello!).join(",")}`).toMatch(/\.\d+$/);
+  await close(sockets.at(-1)!);
+  await expect.poll(() => sockets.slice(opened).find(socket => helloOf(socket)) !== undefined, { timeout: 30_000 }).toBe(true);
+  const next = sockets.slice(opened).find(socket => helloOf(socket))!;
+  expect(new URL(next.url).searchParams.get("n"), `the reopen names its last row event; hello keys ${Object.keys(helloOf(next)!).join(",")}`).toMatch(/\.\d+$/);
   return { room, first, next };
 }
 
@@ -102,8 +106,8 @@ function onlyDiffering(hello: Hello, url: URLSearchParams): void {
 
 test("a socket that opens again after a drop names its last row event, and its hello carries only the rows changed since", async ({ page, request }) => {
   const { room, first, next } = await missOnePost(page, request);
-  const hello = next.hello!;
-  expect(typeof first.hello?.n, "the hello names the last row event").toBe("number");
+  const hello = helloOf(next)!;
+  expect(typeof helloOf(first)?.n, "the hello names the last row event").toBe("number");
   expect(Object.keys(hello.rows?.conversations ?? {}), "the room's bucket goes as rows").toContain(String(bucketOf(room)));
   expect(hello.partial?.conversations ?? [], "no bucket goes whole").toEqual([]);
   expect(hello.conversations.map(row => row.id), "the room's row comes").toContain(room);
@@ -113,17 +117,13 @@ test("a socket that opens again after a drop names its last row event, and its h
 });
 
 test("a bucket whose digest still differs after the rows goes in is asked for whole and comes back", async ({ page, request }) => {
-  let bucket: string | undefined;
-  const { next } = await missOnePost(page, request, hello => {
-    const rows = hello.rows?.conversations ?? {};
-    bucket = Object.keys(rows)[0];
-    return bucket ? { ...hello, rows: { ...hello.rows, conversations: { ...rows, [bucket]: "00000000" } } } : hello;
-  });
+  const { next } = await missOnePost(page, request, true);
+  const bucket = Object.keys(helloOf(next)?.rows?.conversations ?? {})[0];
   expect(bucket, "the hello carried a bucket as rows").toBeDefined();
   await expect.poll(() => next.sent.find(text => text.includes('"type":"buckets"')), { timeout: 10_000 }).toBeDefined();
   const ask = JSON.parse(next.sent.find(text => text.includes('"type":"buckets"'))!) as { buckets: { conversations?: number[] } };
   expect(ask.buckets.conversations).toEqual([Number(bucket)]);
-  await expect.poll(() => next.got.some(text => text.startsWith('{"type":"buckets"')), { timeout: 10_000 }).toBe(true);
+  await expect.poll(() => next.heard.some(text => text.startsWith('{"type":"buckets"')), { timeout: 10_000 }).toBe(true);
 });
 
 test("a socket that opens again gets back only the parts that differ from the page's, and the page keeps its own", async ({ page }) => {
@@ -131,9 +131,9 @@ test("a socket that opens again gets back only the parts that differ from the pa
   // (shared/hello-parts.ts).
   // Two loads and a reopen; at box load 500 on 12-03 one load's first hello alone took over 30 s, the config's limit.
   test.setTimeout(90_000);
-  const { sockets } = await rig(page);
+  const { sockets, close } = await rig(page);
   await page.goto("/");
-  await expect.poll(() => sockets[0]?.hello !== undefined, { timeout: 30_000 }).toBe(true);
+  await expect.poll(() => sockets.some(socket => helloOf(socket) !== undefined), { timeout: 30_000 }).toBe(true);
   const nav = page.getByRole("navigation", { name: "Conversations" });
   await expect(nav).toBeVisible({ timeout: 30_000 });
   await wholeLists(sockets);
@@ -141,12 +141,12 @@ test("a socket that opens again gets back only the parts that differ from the pa
   const hrefs = () => nav.getByRole("link").evaluateAll(links => links.map(link => link.getAttribute("href")));
   const names = await hrefs();
   const opened = sockets.length;
-  sockets.at(-1)!.close();
-  await expect.poll(() => sockets.slice(opened).find(socket => socket.hello) !== undefined, { timeout: 30_000 }).toBe(true);
-  const next = sockets.slice(opened).find(socket => socket.hello)!;
+  await close(sockets.at(-1)!);
+  await expect.poll(() => sockets.slice(opened).find(socket => helloOf(socket)) !== undefined, { timeout: 30_000 }).toBe(true);
+  const next = sockets.slice(opened).find(socket => helloOf(socket))!;
   const url = new URL(next.url).searchParams;
   for (const param of ["sd", "ae", "te"]) expect(url.get(param), `the reopen names ${param}`).toMatch(/^[0-9a-f]+$/);
-  onlyDiffering(next.hello!, url);
+  onlyDiffering(helloOf(next)!, url);
   await page.waitForTimeout(1_000);
   await expect(nav).toBeVisible();
   const after = await hrefs();
@@ -158,7 +158,7 @@ test("a page load names the mark its kept lists hold, and its hello carries only
   test.setTimeout(90_000);
   const { sockets } = await rig(page);
   await page.goto("/");
-  await expect.poll(() => sockets[0]?.hello !== undefined, { timeout: 30_000 }).toBe(true);
+  await expect.poll(() => sockets.some(socket => helloOf(socket) !== undefined), { timeout: 30_000 }).toBe(true);
   await expect(page.getByRole("navigation", { name: "Conversations" })).toBeVisible({ timeout: 30_000 });
   await wholeLists(sockets);
   // The kept buckets and their mark land in idle time after the whole lists.
@@ -166,10 +166,10 @@ test("a page load names the mark its kept lists hold, and its hello carries only
   const room = ((await (await request.post("/api/rooms", { data: { name: `hello-load-${tag()}`, kind: "channel" } })).json()) as { id: string }).id;
   const opened = sockets.length;
   await page.reload();
-  await expect.poll(() => sockets.slice(opened).find(socket => socket.hello) !== undefined, { timeout: 30_000 }).toBe(true);
-  const next = sockets.slice(opened).find(socket => socket.hello)!;
+  await expect.poll(() => sockets.slice(opened).find(socket => helloOf(socket)) !== undefined, { timeout: 30_000 }).toBe(true);
+  const next = sockets.slice(opened).find(socket => helloOf(socket))!;
   expect(next.url, "the load names the kept mark").toMatch(/[?&]n=[^&]+\.\d+/);
-  const hello = next.hello!;
+  const hello = helloOf(next)!;
   expect(hello.partial?.conversations ?? [], "no bucket goes whole").toEqual([]);
   expect(Object.keys(hello.rows?.conversations ?? {}), "the new room's bucket goes as rows").toContain(String(bucketOf(room)));
   expect(hello.conversations.map(row => row.id), "the room's row comes").toContain(room);
