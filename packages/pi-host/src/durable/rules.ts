@@ -16,14 +16,17 @@
  *    started, because by `afterTool` the kernel's cwd report names where the cell ended, and when the call started, which tells a file
  *    the call wrote from one it read. A failure there is logged
  *    and the result goes out without the rule.
+ * 5. For an agent with `rulesAt: "before-write"`, `beforeTool` holds a write or edit call whose path brings a rule the context does not
+ *    hold yet (`rulesBeforeWrite`), and `afterTool` answers it with a line and the rule (`heldResult`). A write sent again with empty content
+ *    runs with the held content (`resentWrite`). A failure there is logged and the call runs.
  */
-import { defineExtension, hook, ToolTask, type Extension, type Harness, type ToolExecutionResult } from "@earendil-works/pi-durable";
+import { defineExtension, hook, ToolTask, type Extension, type Harness, type JsonObject, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { CELL_START, cellStart } from "../../../sieun-rules/src/kernel-cwd.ts";
 import { JOURNAL_SESSION } from "../../../sieun-rules/src/tool-journal.ts";
 import { harnessSessionOf } from "./agent-profile.ts";
 import { artifactDirOf, sessionOf } from "./children.ts";
 import { loadPiExtension, piContext, type LoadedPiExtension } from "./pi-extensions.ts";
-import { scopedRules } from "./scoped-rules.ts";
+import { heldLine, heldResult, resentWrite, rulesBeforeWrite, scopedRules, type HeldCall } from "./scoped-rules.ts";
 
 export const RULES_EXTENSION = "sieun-rules";
 
@@ -58,10 +61,12 @@ export class DurableRules {
     // The folder each running ipython cell started in, which `afterTool` passes on, because by then the kernel's report names where it ended.
     const cellStarts = new Map<string, string>();
     const journalRead = new Map<number, number>();
+    // The write and edit calls `rulesBeforeWrite` held, whose result `afterTool` writes.
+    const heldCalls = new Map<string, HeldCall>();
     return defineExtension({
       name: RULES_EXTENSION,
       hooks: [hook(ToolTask, {
-        beforeTool: async (call, api) => {
+        beforeTool: async (call, api, context) => {
           const key = `${api.conversationId}:${call.id}`;
           started.set(key, Date.now());
           const ctx = this.context(thread, api.conversationId);
@@ -71,11 +76,30 @@ export class DurableRules {
             const block = verdict as { block?: boolean; reason?: string } | undefined;
             if (block?.block) return { block: block.reason ?? `sieun-rules refused this ${call.name} call` };
           }
+          const harness = thread.harness?.();
+          if (!harness) return undefined;
+          try {
+            const held = await rulesBeforeWrite(harness, call, api, ctx, context);
+            if (held) {
+              heldCalls.set(key, held);
+              return { block: heldLine(call, held) };
+            }
+            const resent = await resentWrite(harness, call, api, ctx, context);
+            if (resent) return { arguments: resent as JsonObject };
+          } catch (error) {
+            this.log?.(`the rule before ${call.name} ${call.id} failed: ${error instanceof Error ? error.message : String(error)}`);
+          }
           return undefined;
         },
         afterTool: async (call, result, api, context) => {
-          const event = { type: "tool_result", toolName: call.name, toolCallId: call.id, input: call.arguments ?? {}, content: result.output, isError: result.isError === true };
           const key = `${api.conversationId}:${call.id}`;
+          const held = heldCalls.get(key);
+          if (held) {
+            heldCalls.delete(key);
+            started.delete(key);
+            return heldResult(call, held);
+          }
+          const event = { type: "tool_result", toolName: call.name, toolCallId: call.id, input: call.arguments ?? {}, content: result.output, isError: result.isError === true };
           const start = cellStarts.get(key);
           cellStarts.delete(key);
           const ctx = { ...this.context(thread, api.conversationId), ...(start === undefined ? {} : { [CELL_START]: start }) };

@@ -19,7 +19,7 @@ import type { AgentFolder, AgentId, AgentMemoryFolder, ConfigFile, HarnessEntryV
 import { folderContextFiles } from "../../../packages/pi-host/src/durable/context-files.ts";
 import { memoryDbPath, memoryTerms, type MemoryAnswer, type MemoryRequest } from "../../../packages/pi-harness/src/core/memory-store.ts";
 import { migrateMemory, parseState, updateState, type HarnessEntry, type HarnessState } from "../../../packages/pi-harness/src/core/store.ts";
-import type { AgentRecord, RoomId } from "./agent-store.ts";
+import type { AgentRecord, RoomId, StoredRulesAt } from "./agent-store.ts";
 import type { Overlay } from "../../../packages/pi-host/src/durable/fence.ts";
 import { SCRATCH_NAME } from "../../../components/prime-relay/agents/protocol.ts";
 import { removeEgressLog } from "../../../packages/pi-host/src/durable/fence-log.ts";
@@ -33,13 +33,13 @@ export const AGENT_REF_DOC = "agent.ref";
  * `agent.ref`: the agent, its folder, and the thread's role (phase 4). The work thread names a comm thread once it has one, its DM's or
  * else its first room's, a root job filed under the agent is a job, and a comm thread names its room and the work thread it hands tasks to.
  * pi-host parses the same JSON and reads any other shape as no agent. `test` marks a walk's throwaway agent, whose refine pi-host keeps out of
- * shared skills and rules. `rulesAt: "touch"` makes pi-host load a path-scoped rule file at the first touch of its paths (`AgentRecord.rulesAt`).
+ * shared skills and rules. `rulesAt` "touch" or "before-write" sets when pi-host loads a path-scoped rule file (`AgentRecord.rulesAt`).
  */
 export type AgentRef = (
   | { agent: AgentId; dir: string; role: "work"; comm?: string }
   | { agent: AgentId; dir: string; role: "job" }
   | { agent: AgentId; dir: string; role: "comm"; room: RoomId; work: string }
-) & { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[]; rulesAt?: "touch"; harnessGlobal?: string };
+) & { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[]; rulesAt?: StoredRulesAt; harnessGlobal?: string };
 
 const REF_KEYS = ["agent", "dir", "role", "comm", "room", "work", "test", "corrections", "rulesAt", "harnessGlobal"] as const;
 
@@ -57,12 +57,12 @@ export const sameRef = (a: unknown, b: AgentRef): boolean => {
  * The test flag, overlays, named corrections ledger and global harness store a test agent's refs carry, and the `rulesAt` any agent's refs
  * carry when it is set.
  */
-const testFields = (record: AgentRecord): { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[]; rulesAt?: "touch"; harnessGlobal?: string } => ({
+const testFields = (record: AgentRecord): { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[]; rulesAt?: StoredRulesAt; harnessGlobal?: string } => ({
   ...record.test ? {
     test: true as const, ...record.overlays?.length ? { overlays: record.overlays } : {}, ...record.corrections ? { corrections: record.corrections } : {},
     ...record.refuseHosts?.length ? { refuseHosts: record.refuseHosts } : {}, ...record.harnessGlobal ? { harnessGlobal: record.harnessGlobal } : {},
   } : {},
-  ...record.rulesAt === "touch" ? { rulesAt: "touch" as const } : {},
+  ...record.rulesAt ? { rulesAt: record.rulesAt } : {},
 });
 
 export type HarnessKind = HarnessEntryView["kind"];

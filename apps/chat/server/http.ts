@@ -16,7 +16,7 @@ import { agentConfig, agentJobList, agentRecordOf } from "./agent-config.ts";
 import { agentPromptAnswer, agentPromptOutlineAnswer } from "./agent-prompt.ts";
 import type { Config } from "./config.ts";
 import { EntryExists, EntryMissing, HARNESS_KINDS, memoryPart, type HarnessKind } from "./agent-folder.ts";
-import { AGENT_ROLES, type AgentRecord, type AgentRole, type TakenOver, type WakeOn } from "./agent-store.ts";
+import { AGENT_ROLES, isRulesAt, type AgentRecord, type AgentRole, type TakenOver, type WakeOn } from "./agent-store.ts";
 import { App, MODELS, NotFound } from "./app.ts";
 import { uploadHeaders } from "./files.ts";
 import { LocalImageError, localImageFile, matches, readLocalImage, type LocalImage } from "./local-image.ts";
@@ -400,11 +400,12 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       app.agents.privateToolsSet(record, privateTools);
       return { agent: record.id, privateTools: record.privateTools === true };
     }),
-    // When the agent's threads load a path-scoped rule file (agent-store.ts `rulesAt`): "touch" at the first touch of its paths, "write" at the first write.
+    // When the agent's threads load a path-scoped rule file (agent-store.ts `rulesAt`): "touch" at the first touch of its paths, "before-write"
+    // before the first write or edit tool call under them runs, "write" on the first write's result.
     route("PUT", "/api/agents/:id/rules-at", async (_r, p, _q, body) => {
       const record = folderAgent(p.id!);
       const { rulesAt } = ((await body()) ?? {}) as { rulesAt?: unknown };
-      if (rulesAt !== "touch" && rulesAt !== "write") throw new BadRequest('rulesAt is "touch" to load a scoped rule file at the first touch of its paths, or "write" for the first write.');
+      if (!isRulesAt(rulesAt)) throw new BadRequest('rulesAt is "touch" to load a scoped rule file at the first touch of its paths, "before-write" before the first write or edit tool call under them runs, or "write" on the first write\'s result.');
       app.agents.rulesAtSet(record, rulesAt);
       return { agent: record.id, rulesAt: record.rulesAt ?? "write" };
     }),

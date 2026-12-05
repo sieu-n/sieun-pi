@@ -16,6 +16,13 @@ export type RoomId = string;
 export type { AgentRole };
 /** Every `AgentRole`, which `PUT /api/agents/:id/roles` takes. */
 export const AGENT_ROLES: readonly AgentRole[] = ["platform"];
+/** When an agent's threads load a path-scoped rule file (`AgentRecord.rulesAt`); "write", the default, is stored as no field. */
+export type RulesAt = "write" | "touch" | "before-write";
+export type StoredRulesAt = Exclude<RulesAt, "write">;
+export const RULES_AT: readonly RulesAt[] = ["write", "touch", "before-write"];
+export const isRulesAt = (value: unknown): value is RulesAt => RULES_AT.includes(value as RulesAt);
+/** The field a record and a ref carry for `at`: none for the default. */
+export const storedRulesAt = (at: unknown): { rulesAt?: StoredRulesAt } => at === "touch" || at === "before-write" ? { rulesAt: at } : {};
 
 export interface AgentRecord {
   /** `ag_<slug>`. */
@@ -71,10 +78,11 @@ export interface AgentRecord {
    */
   privateTools?: true;
   /**
-   * The agent's threads load a repo's path-scoped rule file at the first call that touches its paths, a read included, instead of the first
-   * write (pi-host scoped-rules.ts). `PUT /api/agents/:id/rules-at` sets it, or a test agent's create; absent is "write", the default.
+   * When the agent's threads load a repo's path-scoped rule file (pi-host scoped-rules.ts): "touch" at the first call that touches its
+   * paths, a read included, and "before-write" before the first write or edit tool call under its paths runs, instead of on the first
+   * write's result. `PUT /api/agents/:id/rules-at` sets it, or a test agent's create; absent is "write", the default.
    */
-  rulesAt?: "touch";
+  rulesAt?: StoredRulesAt;
 }
 
 /**

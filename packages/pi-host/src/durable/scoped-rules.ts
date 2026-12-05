@@ -9,6 +9,15 @@
  * shows and 7.4M tokens a day over all agents, about $197 a day at Opus cache rates, with no measured effect yet, so it is an agent's
  * setting, off by default, until a test run shows whether it changes what a builder does (c238).
  *
+ * An agent whose ref says `rulesAt: "before-write"` gets the rule before a write or edit tool call runs, since that call names its path in
+ * its arguments (`rulesBeforeWrite`). On 12-05 job 1aa680c1 wrote apps/api-portal outreach.ts in place with the write tool at 09:48:54Z,
+ * got app-api-portal.md, which says to use swap-in.mjs, on that result, and put HEAD back at 09:49:02Z; the portal answered 500 in between
+ * (board step p604). The call is held once: rules.ts answers it with a line and the rule instead of running it, records the rule as held
+ * the way a result does, and the same call sent again runs. The rule reaches the same writers as by default, one round trip earlier; the
+ * round trip costs one more request on the cached context plus the call sent again. A held write keeps its content (`HeldWriteDoc`), so
+ * the resend may name the path with empty content (`resentWrite`). An ipython cell or a shell command keeps the default timing, since its
+ * paths are known only after it ran.
+ *
  * The paths of a call come from two records, with no reading of the cell's or the command's text beyond the paths it names:
  *
  * 1. The paths the call names (claude-rules' `touchedPaths`): a `path` or `file_path` argument, as the read, write and edit tools have, and
@@ -46,7 +55,7 @@ import { defineDoc, ROOT_CONVERSATION_ID, type Harness, type HookApi, type ToolE
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { namedPaths, render, SessionRules, touchedPaths as namedFiles } from "../../../pi-claude-rules/src/core/rules.ts";
+import { namedPaths, render, SessionRules, touchedPaths as namedFiles, type Rule } from "../../../pi-claude-rules/src/core/rules.ts";
 import { cellStart, cellSteps, pathValue } from "../../../sieun-rules/src/kernel-cwd.ts";
 import { threadAgent } from "./agent-profile.ts";
 import { inKept, inside, type Overlay, realOf } from "./fence.ts";
@@ -291,24 +300,116 @@ export async function scopedRules(harness: Harness, call: ToolHookCall, result: 
     const source = swapSource(path);
     return source ? paths.at(source) : path;
   });
-  if (!found.length) return undefined;
+  const loaded = await loadRules(harness, call, api, context, matchedRules(found, ctx, paths));
+  if (!loaded.length) return undefined;
+  return { ...result, diagnostics: [...(result.diagnostics ?? []), ...ruleDiagnostics(loaded)] };
+}
+
+/** The rules whose paths match `found`, read in the checkout copy for a test agent and named by the real path. */
+function matchedRules(found: readonly string[], ctx: Record<string, unknown>, paths: ReturnType<typeof overlayPaths>): Rule[] {
+  if (!found.length) return [];
   const view = typeof ctx.cwd === "string" ? { ...ctx, cwd: paths.at(ctx.cwd) } : ctx;
-  const matched = hostRules().rulesFor(found, view, new Set()).map(rule => ({ ...rule, file: paths.back(rule.file) }));
-  if (!matched.length) return undefined;
+  return hostRules().rulesFor(found, view, new Set()).map(rule => ({ ...rule, file: paths.back(rule.file) }));
+}
+
+const ruleDiagnostics = (rules: readonly Rule[]) => rules.map(rule => ({ severity: "info" as const, code: RULE_DIAGNOSTIC, message: render(rule) }));
+
+/** Records each of `matched` the context does not hold yet as brought by `call`, and returns those; none when it holds them all. */
+async function loadRules(harness: Harness, call: ToolHookCall, api: HookApi, context: Context, matched: readonly Rule[]): Promise<Rule[]> {
+  if (!matched.length) return [];
   const summary = await contextSummary(harness, api.conversationId, context);
-  if (!summary) return undefined;
+  if (!summary) return [];
   const others = (held: readonly HeldRule[]) => keptRules(summary.head?.id, held).filter(rule => rule.call !== call.id);
   const fresh = (kept: readonly HeldRule[]) => matched.filter(rule => !kept.some(other => other.file === rule.file));
-  if (!fresh(others((await api.snapshot(ScopedRulesDoc, api.conversationId, context))?.held ?? [])).length) return undefined;
+  if (!fresh(others((await api.snapshot(ScopedRulesDoc, api.conversationId, context))?.held ?? [])).length) return [];
   const conversation = await harness.conversation(api.conversationId, context);
-  if (!conversation) return undefined;
-  const loaded = await conversation.commit(async tx => {
+  if (!conversation) return [];
+  return conversation.commit(async tx => {
     const doc = await tx.doc(ScopedRulesDoc, api.conversationId);
     const kept = others(doc.held);
     const mine = fresh(kept);
     doc.held = [...kept, ...mine.map(rule => ({ file: rule.file, call: call.id, after: summary.tail }))];
     return mine;
   }, context);
-  if (!loaded.length) return undefined;
-  return { ...result, diagnostics: [...(result.diagnostics ?? []), ...loaded.map(rule => ({ severity: "info" as const, code: RULE_DIAGNOSTIC, message: render(rule) }))] };
+}
+
+/** The tools that name the file they change in a `path` or `file_path` argument, known before the call runs. */
+const WRITE_TOOLS = new Set(["write", "edit"]);
+
+/** A write or edit call an agent with `rulesAt: "before-write"` holds once: the path it names and the rules it brings. */
+export interface HeldCall { path: string; rules: Rule[] }
+
+/** The resolved file a write or edit call names. */
+const targetOf = (call: ToolHookCall, ctx: Record<string, unknown>): string | undefined => {
+  const input = call.arguments ?? {};
+  return hostRules().touched(call.name, { path: input.path, file_path: input.file_path }, ctx)[0];
+};
+
+/**
+ * For an agent with `rulesAt: "before-write"`, the rule files a write or edit call would bring into its context for the first time, recorded
+ * as held by this call before it runs, or undefined to let it run. A held write's content is kept for its resend (`HeldWriteDoc`).
+ */
+export async function rulesBeforeWrite(harness: Harness, call: ToolHookCall, api: HookApi, ctx: Record<string, unknown>, context: Context): Promise<HeldCall | undefined> {
+  if (call.parent || !WRITE_TOOLS.has(call.name)) return undefined;
+  const agent = await threadAgent(api, context);
+  if (agent?.rulesAt !== "before-write" || (api.conversationId === ROOT_CONVERSATION_ID && agent.role === "comm")) return undefined;
+  const target = targetOf(call, ctx);
+  if (!target) return undefined;
+  const paths = overlayPaths(agent.test ? agent.overlays : undefined);
+  const source = swapSource(paths.at(target));
+  const rules = await loadRules(harness, call, api, context, matchedRules([source ? paths.at(source) : paths.at(target)], ctx, paths));
+  if (!rules.length) return undefined;
+  const content = call.arguments?.content;
+  if (call.name === "write" && typeof content === "string" && content) await keepHeldWrite(harness, api, context, target, content);
+  return { path: target, rules };
+}
+
+/** The text a held call's result carries before the rules, which go after it as its diagnostics (`heldResult`). */
+export function heldLine(call: ToolHookCall, held: HeldCall): string {
+  const root = hostRules().rootOf(dirname(held.path));
+  const files = held.rules.map(rule => (root && inside(rule.file, root) ? relative(root, rule.file) : rule.file)).join(" and ");
+  const named = typeof call.arguments?.path === "string" ? call.arguments.path : typeof call.arguments?.file_path === "string" ? call.arguments.file_path : held.path;
+  const resend = call.name === "write" ? ` To skip repeating the content, send write with the same path and content "".` : "";
+  const below = held.rules.length > 1 ? "They are below" : "It is below";
+  return `Held once, not written yet, so you can read ${files}, which covers ${named}. ${below}. Send the same call again and it goes through.${resend}`;
+}
+
+/** The result of a call `rulesBeforeWrite` held: its line, and each rule as a diagnostic, as a result that brings a rule carries it. */
+export const heldResult = (call: ToolHookCall, held: HeldCall): ToolExecutionResult => ({
+  output: [{ type: "text", text: heldLine(call, held) }],
+  isError: true,
+  diagnostics: ruleDiagnostics(held.rules),
+});
+
+/**
+ * The content of the newest write a conversation held, and the call that used it, which a resend that names the same path with empty
+ * content runs with (`resentWrite`), since a write call sent again repeats its whole content.
+ */
+export const HeldWriteDoc = defineDoc<{ write: { path: string; content: string; usedBy?: string } | null }>({
+  kind: "claude-rules.held-write",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({ write: null }),
+  checkpointWhen: () => true,
+});
+
+async function keepHeldWrite(harness: Harness, api: HookApi, context: Context, path: string, content: string): Promise<void> {
+  const conversation = await harness.conversation(api.conversationId, context);
+  await conversation?.commit(async tx => { (await tx.doc(HeldWriteDoc, api.conversationId)).write = { path, content }; }, context);
+}
+
+/**
+ * The arguments a write call with empty content runs with when the conversation's held write names the same path: the held content. The
+ * write is marked used by this call, so a later empty write runs as written, and this call's rerun after a crash gets the same content.
+ */
+export async function resentWrite(harness: Harness, call: ToolHookCall, api: HookApi, ctx: Record<string, unknown>, context: Context): Promise<Record<string, unknown> | undefined> {
+  if (call.parent || call.name !== "write" || call.arguments?.content !== "") return undefined;
+  const held = (await api.snapshot(HeldWriteDoc, api.conversationId, context))?.write;
+  if (!held || (held.usedBy !== undefined && held.usedBy !== call.id) || held.path !== targetOf(call, ctx)) return undefined;
+  const conversation = await harness.conversation(api.conversationId, context);
+  if (!conversation) return undefined;
+  await conversation.commit(async tx => { (await tx.doc(HeldWriteDoc, api.conversationId)).write = { ...held, usedBy: call.id }; }, context);
+  return { ...call.arguments, content: held.content };
 }
