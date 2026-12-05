@@ -122,7 +122,7 @@ const leftOut = (send: Send, recipients: Record<string, Recipient>): boolean =>
 export const templateOf = (subject: string): Template => SUBJECTS.find(([, pattern]) => pattern.test(subject))?.[0] ?? "other";
 
 export interface Send { id: string; at: number; to: string; template: Template; subject: string; lastEvent: string }
-/** The account behind an address: user id, its profiles.is_test, when it was soft-deleted, and when its first Slack workspace still on file was added. */
+/** The account behind an address: user id, its profiles.is_test, when it was soft-deleted (or hard-deleted, from the auth audit log), and when its first Slack workspace still on file was added. */
 export interface Recipient { userId: string; isTest: boolean; deletedAt?: number; firstWorkspaceAt?: number }
 export interface EmailState { at: number; optedOut: string[] }
 export interface Sources { sends?: Send[] | undefined; recipients?: Record<string, Recipient> | undefined; optedOut?: string[] | undefined; errors: string[] }
@@ -313,12 +313,20 @@ async function query<T>(deps: EmailDeps, sql: string): Promise<T[]> {
 export async function readRecipients(deps: EmailDeps, addresses: string[]): Promise<Record<string, Recipient>> {
   const list = JSON.stringify([...new Set(addresses)]);
   if (list.includes("$sg$")) throw new Error("an address holds the SQL quote tag $sg$");
-  const rows = await query<{ address: string; user_id: string | null; profile_email: string | null; is_test: boolean | null; first_ws: string | null }>(deps,
-    `select a.address, u.id user_id, p.email profile_email, p.is_test, (select min(w.created_at) from slack_workspaces w where w.user_id = u.id) first_ws ` +
+  const rows = await query<{ address: string; user_id: string | null; profile_email: string | null; is_test: boolean | null; first_ws: string | null;
+    gone_id: string | null; gone_at: string | null }>(deps,
+    `select a.address, u.id user_id, p.email profile_email, p.is_test, (select min(w.created_at) from slack_workspaces w where w.user_id = u.id) first_ws, ` +
+    `g.gone_id, g.gone_at ` +
     `from (select distinct lower(value) address from jsonb_array_elements_text($sg$${list}$sg$::jsonb)) a ` +
-    `left join auth.users u on lower(u.email) = a.address left join profiles p on p.id = u.id`);
+    `left join auth.users u on lower(u.email) = a.address left join profiles p on p.id = u.id ` +
+    `left join lateral (select e.payload->'traits'->>'user_id' gone_id, to_json(e.created_at)#>>'{}' gone_at from auth.audit_log_entries e ` +
+    `where u.id is null and e.payload->>'action' = 'user_deleted' and lower(e.payload->'traits'->>'user_email') = a.address ` +
+    `order by e.created_at desc limit 1) g on true`);
   const recipients: Record<string, Recipient> = {};
   for (const row of rows) {
+    // A service-role delete removes the auth row, so the audit log is the one place left that shows the account existed. On 12-04 a QA walk's
+    // setup_link went to its sg-qa-onetapvisit account 46 s before the walk deleted it, and read as a send to an address with no account.
+    if (!row.user_id && row.gone_id && row.gone_at) { recipients[row.address] = { userId: row.gone_id, isTest: false, deletedAt: Date.parse(row.gone_at) }; continue; }
     if (!row.user_id) continue;
     const deleted = /^DELETED_([^_]+)_/.exec(row.profile_email ?? "")?.[1];
     recipients[row.address] = { userId: row.user_id, isTest: row.is_test === true, ...(deleted ? { deletedAt: Date.parse(deleted) } : {}),
