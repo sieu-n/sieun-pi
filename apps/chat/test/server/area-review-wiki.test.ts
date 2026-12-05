@@ -258,3 +258,11 @@ test("a page the agent wrote that moved out since its last review, in any job, c
   assert.equal(wired.lights.length, 1, "it moves no light (c133)");
   assert.deepEqual(parseRed(wired)!.rows.map(row => row.kind), ["wiki_tidy", "wiki_moved_cause", "wiki_moved_cause"]);
 });
+
+test("a leftover part with facts to keep names them and their page in its item (c283)", () => {
+  const parts = [{ path: "experiments/f/index.html", leftover_part: "3 · What changed on 10-29", mover: "crawler-guy",
+    keep_facts: { facts: ["a find splits words on spaces", "a quoted phrase matches as one"], page: "apps/crawler-v3/find-text-query.html" } }];
+  const out = leftoverReview({ id: "ag_crawler-guy", slug: "crawler-guy" }, [], new Map([["experiments/f/index.html", 0]]), [], () => true, parts);
+  assert.match(out.flagged.find(flag => flag.kind === "wiki_leftover_part")!.excerpt,
+    /First put on apps\/crawler-v3\/find-text-query\.html each of these facts from it that a reader of that page would miss, starting the page when it does not exist: a find splits words on spaces; a quoted phrase matches as one\.$/);
+});

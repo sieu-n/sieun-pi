@@ -62,7 +62,7 @@ export interface LeftoverFile { path: string; mover?: string; bytes?: number; mo
 export const SAME_BYTES = "delete, the target holds the same bytes";
 
 /** A current page with a part a reader judged a leftover, such as a dated review or one day's numbers (core-wiki.ts `leftover_part`). */
-export interface LeftoverPart { path: string; leftover_part: string; mover?: string; why?: string }
+export interface LeftoverPart { path: string; leftover_part: string; mover?: string; why?: string; keep_facts?: KeepFacts | null }
 
 /**
  * The current pages with a leftover part, from the file's `parts` list, or none when it is missing. Until 12-05 no review read the list:
@@ -193,7 +193,8 @@ export function leftoverReview(agent: { id: string; slug: string }, rows: readon
       ...myParts.map((part): Flag => ({
         kind: "wiki_leftover_part", sig: `${agent.id}:leftover_part:${part.path}`,
         excerpt: `${part.path} is current, but its part "${part.leftover_part.slice(0, 120)}" is a leftover${part.why ? ` (${part.why.replace(/\.$/, "")})` : ""}. ` +
-          `Cut that part from the page in place, and keep what of it a reader of the page would miss.`,
+          `Cut that part from the page in place, and keep what of it a reader of the page would miss.` +
+          (part.keep_facts?.facts?.length ? ` First put on ${part.keep_facts.page} each of these facts from it that a reader of that page would miss, starting the page when it does not exist: ${part.keep_facts.facts.join("; ")}.` : ""),
       })),
     ] : [],
   };

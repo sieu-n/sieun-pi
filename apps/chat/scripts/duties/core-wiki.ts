@@ -212,7 +212,8 @@ export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], pl
       first_seen_leftover: leftover ? (wasLeftover ? before!.first_seen_leftover : at) : null,
       told_at: leftover && wasLeftover ? before!.told_at ?? null : null,
       leftover_part: leftover ? null : one.leftover_part?.trim() || null,
-      keep_facts: leftover && one.keep_facts?.page && one.keep_facts.facts?.length ? one.keep_facts : null,
+      // A current page's leftover part can hold facts no other page has too, so its row keeps them for the part's item.
+      keep_facts: (leftover || one.leftover_part?.trim()) && one.keep_facts?.page && one.keep_facts.facts?.length ? one.keep_facts : null,
       mover: leftover || one.leftover_part?.trim() ? moverOf(writer, one.mover, agents, pageClaimOf(one.path, claims, agents)) : "",
     });
   }

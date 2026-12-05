@@ -245,3 +245,10 @@ test("told_at is the first Area review run that handed the row over, never the m
   assert.equal(withToldAt(ledger([{ ...page, told_at: iso(600) }]), full).rows[0]!.told_at, iso(600), "a handing that fell off the full run list keeps its told_at");
   assert.equal(factsOpen({ told_at: null, keep_facts: { facts: ["f"], page: "apps/a/x.html" } }, new Map([["apps/a/x.html", now]])), true, "a row no review handed keeps its facts open");
 });
+
+test("a current page's leftover part keeps its facts to keep in the ledger (c283)", () => {
+  const facts = { facts: ["a fact"], page: "apps/a/ref.html" };
+  const next = mergeRound(undefined, [{ path: "apps/a/p.html", verdict: "current", kind: "current reference", why: "w.", writer: "agent", leftover_part: "Old run", keep_facts: facts },
+    { path: "apps/a/q.html", verdict: "current", kind: "current reference", why: "w.", writer: "agent", leftover_part: null, keep_facts: facts }], [], [page("apps/a/p.html"), page("apps/a/q.html")], iso(0), "r");
+  assert.deepEqual(next.rows.map(one => [one.path, one.keep_facts]), [["apps/a/p.html", facts], ["apps/a/q.html", null]]);
+});
