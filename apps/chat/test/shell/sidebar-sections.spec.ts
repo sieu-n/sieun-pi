@@ -43,6 +43,16 @@ async function unreadChannel(page: Page): Promise<string> {
   expect((await page.request.post(`/api/c/${room}/read`, { data: { unreadFrom: sent.item.id } })).ok()).toBe(true);
   return room;
 }
+/**
+ * A read channel of this test's own. Other specs post in #general and #pi-cutover at any time, and their members' fixture answers leave
+ * those rows unread, so a folded section would still show them.
+ */
+async function readChannel(page: Page): Promise<{ id: string; name: string }> {
+  const name = `sections-${tag()}`;
+  const id = ((await (await page.request.post("/api/rooms", { data: { kind: "channel", name, members: [] } })).json()) as { id: string }).id;
+  return { id, name };
+}
+const own = (room: { id: string }) => `a[href="#/c/${room.id}"]`;
 const archive = (page: Page, room: string) => page.request.patch(`/api/rooms/${room}`, { data: { archived: true } });
 
 async function sectionMenu(page: Page, name: string, item: string) {
@@ -63,6 +73,11 @@ const channel = (page: Page, name: string) => sidebar(page).locator(link(name));
 async function rowMenu(page: Page, name: string) {
   await channel(page, name).hover();
   await sidebar(page).getByRole("button", { name: `${name} options` }).click();
+}
+
+async function ownMenu(page: Page, room: { id: string; name: string }) {
+  await sidebar(page).locator(own(room)).hover();
+  await sidebar(page).getByRole("button", { name: `${room.name} options` }).click();
 }
 
 async function nameSection(page: Page, title: string, name: string) {
@@ -87,6 +102,7 @@ test.beforeEach(async ({ page }) => {
 test("a section takes channels by menu and drag, renames, folds to its open and unread rows with the built-in sections, survives a reload and gives its channels back", async ({ page }) => {
   test.slow();
   const unread = await unreadChannel(page);
+  const [first, second] = [await readChannel(page), await readChannel(page)];
   await block(page, "channels").getByRole("heading", { name: "Channels" }).hover();
   await sidebar(page).getByRole("button", { name: "Channels options" }).click();
   await page.getByRole("menuitem", { name: "New section" }).click();
@@ -101,15 +117,15 @@ test("a section takes channels by menu and drag, renames, folds to its open and 
   await nameSection(page, "New section", "Projects");
   await expect(section(page, "Projects")).toBeVisible();
 
-  await rowMenu(page, "general");
+  await ownMenu(page, first);
   await page.getByRole("menuitem", { name: "Move to" }).click();
   await page.getByRole("menuitem", { name: "Projects" }).click();
   await expect(page.getByRole("menu")).toHaveCount(0);
-  await expect(section(page, "Projects").locator(link("general"))).toBeVisible();
+  await expect(section(page, "Projects").locator(own(first))).toBeVisible();
 
-  await drag(page, channel(page, "pi-cutover"), section(page, "Projects").getByRole("heading", { name: "Projects" }));
-  await expect(section(page, "Projects").locator(link("pi-cutover"))).toBeVisible();
-  for (const name of ["general", "pi-cutover"]) await expect(block(page, "channels").locator(link(name))).toHaveCount(0);
+  await drag(page, sidebar(page).locator(own(second)), section(page, "Projects").getByRole("heading", { name: "Projects" }));
+  await expect(section(page, "Projects").locator(own(second))).toBeVisible();
+  for (const room of [first, second]) await expect(block(page, "channels").locator(own(room))).toHaveCount(0);
 
   await section(page, "Projects").getByRole("heading", { name: "Projects" }).hover();
   await sidebar(page).getByRole("button", { name: "Projects options" }).click();
@@ -134,7 +150,7 @@ test("a section takes channels by menu and drag, renames, folds to its open and 
   }
   const readWork = section(page, "Work").locator("a:not([data-unread])");
   await expect(readWork).toHaveCount(0);
-  await expect(section(page, "Work").locator(link("general"))).toHaveCount(0);
+  await expect(section(page, "Work").locator(own(first))).toHaveCount(0);
   const dms = sidebar(page).locator('[data-section="dms"] a[href^="#/c/dm_"]:not([data-unread])');
   await expect(dms).toHaveCount(1);
   await expect(dms).toHaveAttribute("href", "#/c/dm_vent");
@@ -149,8 +165,8 @@ test("a section takes channels by menu and drag, renames, folds to its open and 
   await expect(dms).toHaveCount(1);
   await expect(unreadRow).toBeVisible();
 
-  await page.goto("/#/c/ch_general");
-  await expect(section(page, "Work").locator(link("general"))).toHaveAttribute("aria-current", "page", { timeout: 15_000 });
+  await page.goto(`/#/c/${first.id}`);
+  await expect(section(page, "Work").locator(own(first))).toHaveAttribute("aria-current", "page", { timeout: 15_000 });
   await expect(readWork).toHaveCount(1);
 
   await section(page, "Work").getByRole("heading", { name: "Work" }).hover();
@@ -161,9 +177,8 @@ test("a section takes channels by menu and drag, renames, folds to its open and 
   await confirm.getByRole("button", { name: "Delete section" }).click();
   await expect(section(page, "Work")).toHaveCount(0);
   await fold(page, "Channels").click();
-  await expect(block(page, "channels").locator(link("general"))).toBeVisible();
-  await expect(block(page, "channels").locator(link("pi-cutover"))).toBeVisible();
-  await archive(page, unread);
+  for (const room of [first, second]) await expect(block(page, "channels").locator(own(room))).toBeVisible();
+  for (const room of [unread, first.id, second.id]) await archive(page, room);
 });
 
 test("the row's context menu renames the channel, makes a section for it, refuses a duplicate name and deletes an empty section at once", async ({ page }) => {
@@ -298,14 +313,17 @@ test("every row's menu copies its link and offers Mark as read only when unread,
   await channel(page, "vent").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Open agent" }).click();
   await expect(page).toHaveURL(/#\/agents\/ag_vent/);
-  await page.goto("/#/c/ch_general");
-  await expect(channel(page, "general")).not.toHaveAttribute("data-unread", /.*/, { timeout: 15_000 });
+  const read = await readChannel(page);
+  await page.goto(`/#/c/${read.id}`);
+  await expect(sidebar(page).locator(own(read))).toHaveAttribute("aria-current", "page", { timeout: 15_000 });
+  await expect(sidebar(page).locator(own(read))).not.toHaveAttribute("data-unread", /.*/);
 
-  await rowMenu(page, "general");
+  await ownMenu(page, read);
   await expect(page.getByRole("menuitem", { name: "Mark as read" })).toBeDisabled();
   await page.getByRole("menuitem", { name: "Move to" }).click();
   await expect(page.getByRole("menuitem", { name: "Channels", exact: true })).toHaveCount(0);
   await expect(page.getByRole("menuitem", { name: "New section…" })).toBeVisible();
+  await archive(page, read.id);
 });
 
 test("a section's Add channel checks existing channels in and out of it and makes a new channel in it that stays there after a reload", async ({ page }) => {
