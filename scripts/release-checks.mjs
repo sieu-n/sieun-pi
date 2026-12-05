@@ -117,11 +117,14 @@ function failure({ name, status, output, parse, cwd, tree, repo, range, scope })
 /**
  * Runs one check with its output passed through to stderr. A failure rejects with CheckFailed, whose message lists each failing file as a
  * path of `repo` (the check runs in `cwd`, inside the folder `tree` that holds the commit) with the commit of `range` that last changed it.
- * `scope` names the repo paths the check reads, for the commits to list when a failing file did not change itself.
+ * `scope` names the repo paths the check reads, for the commits to list when a failing file did not change itself. The child gets no
+ * NODE_TEST_CONTEXT: a check started inside a node test file under process isolation inherits it, and a `node --test` child then
+ * reports to that file's runner and exits 0 over a failing test, so 4 cases of release-checks.test.mjs failed in a multi-file run (12-05).
  */
-export function check({ name, command, args, cwd, env, parse, tree, repo, range, scope }) {
+export function check({ name, command, args, cwd, env = process.env, parse, tree, repo, range, scope }) {
   process.stderr.write(`${name}: ${command} ${args.join(" ")} (in ${cwd})\n`);
-  const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+  const { NODE_TEST_CONTEXT: _context, ...clean } = env;
+  const child = spawn(command, args, { cwd, env: clean, stdio: ["ignore", "pipe", "pipe"] });
   const stop = () => child.kill("SIGTERM");
   process.once("exit", stop);
   let output = "";

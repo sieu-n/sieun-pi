@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 // The send rule is the trigger here; these tests cover how commands are found in bash and ipython calls.
 const root = realpathSync(mkdtempSync(join(tmpdir(), "global-rules-guard-")));
 const home = join(root, "home");
 mkdirSync(join(home, ".prime/agent"), { recursive: true });
-const saved = { HOME: process.env.HOME, GLOBAL_RULES_LOG: process.env.GLOBAL_RULES_LOG };
+// The send log too: a job's unit carries AGENT_CHAT_DATA_DIR, which sendLogPath prefers to GLOBAL_RULES_LOG, so these refusals went to
+// the live browser-chat-pi/sends.jsonl from a pi-host release's test stage (12-05).
+const saved = { HOME: process.env.HOME, GLOBAL_RULES_LOG: process.env.GLOBAL_RULES_LOG, GLOBAL_RULES_SEND_LOG: process.env.GLOBAL_RULES_SEND_LOG };
 process.env.HOME = home;
 process.env.GLOBAL_RULES_LOG = join(root, "global-rules.log");
+process.env.GLOBAL_RULES_SEND_LOG = join(root, "sends.jsonl");
 const guard = await import("../packages/sieun-rules/src/guard.ts");
 test.after(() => {
   for (const [key, value] of Object.entries(saved)) {
@@ -22,7 +25,10 @@ test.after(() => {
 });
 
 const BAD = "curl -sS -X POST https://acme.zendesk.com/api/v2/tickets/1.json -d x";
-const REPO = fileURLToPath(new URL("..", import.meta.url));
+// A sieun-pi checkout by its origin, since the tests also run from a pi-host release folder, which is no git checkout.
+const REPO = join(root, "sieun-pi");
+execFileSync("git", ["init", "-q", REPO]);
+execFileSync("git", ["-C", REPO, "remote", "add", "origin", "https://github.com/sieu-n/sieun-pi.git"]);
 const event = (toolName, text) => ({ type: "tool_call", toolCallId: "t", toolName, input: toolName === "bash" ? { command: text } : { code: text } });
 const call = (toolName, text, ctx = { cwd: root }) => guard.onToolCall(event(toolName, text), ctx);
 

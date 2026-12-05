@@ -1,11 +1,11 @@
-// scripts/pi-host-release-tests.mjs on temp git repos: which pi-rlm Python test files a range picks, and a red Python file in test-reds-named.json.
+// scripts/pi-host-release-tests.mjs on temp git repos: which pi-rlm Python and sieun-rules test files a range picks, and red files in test-reds.json.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { pythonTests } from "../scripts/pi-host-release-tests.mjs";
+import { pythonTests, rulesTests } from "../scripts/pi-host-release-tests.mjs";
 import { liveLine } from "../scripts/release-checks.mjs";
 
 const dirs = [];
@@ -46,6 +46,31 @@ test("a range picks a changed Python test file, the test files that import it or
   assert.deepEqual(pythonTests(dir, dir, other, src), all);
   assert.deepEqual(pythonTests(dir, dir, src, lock), all);
   assert.deepEqual(pythonTests(dir, dir, null, lock), []);
+});
+
+test("a range picks every sieun-rules test file on a change under packages/sieun-rules, and a changed one with the files in tests/ that import it", () => {
+  const { dir, commit } = repo();
+  const R = "packages/sieun-rules";
+  const first = commit({ [`${R}/src/guard.ts`]: "export const g = 1;\n", [`${R}/README.md`]: "guards\n", [`${R}/test/a.test.ts`]: "import \"../src/guard.ts\";\n",
+    "tests/global-rules-a.test.mjs": 'await import("../packages/sieun-rules/src/guard.ts");\n', "tests/test_kernel_a.py": 'GUARD = REPO / "packages" / "sieun-rules" / "src"\nX = 1\n',
+    "tests/test_kernel_b.py": "from test_kernel_a import X\n# packages/sieun-rules/src/kernel-guard.py\n", "tests/test_other.py": "from test_kernel_a import X\n",
+    "tests/other.test.mjs": "export {};\n", "tests/helper.mjs": "// packages/sieun-rules/src/guard.ts\n", "packages/pi-host/src/x.ts": "export const x = 1;\n" }, "first");
+  const host = commit({ "packages/pi-host/src/x.ts": "export const x = 2;\n" }, "pi-host only");
+  const kernelA = commit({ "tests/test_kernel_a.py": 'GUARD = REPO / "packages" / "sieun-rules" / "src"\nX = 2\n' }, "test_kernel_a changes");
+  const mjs = commit({ "tests/global-rules-a.test.mjs": 'await import("../packages/sieun-rules/src/guard.ts");\n// two\n' }, "global-rules-a changes");
+  const own = commit({ [`${R}/test/a.test.ts`]: "import \"../src/guard.ts\";\n// two\n" }, "a.test.ts changes");
+  const other = commit({ "tests/other.test.mjs": "export {};\n// two\n", "tests/helper.mjs": "// packages/sieun-rules/src/guard.ts, two\n" }, "files that are no sieun-rules test change");
+  const readme = commit({ [`${R}/README.md`]: "guards, two\n" }, "README changes");
+  const src = commit({ [`${R}/src/guard.ts`]: "export const g = 2;\n" }, "guard.ts changes");
+  const all = [`../sieun-rules/test/a.test.ts`, "../../tests/global-rules-a.test.mjs", "../../tests/test_kernel_a.py", "../../tests/test_kernel_b.py"];
+  assert.deepEqual(rulesTests(dir, dir, first, host), []);
+  assert.deepEqual(rulesTests(dir, dir, host, kernelA), all.slice(2));
+  assert.deepEqual(rulesTests(dir, dir, kernelA, mjs), all.slice(1, 2));
+  assert.deepEqual(rulesTests(dir, dir, mjs, own), all.slice(0, 1));
+  assert.deepEqual(rulesTests(dir, dir, own, other), []);
+  assert.deepEqual(rulesTests(dir, dir, other, readme), all);
+  assert.deepEqual(rulesTests(dir, dir, readme, src), all);
+  assert.deepEqual(rulesTests(dir, dir, null, src), []);
 });
 
 /** The --import flags of this process, so a child node runs the same loaders (a test loader hook among them). */
@@ -100,7 +125,45 @@ test("a named red Python test file reaches test-reds-named.json and the live lin
   assert.ok(ran.stderr.includes(`is live, with 1 red test file(s) and 0 that flaked: ${PY}/test/test_red.py red from this range\n`), ran.stderr);
 });
 
-test("--tests refuses a path that is no pi-host or pi-rlm test file", () => {
+const ROOT_RED_MJS = 'import { readFileSync } from "node:fs";\nimport { test } from "node:test";\n' +
+  'test("reads the guard from the tree root", () => { readFileSync("packages/sieun-rules/src/guard.ts"); });\ntest("fails on purpose", () => { throw new Error("red"); });\n';
+const ROOT_GREEN_MJS = 'import { readFileSync } from "node:fs";\nimport { test } from "node:test";\ntest("reads packages/sieun-rules/src/guard.ts", () => { readFileSync("packages/sieun-rules/src/guard.ts"); });\n';
+const ROOT_RED_PY = 'import unittest\nfrom pathlib import Path\nGUARD = Path("packages") / "sieun-rules" / "src" / "guard.ts"\nclass Red(unittest.TestCase):\n' +
+  '    def test_reads_guard(self):\n        GUARD.read_text()\n    def test_fails(self):\n        self.assertEqual(1, 2)\n';
+
+test("a range that changes packages/sieun-rules runs the files in tests/ from the tree root, and their reds reach test-reds.json and the live line", () => {
+  const { dir, git, commit } = repo();
+  writeFileSync(join(dir, "pyproject.toml"), PYPROJECT);
+  execFileSync("uv", ["lock", "--offline", "--python", "3.11", "--project", dir], { stdio: "ignore" });
+  const first = commit({ "packages/sieun-rules/src/guard.ts": "export const g = 1;\n", "packages/pi-host/src/x.ts": "export const x = 1;\n",
+    "tests/global-rules-red.test.mjs": ROOT_RED_MJS, "tests/global-rules-green.test.mjs": ROOT_GREEN_MJS, "tests/test_kernel_red.py": ROOT_RED_PY }, "first");
+  const sha = commit({ "packages/sieun-rules/src/guard.ts": "export const g = 2;\n" }, "guard.ts changes");
+  writeFileSync(join(dir, "release.json"), JSON.stringify({ sha }));
+  const before = mkdtempSync(join(tmpdir(), "pi-host-release-tests-before-"));
+  dirs.push(before);
+  writeFileSync(join(before, "release.json"), JSON.stringify({ sha: first }));
+  const journal = join(before, "journal/last.jsonl");
+  const script = `const { testsAfter } = await import(${JSON.stringify(SCRIPT.href)});\n` +
+    `console.log(JSON.stringify(await testsAfter(${JSON.stringify(dir)}, ${JSON.stringify(dir)}, ${JSON.stringify(before)}, ${JSON.stringify(journal)})));\n`;
+  const ran = spawnSync(process.execPath, [...IMPORTS, "--input-type=module", "-e", script], { encoding: "utf8" });
+  assert.equal(ran.status, 0, ran.stderr);
+  const reds = JSON.parse(ran.stdout.trim().split("\n").at(-1));
+  const files = ["tests/global-rules-green.test.mjs", "tests/global-rules-red.test.mjs", "tests/test_kernel_red.py"];
+  assert.deepEqual(reds.files, files);
+  const short = sha.slice(0, 7);
+  assert.deepEqual(reds.failedAlone.map(({ load: _load, ...red }) => red), [
+    { file: files[1], test: "fails on purpose", testLastChangedBy: null, testLastSubject: null, importsChangedBy: [], since: "range" },
+    { file: files[2], test: "Red.test_fails", testLastChangedBy: null, testLastSubject: null, importsChangedBy: [short], since: "range" }]);
+  assert.deepEqual([reds.passedAlone, reds.flaked], [[], []]);
+  const written = JSON.parse(readFileSync(join(dir, "test-reds.json"), "utf8"));
+  assert.deepEqual([written.done, written.range, written.failedAlone], [true, `${first.slice(0, 7)}..${short}`, reds.failedAlone]);
+  assert.equal(JSON.parse(readFileSync(journal, "utf8").trim()).sha, sha);
+  assert.match(ran.stderr, /test_reads_guard \(test_kernel_red\.Red\.test_reads_guard\) \.\.\. ok/);
+  assert.ok(ran.stderr.includes(`is live, with 2 red test file(s) and 0 that flaked: ${files[1]} red from this range, ${files[2]} red from this range\n`), ran.stderr);
+  assert.equal(git("status", "--porcelain", "--untracked-files=all").split("\n").filter(line => !/release\.json|test-reds\.json/.test(line)).join(""), "", "the run writes nothing else into the tree");
+});
+
+test("--tests refuses a path that is no pi-host, pi-rlm or sieun-rules test file", () => {
   const ran = spawnSync(process.execPath, [...IMPORTS, SCRIPT.pathname, "--release", tmpdir(), "--before", tmpdir(), "--tests", `${PY}/src/rlm/bash.py`], { encoding: "utf8" });
   assert.match(ran.stderr, /--tests takes repo paths of test files/);
 });

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 // The owner's ok on a For you todo lets one outside send through; anything less keeps the block.
@@ -24,7 +24,10 @@ test.after(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-const REPO = fileURLToPath(new URL("..", import.meta.url));
+// A sieun-pi checkout by its origin, since the tests also run from a pi-host release folder, which is no git checkout.
+const REPO = join(root, "sieun-pi");
+execFileSync("git", ["init", "-q", REPO]);
+execFileSync("git", ["-C", REPO, "remote", "add", "origin", "https://github.com/sieu-n/sieun-pi.git"]);
 const CHAT = "01a00000-0000-7000-8000-0000000000c3";
 const at = "2026-10-10T00:00:00.000Z";
 const todo = (id, extra) => ({ id, text: "Send this reply to support@vendor.example?", choices: ["Send it", "Not yet"], from: "agent", at, ...extra });

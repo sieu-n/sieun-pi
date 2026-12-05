@@ -37,7 +37,9 @@ const ROOTS = ["packages", "legacy/prime/user-history/src", "apps/chat/server", 
 const TEST = /^packages\/pi-host\/test\/.+\.test\.ts$/;
 const PYTHON = "packages/pi-rlm/python";
 const PYTHON_ENV = ["PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "VIRTUAL_ENV"];
-const NAMED = /^packages\/pi-host\/test\/.+\.test\.ts$|^packages\/pi-rlm\/python\/test\/test_\w+\.py$/;
+const RULES = "packages/sieun-rules";
+const ROOT_TEST = /^(?:[\w.-]+\.test\.mjs|test_\w+\.py)$/;
+const NAMED = /^packages\/pi-host\/test\/.+\.test\.ts$|^packages\/pi-rlm\/python\/test\/test_\w+\.py$|^packages\/sieun-rules\/test\/[^/]+\.test\.ts$|^tests\/(?:[\w.-]+\.test\.mjs|test_\w+\.py)$/;
 
 /**
  * The pi-rlm Python test files that the range `from`..`to` reaches, as paths from packages/pi-host: a changed test file, each test file
@@ -79,6 +81,48 @@ export function pythonRunner(root) {
     } };
 }
 
+/**
+ * The test files of the guards in packages/sieun-rules that the range `from`..`to` reaches, as paths from packages/pi-host. They are the
+ * test files in packages/sieun-rules/test and each test file in tests/ whose text holds "sieun-rules", 42 of 88 on 12-05, in whatever form
+ * it names the folder (test_kernel_send_guard.py builds `REPO / "packages" / "sieun-rules" / "src"`). A range that changes any other file under
+ * packages/sieun-rules runs every one, and otherwise each that changed runs with the files in tests/ that import it by name
+ * (test_kernel_cpu_burner.py imports test_kernel_send_guard.py). The guards ship in each pi-host release and judge every tool call and
+ * kernel cell, and release-56c48db, whose range af1e126..56c48db changed cpu-burner.ts, guard.ts, kernel-guard.py and send-check.ts, ran
+ * none of them, since `changedTests` picks pi-host's own tests only.
+ */
+export function rulesTests(repo, tree, from, to) {
+  if (!from) return [];
+  const list = dir => existsSync(join(tree, dir)) ? readdirSync(join(tree, dir)).sort() : [];
+  const text = path => readFileSync(join(tree, path), "utf8");
+  const all = [...list(`${RULES}/test`).filter(name => name.endsWith(".test.ts")).map(name => `${RULES}/test/${name}`),
+    ...list("tests").filter(name => ROOT_TEST.test(name)).map(name => `tests/${name}`).filter(path => text(path).includes("sieun-rules"))];
+  const changed = changedIn(repo, from, to, ".");
+  const hit = changed.some(path => path.startsWith(`${RULES}/`) && !all.includes(path)) ? all : all.filter(path => changed.includes(path));
+  const reaches = path => hit.includes(path) || hit.some(each => each.endsWith(".py") && new RegExp(`^\\s*(?:from|import) ${basename(each, ".py")}\\b`, "m").test(text(path)));
+  return all.filter(reaches).map(path => relative("packages/pi-host", path));
+}
+
+/**
+ * How a test file in tests/ runs: from the tree's root, as scripts/check.mjs runs it, since global-rules-guard.test.mjs and
+ * test_kernel_node.py read paths such as packages/sieun-rules/src from the working directory. The node files run in one node test runner
+ * process, whose report names each file from the tree root, so `parse` names it from packages/pi-host, the stage's `cwd` in either tree.
+ * Each Python file runs alone with unittest
+ * discover in Python 3.11, the one the kernel runs kernel-guard.py in, from the tree's own uv.lock, in a venv of each tree's own under
+ * `root`, with PYTHON_ENV dropped as in `pythonRunner`.
+ */
+export function rootRunners(root) {
+  const venvs = new Map();
+  const node = { test: /^\.\.\/\.\.\/tests\/[^/]+\.test\.mjs$/, parse: output => parsers.nodeTest(output).map(red => ({ ...red, file: join("../..", red.file) })),
+    command: (files, { cwd, tree }) => ["env", "-C", tree, "node", "--test", "--test-force-exit", "--test-concurrency=16", ...(files.length === 1 ? ["--test-isolation=none"] : []), ...files.map(file => resolve(cwd, file))] };
+  const python = { test: /^\.\.\/\.\.\/tests\/test_\w+\.py$/, each: true, parse: parsers.unittest, imports: () => [`${RULES}/src`, "tests", "pyproject.toml", "uv.lock"],
+    command([file], { tree }) {
+      if (!venvs.has(tree)) venvs.set(tree, join(root, `root-venv${venvs.size}`));
+      return ["env", ...PYTHON_ENV.flatMap(name => ["-u", name]), `UV_PROJECT_ENVIRONMENT=${venvs.get(tree)}`, "uv", "run", "--directory", tree, "--locked", "--python", "3.11",
+        "python", "-B", "-m", "unittest", "discover", "-v", "-s", "tests", "-p", basename(file)];
+    } };
+  return [node, python];
+}
+
 const shaOf = release => { try { return JSON.parse(readFileSync(join(release, "release.json"), "utf8")).sha; } catch { return undefined; } };
 
 /**
@@ -101,11 +145,11 @@ function testEnv(root) {
 function changedTestRun(repo, tree, before, sha, root, named) {
   const beforeSha = before && shaOf(before);
   const baseline = beforeSha ? { tree: before, cwd: join(before, "packages/pi-host"), sha: beforeSha } : undefined;
-  const common = { cwd: join(tree, "packages/pi-host"), env: testEnv(root), tree, repo, scope: ["packages", "legacy/prime/user-history/src"], baseline, runners: [NODE_TESTS, pythonRunner(root)] };
+  const common = { cwd: join(tree, "packages/pi-host"), env: testEnv(root), tree, repo, scope: ["packages", "legacy/prime/user-history/src"], baseline, runners: [NODE_TESTS, ...rootRunners(root), pythonRunner(root)] };
   if (named) return namedTestRun(common, named, "packages/pi-host", NAMED, sha);
   const from = baseOf(repo, beforeSha, sha);
   const range = rangeOf(from, sha);
-  const tests = [...changedTests(repo, tree, ".", from, sha, ROOTS, TEST).map(test => relative("packages/pi-host", test)), ...pythonTests(repo, tree, from, sha)];
+  const tests = [...changedTests(repo, tree, ".", from, sha, ROOTS, TEST).map(test => relative("packages/pi-host", test)), ...pythonTests(repo, tree, from, sha), ...rulesTests(repo, tree, from, sha)];
   return { ...common, name: `pi-host tests of the files changed in ${range}`, tests, range };
 }
 

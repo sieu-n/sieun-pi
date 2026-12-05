@@ -64,7 +64,8 @@ class KernelGit(unittest.TestCase):
         return subprocess.run(["git", *args], env=self.env, cwd=self.repo, capture_output=True, text=True, timeout=30)
 
     def test_the_wrapper_comes_first_on_path_and_names_the_real_git(self) -> None:
-        self.assertEqual(self.env["PATH"].split(os.pathsep)[0], str(GIT_DIR))
+        # The prelude names a pi-host release folder through current (release-path.py), so compare the folders, not their names.
+        self.assertEqual(os.path.realpath(self.env["PATH"].split(os.pathsep)[0]), os.path.realpath(GIT_DIR))
         self.assertEqual(self.env["SIEUN_RULES_REAL_GIT"], self.real)
         self.assertEqual(loaded(self.env)["PATH"], self.env["PATH"])
 

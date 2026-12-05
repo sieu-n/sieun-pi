@@ -572,7 +572,8 @@ class ChildProcesses(KernelGuardBase):
 
     def test_install_puts_the_child_guard_on_pythonpath(self):
         out = self.run_cells("pass\n")
-        self.assertIn(str(CHILD_DIR), out["pythonpath"].split(os.pathsep))
+        # The guard names a pi-host release folder through current (release-path.py), so compare the folders, not their names.
+        self.assertIn(os.path.realpath(CHILD_DIR), [os.path.realpath(path) for path in out["pythonpath"].split(os.pathsep)])
 
     def test_install_leaves_httpx_unimported_and_the_node_compile_cache_to_the_check(self):
         # 10-18: importing httpx at install cost every child Python 0.15 CPU s. NODE_COMPILE_CACHE set for every node child of a kernel grew

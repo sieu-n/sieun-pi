@@ -12,6 +12,10 @@ dependencies = [
   "wiki",
 ]
 
+[dependency-groups]
+# tests/test_kernel_platform_guard.py checks the guard refuses a read through requests, which the kernel has.
+dev = ["requests"]
+
 [tool.uv]
 package = false
 
