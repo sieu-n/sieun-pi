@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { fakeLive } from "../fake-live";
 import { liveHello, open, tag, timingLines, VENT } from "./helpers";
 
 /**
@@ -20,9 +21,10 @@ declare global {
 /**
  * Keeps the page's own lane empty, so the test's calls are the only ones in it. The fixture is shared: with the live socket open, the hello
  * makes the page read ahead every room and board the other specs made (about 200 reads, 2 at once, 14 s at box load 250 on 11-23) and
- * read Later again, and those reads sat ahead of the test's in the lane. With no hello the page reads only what the open room shows.
+ * read Later again, and those reads sat ahead of the test's in the lane. With no hello the page reads only what the open room shows. The
+ * page's sockets never open (fake-live.ts `shut`): a routed socket that opened and never answered got dropped at each ping.
  */
-const noSocket = (page: Page) => page.routeWebSocket(/\/api\/live/, () => {});
+const noSocket = async (page: Page): Promise<void> => void (await fakeLive(page, { shut: true }));
 
 async function lane(page: Page): Promise<void> {
   await noSocket(page);
