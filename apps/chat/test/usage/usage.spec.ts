@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fromColumns } from "../../web/src/lib/api/shared/usage-columns.ts";
+import { fakeLive } from "../fake-live.ts";
 
 type Kind = "input" | "output" | "cacheRead" | "cacheWrite";
 type Row = { thread: string; threadName: string; host: string; client?: string; agent?: string; model: string; turns: number; unpriced?: number; tokens: Record<Kind, number>; cost: Record<Kind | "total", number> };
@@ -356,11 +357,10 @@ test("each pool provider shows its accounts with their 5h and week meters", asyn
 });
 
 /**
- * Keeps the live socket silent, so the page reads the pool only over HTTP: a read at the socket's open goes over it (kept.svelte.ts
- * `readOverSocket`). The page drops a socket that answers no ping and opens a new one (live.svelte.ts `QUIET_MS`, `PONG_WITHIN_MS`), so an
- * open pool panel reads /api/pool again over HTTP every 4 to 5 s (the trace in ~/work/chat-specs-red/specs-red-usage-usage/notes.md).
+ * Keeps the live socket shut, so the page reads the pool only over HTTP: a read at the socket's open goes over it (kept.svelte.ts
+ * `readOverSocket`). A shut socket never opens (test/fake-live.ts), so the page reads /api/pool over HTTP at each visit and each poll.
  */
-const noSocket = (page: Page) => page.routeWebSocket(/\/api\/live/, () => {});
+const noSocket = (page: Page) => fakeLive(page, { shut: true });
 const isPool = (url: URL): boolean => url.pathname === "/api/pool";
 const poolCard = (page: Page) => page.locator('[data-testid="pool-anthropic"], [data-testid="pool-openai-codex"]').first();
 
@@ -370,8 +370,8 @@ test("a visit draws the pool the last visit read at once, names its time while i
   let release = () => {};
   let held: Promise<void> | undefined;
   let answered = 0;
-  // One route for the whole test, as the page reads the pool every few seconds (`noSocket`): a read between a swap of routes and the reload
-  // stored the server's own time, and the reload drew the pool with no time named.
+  // One route for the whole test, as the page reads the pool again on its own: a read between a swap of routes and the reload stored the
+  // server's own time, and the reload drew the pool with no time named.
   await page.route(isPool, async route => {
     try {
       if (!held) {
