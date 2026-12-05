@@ -1,6 +1,7 @@
 import { expect, type APIRequestContext, type Locator, type Page, type Route } from "@playwright/test";
 import type { AccountLogin, AccountsView, PoolAccount, PoolProvider, UsageRefresh } from "../../web/src/lib/api/shared/types.ts";
 import { accountState, type AccountState } from "../../web/src/pages/accounts/model.ts";
+import { fakeLive } from "../fake-live.ts";
 
 export type { AccountLogin, AccountsView, PoolAccount, PoolProvider, UsageRefresh };
 export type ProviderId = PoolProvider["provider"];
@@ -89,7 +90,7 @@ export const dialog = (page: Page): Locator => page.getByRole("dialog");
 /** Waits for the account action POST that `act` sends and returns its body and answer. */
 export async function postedAction<T = Record<string, unknown>, A = AccountsView>(page: Page, path: string, act: () => Promise<void>): Promise<{ body: T; status: number; answer: A }> {
   const [response] = await Promise.all([
-    page.waitForResponse(answer => new URL(answer.url()).pathname === path && answer.request().method() === "POST", { timeout: 15_000 }),
+    page.waitForResponse(answer => new URL(answer.url()).pathname === path && answer.request().method() === "POST"),
     act(),
   ]);
   return { body: JSON.parse(response.request().postData() ?? "{}") as T, status: response.status(), answer: (await response.json()) as A };
@@ -103,12 +104,7 @@ export async function serveView(page: Page, view: AccountsView | ((url: URL) => 
   };
   await page.route(url => url.pathname === "/api/accounts" || url.pathname === "/api/pool", answer);
   // The server's accounts events carry views of the live fake, which the actions spec changes, so a fixed pool hears none of them.
-  await page.routeWebSocket(/\/api\/live/, ws => {
-    const server = ws.connectToServer();
-    server.onMessage(message => {
-      if (!String(message).startsWith('{"type":"accounts"')) ws.send(message);
-    });
-  });
+  await fakeLive(page, { fromServer: text => (text.startsWith('{"type":"accounts"') ? null : text) });
   await hideOtherRuns(page);
 }
 
