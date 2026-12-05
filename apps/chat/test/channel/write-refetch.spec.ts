@@ -20,6 +20,18 @@ declare global {
  */
 const noSocket = (page: Page) => fakeLive(page, { shut: true });
 
+/**
+ * Waits until the open's own calls ended (client.ts `afterOwnCalls`), so the lane the test fills holds only its reads. networkidle also
+ * waited for every page module the cold dev server compiles, which at load 250 and more took past the test's 30 s on a fresh run (12-05).
+ */
+async function ownCallsDone(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const client = "/src/lib/api/client.ts";
+    const { afterOwnCalls } = await import(/* @vite-ignore */ client);
+    await new Promise<void>((resolve) => afterOwnCalls(resolve));
+  });
+}
+
 /** Holds every request to a path matching `match` until the returned function runs, and lists the ones that went out. */
 async function hold(page: Page, match: RegExp): Promise<{ sent: string[]; release: () => void }> {
   const sent: string[] = [];
@@ -55,7 +67,7 @@ test("the member list after Add reads at once while reads ahead and the page's r
   const room = (await (await page.request.post("/api/rooms", { data: { kind: "channel", name: `refetch-${t}`, members: [], test: true } })).json()) as { id: string; name: string };
   await noSocket(page);
   await open(page, `#/c/${room.id}`);
-  await page.waitForLoadState("networkidle");
+  await ownCallsDone(page);
   const count = page.getByTestId("channel-members");
   await expect(count).toHaveAttribute("aria-label", "Members, 1 member");
   await count.click();
@@ -84,7 +96,7 @@ test("the member list after Add reads at once while reads ahead and the page's r
 test("a kept panel's read asked as his write answered leaves at once and does not take a read sent before the write", async ({ page }) => {
   await noSocket(page);
   await open(page, "#/c/ch_general");
-  await page.waitForLoadState("networkidle");
+  await ownCallsDone(page);
   // The panel's first read stays held; any later read of it passes.
   const panel: string[] = [];
   let releasePanel = (): void => undefined;
