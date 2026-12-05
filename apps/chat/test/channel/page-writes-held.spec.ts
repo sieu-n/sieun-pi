@@ -70,13 +70,38 @@ const keptHas = (page: Page, room: string, text: string) =>
     };
   }), [room, text] as const);
 
+/** Whether IndexedDB keeps an open of `room` (opened.ts `OPENED_CACHE`). */
+const keptOpen = (page: Page, room: string) =>
+  page.evaluate((room) => new Promise<boolean>((resolve) => {
+    const opened = indexedDB.open("chat.pages");
+    opened.onerror = () => resolve(false);
+    opened.onsuccess = () => {
+      const got = opened.result.transaction("pages").objectStore("pages").get(["opened", room]);
+      got.onsuccess = () => resolve(got.result !== undefined);
+      got.onerror = () => resolve(false);
+    };
+  }), room);
+
 /**
- * Loads the page on another room and waits until it holds `room`'s page from its read ahead, so the socket's events for the room go
- * into that page from here on (stores.svelte.ts `keepArrived`).
+ * Opens `room` once, so every later page load reads it ahead first (opened.ts `pickAhead`). A row that comes on the screen reads ahead
+ * too, but the spec's channel sorts by name among every channel the other spec files made on the shared fixture server: in the daily
+ * full run of 12-05 its row sat below the sidebar's fold, its room was never read ahead, and both tests waited 100 s for the read.
+ */
+async function openFirst(page: Page, room: string): Promise<void> {
+  await open(page, `#/c/${room}`);
+  await expect.poll(() => keptOpen(page, room), { timeout: LOADED_BOX_MS }).toBe(true);
+  await page.evaluate(() => (location.hash = "#/c/ch_general"));
+  await expect(page.getByTestId("timeline").first()).toBeVisible({ timeout: LOADED_BOX_MS });
+}
+
+/**
+ * Loads the page again on another room and waits until it holds `room`'s page from its read ahead, so the socket's events for the room
+ * go into that page from here on (stores.svelte.ts `keepArrived`). A goto that changes only the hash would keep the page, so it reloads.
  */
 async function openBeside(page: Page, room: string): Promise<void> {
   const ahead = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/c/${room}/items`, { timeout: LOADED_BOX_MS });
-  await open(page, "#/c/ch_general");
+  await page.reload();
+  await expect(page.getByTestId("timeline").first()).toBeVisible({ timeout: LOADED_BOX_MS });
   await (await ahead).finished();
   await taken(page);
 }
@@ -115,7 +140,7 @@ async function copies(page: Page, marker: string): Promise<{ copies: number; hea
   }
 }
 
-/** A channel the sidebar lists, so the page reads it ahead and follows it, with one post of `text`. */
+/** A channel with one post of `text`. */
 async function roomWithPost(request: APIRequestContext, name: string, text: string): Promise<{ room: string; post: string }> {
   const room = (await (await request.post("/api/rooms", { data: { kind: "channel", name, members: [] } })).json()) as { id: string };
   const sent = await request.post(`/api/c/${room.id}/send`, { data: { text, requestId: crypto.randomUUID() } });
@@ -138,6 +163,7 @@ test("a followed room's post that changes 147 times while IndexedDB takes no wri
     if (text.startsWith('{"type":"items"') && text.includes(`"conversation":"${room}"`)) events++;
   }));
   await countWrites(page);
+  await openFirst(page, room);
   await openBeside(page, room);
 
   const fresh = await copies(page, marker);
@@ -166,6 +192,7 @@ test("a followed room's post that changes 147 times while IndexedDB takes no wri
 test("a release reload that comes while a followed room's post waits for IndexedDB goes once the post landed, and the room opens with it", async ({ page, request }) => {
   const word = tag();
   const { room } = await roomWithPost(request, `held-reload-${word}`, `first ${word}`);
+  await openFirst(page, room);
   // The server names its web build in the socket's hello; another name than this page's reads as a new release (reload.ts), once.
   // The mark sits in sessionStorage, so the page after the reload gets the server's own hello.
   const live = await fakeLive(page, {
