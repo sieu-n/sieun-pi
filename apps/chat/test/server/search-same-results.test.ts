@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { after, before, test } from "node:test";
 import type { SearchResult } from "../../web/src/lib/api/types.ts";
 import { AgentStore } from "../../server/agent-store.ts";
+import { Boards } from "../../server/boards.ts";
 import { seedFixture } from "../../server/fixture/seed.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { start, type Running } from "./helpers.ts";
@@ -17,6 +18,10 @@ const NOW = Date.UTC(2026, 10, 20, 3);
 let s: Running;
 let dataDir: string;
 before(async () => {
+  // The board clock reads the real time, and the fixture's duty d1 and check-in last ran on the fixture's day, so its first pass, 30 s after
+  // the start, finds both due and writes a duty job whose text says relay. At box load 230 to 500 on 12-04 the searches ran past that pass,
+  // and q=relay counted 55 hits, not 29. This file's server runs no pass of the clock, so its answers hold however long the run takes.
+  Boards.prototype.tick = async () => {};
   // A seeded answer embeds an image path under the data dir, and a search reads that path's words. The folder sits at a fixed place, so
   // the answers do not follow TMPDIR: under the release checks' /tmp/apps-chat-release-<pid>/tmp, q=rel found that answer as one more hit.
   dataDir = mkdtempSync("/tmp/apps-chat-test-");
