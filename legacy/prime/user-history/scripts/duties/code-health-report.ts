@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { execFile } from "node:child_process";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -60,6 +60,8 @@ export const TRACKED: readonly Tracked[] = [
 export const PAGE_MODULE_REF = "origin/dev/sieun";
 /** The CI plan's junit suite table in auto-sns-agent, a module with no imports, so it loads from a git object. */
 export const SUITES_MODULE = "scripts/ci/junit-suites.mjs";
+// The packages/ci scripts SUITES_MODULE reads beside it for its node-junit.sh rows.
+export const SUITES_SCRIPTS = "packages/ci/package.json";
 /** The steps one code-health-daily.mjs run logs, in its order. */
 export const STEPS = REPOS.flatMap(repo => [`run ${repo}`, `missing ${repo}`]).concat(["load-ci", "load-tests", "page", "backup"]);
 
@@ -239,19 +241,23 @@ async function newestBackup(exec: Exec): Promise<{ file: string; at: number }> {
   return { file, at: Number(at) * 1000 };
 }
 
-let suiteLoads = 0;
-/** expectedSuites() of the CI plan's suite table at PAGE_MODULE_REF, loaded from a temp copy of the git object. */
+/** expectedSuites() of the CI plan's suite table at PAGE_MODULE_REF, loaded from temp copies of its git object and of
+ *  SUITES_SCRIPTS, laid out as in the repo. */
 export async function planSuites(exec: Exec): Promise<string[]> {
-  // A name of its own per load, since import() caches a module by its URL.
-  const module = join(tmpdir(), `junit-suites-${process.pid}-${++suiteLoads}.mjs`);
-  await writeFile(module, await exec("git", ["-C", CHECKOUT, "show", `${PAGE_MODULE_REF}:${SUITES_MODULE}`], 20_000));
+  // A folder of its own per load, since import() caches a module by its URL.
+  const dir = await mkdtemp(join(tmpdir(), "junit-suites-"));
+  const module = join(dir, SUITES_MODULE);
+  for (const path of [SUITES_MODULE, SUITES_SCRIPTS]) {
+    await mkdir(join(dir, path, ".."), { recursive: true });
+    await writeFile(join(dir, path), await exec("git", ["-C", CHECKOUT, "show", `${PAGE_MODULE_REF}:${path}`], 20_000));
+  }
   try {
     const table = await import(pathToFileURL(module).href) as { expectedSuites?: () => unknown };
     const suites = table.expectedSuites?.();
     if (!Array.isArray(suites) || !suites.length || !suites.every(suite => typeof suite === "string")) throw new Error(`${SUITES_MODULE} expectedSuites() gave ${JSON.stringify(suites)}`);
     return suites as string[];
   } finally {
-    await rm(module, { force: true });
+    await rm(dir, { recursive: true, force: true });
   }
 }
 

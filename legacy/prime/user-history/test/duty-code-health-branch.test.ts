@@ -3,7 +3,7 @@
 // monitor and report test stats, CI stats."), so a suite that stops printing stays missing until the plan drops it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PAGE_MODULE_REF, SUITES_MODULE, TRACKED, measure, planSuites, rankedGaps, type StoreDay } from "../scripts/duties/code-health-report.ts";
+import { PAGE_MODULE_REF, SUITES_MODULE, SUITES_SCRIPTS, TRACKED, measure, planSuites, rankedGaps, type StoreDay } from "../scripts/duties/code-health-report.ts";
 
 const day = (suites: string[]): StoreDay => ({ repos: ["auto-sns-agent", "sieun-pi"], backfilled: [], rows: [], hotspots: [], suites, ciRows: 1 });
 const testsGaps = (suites: string[], expected: string[] | null): string[] =>
@@ -26,12 +26,17 @@ test("no suite list from the plan is a gap of its own", () => {
   assert.match(testsGaps(["checks-guards"], null).join("\n"), /no expected suite list from scripts\/ci\/junit-suites.mjs/);
 });
 
-test("planSuites loads expectedSuites() from the git object", async () => {
-  const source = "export const expectedSuites = () => ['b', 'a'];\n";
+// 12-06: junit-suites.mjs reads its node-junit.sh rows from packages/ci/package.json beside it, so the load lays out both.
+test("planSuites loads expectedSuites() from the git objects of the table and the packages/ci scripts it reads", async () => {
+  const objects: Record<string, string> = {
+    [`${PAGE_MODULE_REF}:${SUITES_MODULE}`]: "import { readFileSync } from 'node:fs';\nconst { scripts } = JSON.parse(readFileSync(new URL('../../packages/ci/package.json', import.meta.url), 'utf8'));\nexport const expectedSuites = () => Object.keys(scripts);\n",
+    [`${PAGE_MODULE_REF}:${SUITES_SCRIPTS}`]: JSON.stringify({ scripts: { b: "", a: "" } }),
+  };
   const exec = async (file: string, args: readonly string[]): Promise<string> => {
     assert.equal(file, "git");
-    assert.equal(args.at(-1), `${PAGE_MODULE_REF}:${SUITES_MODULE}`);
-    return source;
+    const text = objects[String(args.at(-1))];
+    assert.ok(text !== undefined, String(args.at(-1)));
+    return text;
   };
   assert.deepEqual(await planSuites(exec), ["b", "a"]);
   await assert.rejects(planSuites(async () => "export const expectedSuites = () => [];\n"), /expectedSuites\(\) gave \[\]/);
