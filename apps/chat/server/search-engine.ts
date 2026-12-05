@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import type { IndexRead, IndexRow } from "../../../packages/pi-host/src/durable/index-db.ts";
-import { Meili, MeiliError, type MeiliTask } from "./meili.ts";
+import { Meili, MeiliError, type MeiliSearchAnswer, type MeiliTask } from "./meili.ts";
 import { indexedAuthor, SYSTEM_AUTHOR, withoutToolCalls } from "./search-snippet.ts";
 
 export const SEARCH_INDEX = "search";
@@ -26,10 +26,99 @@ export type SplitName = keyof typeof SPLIT_INDEXES;
 export const splitOf = (doc: { source: string; tier?: number }): SplitName => (doc.source === "post" ? "posts" : doc.tier === 1 ? "tools" : "msgs");
 /**
  * Which indexes search uses while it moves to the split ones, read from the stored setting `search/layout.json` in the data folder: `one`
- * reads and writes `search` alone, and `write` also sends every change to the split indexes while search still reads `search`.
+ * reads and writes `search` alone, `write` also sends every change to the split indexes while search still reads `search`, and `three`
+ * reads the split indexes and still writes all four.
  */
-export type SearchLayout = "one" | "write";
-export const SEARCH_LAYOUTS: readonly SearchLayout[] = ["one", "write"];
+export type SearchLayout = "one" | "write" | "three";
+export const SEARCH_LAYOUTS: readonly SearchLayout[] = ["one", "write", "three"];
+/** Where a search reads: `search`, or the three split indexes merged. */
+export type SearchReads = "one" | "three";
+
+/** What every document of a split index holds: its source and tier, and of a tool's output the one kind. */
+const SPLIT_FACTS: Readonly<Record<SplitName, { source: string; tier: number; kind?: string }>> = {
+  posts: { source: "post", tier: 0 },
+  msgs: { source: "entry", tier: 0 },
+  tools: { source: "entry", tier: 1, kind: "pi.tool-result" },
+};
+
+/** Whether `field = value` holds for every document of the split index (true), for none (false), or depends on the document. */
+function factHolds(split: SplitName, field: string, value: string | number | boolean): boolean | undefined {
+  const facts = SPLIT_FACTS[split];
+  if (field === "source") return value === facts.source;
+  if (field === "tier") return value === facts.tier;
+  if (field === "kind") return facts.kind ? value === facts.kind : value === "pi.tool-result" && split === "msgs" ? false : undefined;
+  return undefined;
+}
+
+/** Whether `cond` holds for every document of the split index, for none, or depends on the document. */
+function settles(cond: Cond, split: SplitName): boolean | undefined {
+  switch (cond.op) {
+    case "eq": return factHolds(split, cond.field, cond.value);
+    case "in": {
+      const each = cond.values.map(value => factHolds(split, cond.field, value));
+      return each.includes(true) ? true : each.every(one => one === false) ? false : undefined;
+    }
+    case "gte": case "lt": return undefined;
+    case "not": {
+      const inner = settles(cond.cond, split);
+      return inner === undefined ? undefined : !inner;
+    }
+    case "and": {
+      const each = cond.conds.map(c => settles(c, split));
+      return each.includes(false) ? false : each.every(one => one === true) ? true : undefined;
+    }
+    case "or": {
+      const each = cond.conds.map(c => settles(c, split));
+      return each.includes(true) ? true : each.every(one => one === false) ? false : undefined;
+    }
+  }
+}
+
+/**
+ * `cond` for one split index with the OR-ed branches that no document there can meet taken out, or false when none is left, so a
+ * channel search asks search-posts alone. The filter matches the same documents of that index as `cond` does.
+ */
+export function splitWhere(cond: Cond, split: SplitName): Cond | false {
+  if (settles(cond, split) === false) return false;
+  if (cond.op === "and") {
+    const conds: Cond[] = [];
+    for (const one of cond.conds) {
+      const kept = splitWhere(one, split);
+      if (kept === false) return false;
+      conds.push(kept);
+    }
+    return { op: "and", conds };
+  }
+  if (cond.op === "or") {
+    const conds = cond.conds.flatMap(one => {
+      const kept = splitWhere(one, split);
+      return kept === false ? [] : [kept];
+    });
+    return conds.length === 1 ? conds[0]! : conds.length ? { op: "or", conds } : false;
+  }
+  return cond;
+}
+
+type Scored = SearchDoc & { _rankingScore?: number };
+const scoreOf = (doc: Scored): number => doc._rankingScore ?? 0;
+const byId = (a: SearchDoc, b: SearchDoc): number => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/**
+ * The split indexes' answers as one: by relevance, tool output after every message, then Meilisearch's ranking score, then oldest first,
+ * which is how one index ordered ties (the split indexes rank ties by `at:asc`); by time, newest first. Each index was asked for `limit`
+ * hits, so the first `limit` of the merge are the first `limit` of all of them.
+ */
+export function mergeSplit(answers: readonly MeiliSearchAnswer<Scored>[], sort: "relevance" | "recent", limit: number): MeiliSearchAnswer<SearchDoc> {
+  const hits = answers.flatMap(answer => answer.hits);
+  hits.sort(sort === "recent"
+    ? (a, b) => b.at - a.at || a.tier - b.tier || scoreOf(b) - scoreOf(a) || byId(a, b)
+    : (a, b) => a.tier - b.tier || scoreOf(b) - scoreOf(a) || a.at - b.at || byId(a, b));
+  return {
+    hits: hits.slice(0, limit).map(({ _rankingScore: _score, ...doc }) => doc as SearchDoc),
+    totalHits: answers.reduce((sum, answer) => sum + answer.totalHits, 0),
+    processingTimeMs: Math.max(0, ...answers.map(answer => answer.processingTimeMs)),
+  };
+}
 /** The documents' shape; a saved cursor of another version fills the index again. */
 export const SEARCH_DOC_VERSION = 1;
 
@@ -742,10 +831,64 @@ export class SearchEngine {
 
   /** Opens the split indexes once the layout writes them; a failed open is tried again at the next write. */
   private openWrites(): Promise<void> {
-    if (this.layout() === "one") return Promise.resolve();
+    return this.layout() === "one" ? Promise.resolve() : this.openSplit();
+  }
+
+  private openSplit(): Promise<void> {
     this.splitOpen ??= Promise.all(Object.values(SPLIT_INDEXES).map(uid => this.openIndex(uid, SPLIT_SETTINGS))).then(() => undefined);
     this.splitOpen.catch(() => (this.splitOpen = undefined));
     return this.splitOpen;
+  }
+
+  /** Where a search reads: the layout's, unless the caller names one, as the replay before the read switch does. */
+  private readsFrom(asked?: SearchReads): SearchReads {
+    return asked ?? (this.layout() === "three" ? "three" : "one");
+  }
+
+  /** The split indexes that may hold each id: a waiting document's own, a post's, else both entry indexes. */
+  private routeIds(ids: readonly string[]): Map<SplitName, string[]> {
+    const by = new Map<SplitName, string[]>();
+    const add = (name: SplitName, id: string) => {
+      const list = by.get(name);
+      if (list) list.push(id);
+      else by.set(name, [id]);
+    };
+    for (const id of ids) {
+      const doc = this.pending.get(id)?.doc;
+      if (doc) add(splitOf(doc), id);
+      else if (id.startsWith("p_")) add("posts", id);
+      else {
+        add("msgs", id);
+        add("tools", id);
+      }
+    }
+    return by;
+  }
+
+  /** The documents of `ids` that the indexes `reads` names hold, with only `fields` of each. */
+  private async fetchIds<T>(reads: SearchReads, ids: readonly string[], fields?: readonly string[]): Promise<T[]> {
+    if (reads === "one") return this.meili.fetch<T>(SEARCH_INDEX, ids, fields);
+    const found = await Promise.all([...this.routeIds(ids)].map(([name, list]) => this.meili.fetch<T>(SPLIT_INDEXES[name], list, fields)));
+    return found.flat();
+  }
+
+  /**
+   * One Meilisearch search over the indexes `reads` names, with the documents of `out` left out: `search` alone, or each split index
+   * `where` can match in, merged by `mergeSplit`.
+   */
+  private async askIndexes(reads: SearchReads, q: string, where: Cond, out: readonly string[], hitsPerPage: number, sort: "relevance" | "recent", attributesToRetrieve?: string[]): Promise<MeiliSearchAnswer<SearchDoc>> {
+    const body = (filter: string) => ({
+      q, filter, page: 1, hitsPerPage, matchingStrategy: "all", ...(sort === "recent" ? { sort: ["at:desc"] } : {}), ...(attributesToRetrieve ? { attributesToRetrieve } : {}),
+    });
+    if (reads === "one") return this.meili.search<SearchDoc>(SEARCH_INDEX, body(filterText(out.length ? and(where, not(isIn("id", out))) : where)));
+    const outBy = this.routeIds(out);
+    const asks = (Object.keys(SPLIT_INDEXES) as SplitName[]).flatMap(name => {
+      const cond = splitWhere(where, name);
+      if (cond === false) return [];
+      const left = outBy.get(name) ?? [];
+      return [this.meili.search<Scored>(SPLIT_INDEXES[name], { ...body(filterText(left.length ? and(cond, not(isIn("id", left))) : cond)), showRankingScore: true })];
+    });
+    return mergeSplit(await Promise.all(asks), sort, hitsPerPage);
   }
 
   /** The indexes a change goes to: `search`, and the split indexes too while the layout writes them. */
@@ -1306,7 +1449,7 @@ export class SearchEngine {
    * between two pages; an empty `since` ranks every document by Meilisearch's order. While Meilisearch does not answer, the answer comes
    * from memory and is `partial`.
    */
-  async search(q: string, where: Cond, opts: { sort: "relevance" | "recent"; limit: number; since?: string }, split?: SearchSplit): Promise<EngineAnswer> {
+  async search(q: string, where: Cond, opts: { sort: "relevance" | "recent"; limit: number; since?: string; reads?: SearchReads }, split?: SearchSplit): Promise<EngineAnswer> {
     let mark = performance.now();
     const took = (part: string) => {
       const now = performance.now();
@@ -1333,6 +1476,7 @@ export class SearchEngine {
       }
       if (!this.filling) {
         await (this.open ?? this.ready);
+        if (this.readsFrom(opts.reads) === "three") await this.openSplit();
         // The pending list as it stands is enough for this answer: a document Meilisearch already holds is read from memory once more.
         void this.settle().catch(error => this.deps.log(`search: ${String(error)}`));
       }
@@ -1374,8 +1518,9 @@ export class SearchEngine {
     return { docs: found.slice(0, opts.limit).map(m => m.doc), total: found.length, partial: true };
   }
 
-  private async meiliSearch(q: string, words: readonly string[], where: Cond, opts: { sort: "relevance" | "recent"; limit: number; since?: string },
+  private async meiliSearch(q: string, words: readonly string[], where: Cond, opts: { sort: "relevance" | "recent"; limit: number; since?: string; reads?: SearchReads },
     took: (part: string) => void, split?: SearchSplit): Promise<EngineAnswer> {
+    const reads = this.readsFrom(opts.reads);
     const fresh: SearchDoc[] = [];
     for (const p of this.pending.values()) if (p.doc && holds(where, p.doc) && (!words.length || docHolds(p.doc, words))) fresh.push(p.doc);
     if (this.filling) {
@@ -1397,12 +1542,11 @@ export class SearchEngine {
       }
       took("local");
     };
-    const ask = (filter: string, hitsPerPage: number, sort?: string[], attributesToRetrieve?: string[]) =>
-      this.meili.search<SearchDoc>(SEARCH_INDEX, { q, filter, page: 1, hitsPerPage, matchingStrategy: "all", ...(sort ? { sort } : {}), ...(attributesToRetrieve ? { attributesToRetrieve } : {}) });
+    const ask = (out: readonly string[], hitsPerPage: number, sort: "relevance" | "recent", attributesToRetrieve?: string[]) =>
+      this.askIndexes(reads, q, where, out, hitsPerPage, sort, attributesToRetrieve);
     if (opts.sort === "recent") {
-      const filter = filterText(outIds.length ? and(where, not(isIn("id", outIds))) : where);
-      noteFilter(filter);
-      const answer = await ask(filter, opts.limit, ["at:desc"]);
+      noteFilter(filterText(outIds.length ? and(where, not(isIn("id", outIds))) : where));
+      const answer = await ask(outIds, opts.limit, "recent");
       took("meili");
       return { docs: [...answer.hits, ...fresh].sort((a, b) => b.at - a.at).slice(0, opts.limit), total: answer.totalHits + fresh.length };
     }
@@ -1421,15 +1565,23 @@ export class SearchEngine {
     // copy in Meilisearch no longer matches is out of that answer already, so the pending documents that match nowhere are named. So is
     // every fresh document with no copy there: the send in flight may land it in Meilisearch while this search counts it from memory (c191).
     const elsewhere = outIds.filter(id => !freshIds.has(id));
+    const outOf = (unheld: readonly string[]) => [...new Set([...elsewhere, ...(kept ?? []), ...unheld.filter(mayHold)])];
     const filterOut = (unheld: readonly string[]) => {
-      const out = [...new Set([...elsewhere, ...(kept ?? []), ...unheld.filter(mayHold)])];
+      const out = outOf(unheld);
       return filterText(out.length ? and(where, not(isIn("id", out))) : where);
     };
     const answerOut = (unheld: readonly string[]) =>
-      ask(filterOut(unheld), opts.limit).then(found => ({ ...found, hits: found.hits.map(doc => this.pending.get(doc.id)?.doc ?? doc) }));
+      ask(outOf(unheld), opts.limit, "relevance").then(found => ({ ...found, hits: found.hits.map(doc => this.pending.get(doc.id)?.doc ?? doc) }));
     /** The documents among `among` whose copy in Meilisearch matches. */
-    const matching = async (among: readonly string[]): Promise<string[]> =>
-      among.length ? (await ask(filterText(and(where, isIn("id", among))), among.length, undefined, ["id"])).hits.map(doc => doc.id) : [];
+    const matching = async (among: readonly string[]): Promise<string[]> => {
+      if (!among.length) return [];
+      if (reads === "one") return (await this.meili.search<SearchDoc>(SEARCH_INDEX, { q, filter: filterText(and(where, isIn("id", among))), page: 1, hitsPerPage: among.length, matchingStrategy: "all", attributesToRetrieve: ["id"] })).hits.map(doc => doc.id);
+      const found = await Promise.all([...this.routeIds(among)].flatMap(([name, list]) => {
+        const cond = splitWhere(where, name);
+        return cond === false ? [] : [this.meili.search<SearchDoc>(SPLIT_INDEXES[name], { q, filter: filterText(and(cond, isIn("id", list))), page: 1, hitsPerPage: list.length, matchingStrategy: "all", attributesToRetrieve: ["id"] })];
+      }));
+      return found.flatMap(answer => answer.hits.map(doc => doc.id));
+    };
     // The answer's ask leaves at once, with the cut the records give. Asked before it, the round trip that says which fresh documents
     // Meilisearch holds took p50 10.7 ms and up to 189 ms of the 54 searches that had one in 11-23 21:50Z to 11-24 07:00Z. Until p279 every
     // search asked that of every fresh document and asked which of their copies match, beside the answer: for the 354 pending documents of
@@ -1447,9 +1599,9 @@ export class SearchEngine {
     // A document of `since` that Meilisearch indexed after the first page left memory, so it is read back by id.
     const gone = (kept ?? []).filter(id => !freshIds.has(id) && !this.pending.has(id));
     const [found, matchedKnown, back] = await Promise.all([
-      this.meili.fetch<{ id: string }>(SEARCH_INDEX, [...unknown, ...unsentUnknown], ["id"]).then(docs => new Set(docs.map(doc => doc.id))),
+      this.fetchIds<{ id: string }>(reads, [...unknown, ...unsentUnknown], ["id"]).then(docs => new Set(docs.map(doc => doc.id))),
       matching(known),
-      gone.length ? this.meili.fetch<SearchDoc>(SEARCH_INDEX, gone) : [],
+      gone.length ? this.fetchIds<SearchDoc>(reads, gone) : [],
     ]);
     for (const id of unknown) records.get(id)!.held = found.has(id);
     for (const id of unsentUnknown) {
