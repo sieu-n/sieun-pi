@@ -10,8 +10,10 @@ import {
  * runs its tests in order in one worker, and each test starts from the seed when the fixture can reset it. The table specs serve a frozen
  * reading, so they never see these changes.
  */
-// A box with 80 busy cores slows a cold dev-server page, so each walk gets 60 s.
-test.describe.configure({ mode: "default", timeout: 60_000 });
+// The test's time also holds its hooks and fixtures, each of which waits on a fake pi-pool call that starts node. At box load 450 on 12-05
+// test 25's reset took 9.5 s, its page 14.2 s, the pool read 7.8 s and the page load 16.9 s, so it ran out of 60 s before its first click;
+// test 31's Auto click waited 8.9 s for its answer. It failed 4 of 4 alone on main then (~/work/p564-chips-after-change/spec-25-base.log).
+test.describe.configure({ mode: "default", timeout: 180_000 });
 test.beforeEach(async ({ request }) => { await resetPool(request); });
 
 const ACCOUNTS = "/api/accounts";
