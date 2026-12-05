@@ -1134,7 +1134,8 @@ class ReplTest(unittest.TestCase):
 
         snippets = {
             "gather": "(await asyncio.gather(bash('printf gather')))[0].output",
-            "wait-for": "(await asyncio.wait_for(bash('printf wait-for'), 1)).output",
+            # wait_for wraps the handle in a task only when it has a timeout; no run comes near a day.
+            "wait-for": "(await asyncio.wait_for(bash('printf wait-for'), 86400)).output",
             "shield": "(await asyncio.shield(bash('printf shield'))).output",
             "nested": "(await asyncio.shield(asyncio.gather(bash('printf nested'))))[0].output",
             "as-completed": (
@@ -1150,9 +1151,9 @@ class ReplTest(unittest.TestCase):
             "as-completed-finished-handle": (
                 "handle = bash('printf as-completed-finished-handle')\n"
                 "task = asyncio.ensure_future(handle)\n"
-                "await asyncio.to_thread(handle._done.wait)\n"
-                "await asyncio.sleep(0.01)\n"
-                "assert task.done()\n"
+                "finished = asyncio.Event()\n"
+                "task.add_done_callback(lambda _: finished.set())\n"
+                "await finished.wait()\n"
                 "(await handle).output"
             ),
             "as-completed-nested": (
@@ -1182,7 +1183,9 @@ class ReplTest(unittest.TestCase):
                     f"bash-wrapper-{label}",
                     f"from rlm import bash\nimport asyncio\n{snippet}",
                 )
-                self.assertIn(label, one(completed, "result")["text"])
+                result = one(completed, "result")
+                self.assertIsNotNone(result, completed)
+                self.assertIn(label, result["text"])
                 probe = self.repl.execute(f"bash-wrapper-{label}-probe", "await asyncio.sleep(0.05)")
                 request = one(probe, "host_request")
                 if request is not None:
@@ -2089,23 +2092,29 @@ class SnapshotSaveLoopTest(unittest.TestCase):
         self.assertEqual(third["saved"], ["x", "y"])
 
     def test_names_past_max_seconds_are_skipped_with_a_note(self):
+        # Underscore names are never saved, so only a, b and c reach the save loop.
         self.run_ok(self.repl, "c1", "\n".join([
-            "import time",
-            "class Slow:",
+            "import time as _time",
+            "_pickled = []",
+            "class _Slow:",
+            "    def __init__(self, name):",
+            "        self.name = name",
             "    def __reduce__(self):",
-            "        time.sleep(1.5)",
+            "        _pickled.append(self.name)",
+            "        _time.sleep(1.5)",
             "        return (int, ())",
-            "a = Slow()",
-            "b = Slow()",
+            "a = _Slow('a')",
+            "b = _Slow('b')",
             "c = 3",
         ]))
-        started = time.monotonic()
         done = self.snapshot(self.repl, "s1", max_seconds=1)
-        self.assertLess(time.monotonic() - started, 3)
         self.assertEqual(done["status"], "ok", done)
         self.assertEqual({s["name"]: s["reason"] for s in done["skipped"]},
                          {"a": "the save passed its 1 s bound", "b": "the save passed its 1 s bound",
                           "c": "the save passed its 1 s bound"})
+        # Past the bound b is skipped before dill calls its __reduce__.
+        late = self.run_ok(self.repl, "c2", "'b' in _pickled")
+        self.assertEqual(one(late, "result")["text"], "False")
         self.assertEqual(self.snapshot(self.repl, "s2", max_seconds=0)["status"], "error")
 
 
