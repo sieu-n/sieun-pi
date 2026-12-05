@@ -8,7 +8,7 @@ import { judgeHeavyCheck } from "./heavy-check.ts";
 import { recordUnjudged, unjudgedWarning } from "./unjudged.ts";
 
 /*
- * The runtime half of the send guard (c37), the cap guard (c107), the Mac browser guard (c177), the Mac heavy check note (rule 6) and auto-sns-agent's repo guard. kernel-guard.py runs this for a send or cap it sees at run time in the Python kernel:
+ * The runtime half of the send guard (c37), the cap guard (c107), the Mac browser guard (c177), the Mac heavy check note (rule 6), the cpu-burner rule and auto-sns-agent's repo guard. kernel-guard.py runs this for a send or cap it sees at run time in the Python kernel:
  * a subprocess, an HTTP write or an MCP call whose text the tool_call guard could not read. It prints one JSON line,
  * {"block": false} or {"block": true, "reason": "..."}, and judges with the same rules as the tool_call guard.
  */
@@ -23,7 +23,7 @@ export function judgeCheck(check: Check, record = false): { block: false } | { b
 		what ? [{ rule: "send", command, reason: refusal(what) }] : [];
 	const verdicts =
 		check.kind === "shell"
-			? judgeShellText(check.text, check.cwd).filter((v) => v.rule === "send" || v.rule === "cap" || v.rule === "browser" || v.rule === "kill" || v.rule === "repo-copy" || v.rule === "walk" || v.rule === "platform")
+			? judgeShellText(check.text, check.cwd).filter((v) => v.rule === "send" || v.rule === "cap" || v.rule === "browser" || v.rule === "kill" || v.rule === "repo-copy" || v.rule === "walk" || v.rule === "platform" || v.rule === "cpu-burner")
 			: check.kind === "http"
 				? push(httpSend(check.method, check.url, check.body ?? ""), `${check.method} ${check.url}`)
 				: push(mcpSend(check.server, check.tool, check.args), `mcp ${check.server} ${check.tool} ${check.args.slice(0, 300)}`);

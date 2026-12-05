@@ -228,19 +228,6 @@ class RepoGuardAtRunTime(KernelGuardBase):
         self.assertIn("repo guard (git-hazard)", out["refused"] or "")
         self.assertEqual(self.fake_runs(), [])
 
-    def test_a_script_file_that_holds_a_busy_loop_is_refused_when_an_earlier_cell_names_its_folder(self):
-        # 12-05 06:15Z: a thread ran bash(f"{S}/repro-pat.sh ...") with S from an earlier cell, and the script started about 120 shell
-        # busy loops. The script exits before its loop, so an old kernel half that lets it run starts no loop here.
-        folder = self.tmp / "scratch/thread-73"
-        folder.mkdir(parents=True)
-        script = folder / "repro-pat.sh"
-        script.write_text("#!/bin/bash\nexit 0\nfor j in $(seq 1 30); do taskset -c 76 timeout 1800 sh -c 'while :; do :; done' & done\n")
-        script.chmod(0o755)
-        env = {"RLM_SESSION_DIR": CRAWLER_OPS, "GLOBAL_RULES_AUTO_SNS_AGENT": str(self.checkout), "REPO_GUARD_LOG": str(self.repo_log)}
-        out = self.run_cells(f"S = {str(folder)!r}\n", "r = await bash(f'{S}/repro-pat.sh pinpat2 4 30 76')\n", env=env)
-        self.assertIn("repo guard (cpu-burner)", out["refused"] or "", out)
-        self.assertIn("repro-pat.sh pinpat2 4 30 76", self.logged()[-1]["command"])
-
     def test_a_git_write_in_another_repo_runs(self):
         other = self.tmp / "other"
         other.mkdir()

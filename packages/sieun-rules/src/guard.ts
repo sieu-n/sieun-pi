@@ -15,9 +15,10 @@ import { judgeWalk } from "./walk.ts";
 import { judgePlatform } from "./platform.ts";
 import { cellStart, cellSteps } from "./kernel-cwd.ts";
 import { judgeOpenTruncate } from "./open-truncate.ts";
+import { judgeCpuBurner, judgeCpuBurnerCell } from "./cpu-burner.ts";
 
 export interface Verdict {
-	rule: "sieun-pi" | "send" | "cap" | "pm2" | "browser" | "kill" | "repo-copy" | "walk" | "platform" | "open-truncate";
+	rule: "sieun-pi" | "send" | "cap" | "pm2" | "browser" | "kill" | "repo-copy" | "walk" | "platform" | "open-truncate" | "cpu-burner";
 	command: string;
 	reason: string;
 }
@@ -101,6 +102,7 @@ export function judgeShellText(text: string, cwd: string): Verdict[] {
 		...judgeRepoCopy(text, cwd),
 		...judgeWalk(text, cwd),
 		...judgePlatform(text),
+		...judgeCpuBurner(text, cwd),
 		...(text.includes("cua-driver") ? judgeCuaShell(text) : []),
 	];
 }
@@ -115,6 +117,7 @@ export function judgeCell(code: string, cwd: string): Verdict[] {
 		),
 		...judgeSendPython(code),
 		...openTruncate(code),
+		...judgeCpuBurnerCell(code),
 	];
 }
 
