@@ -102,7 +102,7 @@ export const PROBE_DEADLINE_MS = 60_000;
 
 /** A catalog row. `per1000` is set on a list read at a commit that prices list reads per 1,000 items: each per-1,000 price a call of it may bill. */
 export interface Operation { id: string; path: string; method: string; costMicros: number; per1000?: readonly number[] }
-/** One prod request line: its Vercel request id, method, path without query, status, start (proxy timestamp) and duration in ms. */
+/** One prod request line: its Vercel request id, method, path without query, status, start (arrival, REQUESTS_SQL) and duration in ms. */
 export interface RequestLine { rid: string; method: string; path: string; status: number; start: number; durationMs: number }
 /**
  * One Data API charge in the ledger, its rows summed by charge_id. `kind` is call for a /v1 or batch item charge, crawlJob for a crawl job's
@@ -606,6 +606,17 @@ export function withListPrices(operations: readonly Operation[], prices: PriceMo
   });
 }
 
+/** An API_OPERATIONS entry: `costMicros` before staging's 46c994aab9, then `price` (micros a call, or a list read's ListPrice) and `callMicros`. */
+export type CatalogRow = Omit<Operation, "costMicros"> & { costMicros?: number; price?: number | { per1000: number }; callMicros?: number };
+
+/** A catalog row with its call price in `costMicros` in either shape; a list read's per-1,000 prices come from withListPrices. */
+export function catalogOperation(row: CatalogRow): Operation {
+  const { price, callMicros, costMicros, ...rest } = row;
+  const call = costMicros ?? (typeof price === "number" ? price : callMicros);
+  if (call === undefined) throw new Error(`catalog row ${row.id} names no costMicros, price or callMicros`);
+  return { ...rest, costMicros: call };
+}
+
 /** API_OPERATIONS from operations.ts at `sha`, imported from a temp copy, with the list prices of its convex/apiPortal/operationPrices.ts. */
 async function catalogAt(sha: string, signal: AbortSignal): Promise<Operation[]> {
   const source = await sh(`git cat-file -e ${sha}^{commit} 2>/dev/null || git fetch --quiet origin main staging; git show ${sha}:${OPERATIONS}`, REPO, signal);
@@ -614,8 +625,8 @@ async function catalogAt(sha: string, signal: AbortSignal): Promise<Operation[]>
     const file = join(dir, "operations.ts");
     await mkdir(join(dir, "convex"));
     await writeFile(file, await inlineConvexImports(source, sha, dir, signal));
-    const mod = await import(pathToFileURL(file).href) as { API_OPERATIONS?: Record<string, Operation> };
-    const operations = Object.values(mod.API_OPERATIONS ?? {});
+    const mod = await import(pathToFileURL(file).href) as { API_OPERATIONS?: Record<string, CatalogRow> };
+    const operations = Object.values(mod.API_OPERATIONS ?? {}).map(catalogOperation);
     if (!operations.length) throw new Error(`${OPERATIONS} at ${sha.slice(0, 10)} has no API_OPERATIONS`);
     const pricesFile = join(dir, "convex", "apiPortal__operationPrices.ts");
     const prices: PriceModule = existsSync(pricesFile) ? await import(pathToFileURL(pricesFile).href) as PriceModule : {};
@@ -626,10 +637,15 @@ async function catalogAt(sha: string, signal: AbortSignal): Promise<Operation[]>
 }
 
 const PROD_LOGS = "ServiceName = 'api-portal' AND ResourceAttributes['deployment.environment.name'] = 'production'";
-/** One row per prod /v1 request from the START line the Vercel drain writes, over the window plus EDGE_MS before it. */
+/**
+ * One row per prod /v1 request from the START line the Vercel drain writes, over the window plus EDGE_MS before it. Its start is the
+ * earlier of the proxy timestamp and the arrival time in the request id (`<region>-<ms>-<hash>`): on 12-05 21:02Z 27 lines named a proxy
+ * timestamp up to 17.8 s after arrival, near their end, so 4 charged reads (hnzph-1796504594403-2870d7234840) read as served free.
+ */
 export const REQUESTS_SQL = (now: number) => `SELECT LogAttributes['vercel.requestId'] AS rid, any(LogAttributes['vercel.proxy.method']) AS method,
  any(splitByChar('?', LogAttributes['vercel.proxy.path'])[1]) AS path, any(LogAttributes['vercel.statusCode']) AS status,
- any(LogAttributes['vercel.proxy.timestamp']) AS start, max(toInt64OrZero(extract(Body, 'Duration: (\\\\d+) ms'))) AS duration
+ least(toInt64OrZero(any(LogAttributes['vercel.proxy.timestamp'])), if(toInt64OrZero(splitByChar('-', rid)[2]) > 0, toInt64OrZero(splitByChar('-', rid)[2]), toInt64OrZero(any(LogAttributes['vercel.proxy.timestamp'])))) AS start,
+ max(toInt64OrZero(extract(Body, 'Duration: (\\\\d+) ms'))) AS duration
 FROM otel_logs WHERE Timestamp >= fromUnixTimestamp64Milli(${now - DAY - EDGE_MS}) AND ${PROD_LOGS}
  AND LogAttributes['vercel.source'] = 'lambda' AND LogAttributes['vercel.type'] = 'stdout' AND Body LIKE 'START RequestId%' AND LogAttributes['vercel.path'] LIKE '/v1/%'
 GROUP BY rid`;

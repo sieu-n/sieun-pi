@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DutyMetric } from "../src/shared/chat-duties.ts";
-import { type BillingData, convexAdmin, houseOrgs, HOUSE_ORGS_SQL, type Operation, type ReadGroup, type RequestLine, type UsageRow, expectedCharge, offInBoth, withListPrices, PAIR_LEAD_MS, PROBES, probePrice, reconcile, reconcileBalances, report, starterOfferUnpaid, STARTER_SINCE, usdMicros, V2_CREATOR_PROBE, v2PartResults } from "../scripts/duties/portal-billing.ts";
+import { type BillingData, catalogOperation, convexAdmin, houseOrgs, HOUSE_ORGS_SQL, type Operation, type ReadGroup, type RequestLine, type UsageRow, expectedCharge, offInBoth, withListPrices, PAIR_LEAD_MS, PROBES, probePrice, reconcile, reconcileBalances, report, starterOfferUnpaid, STARTER_SINCE, usdMicros, V2_CREATOR_PROBE, v2PartResults } from "../scripts/duties/portal-billing.ts";
 
 const NOW = Date.parse("2026-10-19T16:00:00Z");
 const AT = NOW - 6 * 3_600_000;
@@ -237,4 +237,12 @@ test("starter_offer_unpaid_orgs counts orgs that paid $1 while the offer was ope
   const broken = report({ now: NOW, probes: [], errors: [{ source: "prod starter offer", message: "HTTP 500" }] }, metrics);
   assert.ok(broken.metrics.starter_offer_unpaid_orgs! > 0);
   assert.ok(broken.flagged!.some(slice => slice.kind === "source_error" && slice.excerpt.startsWith("prod starter offer")));
+});
+
+test("a catalog row prices its call from costMicros, or from price and callMicros at commits after staging's 46c994aab9 (12-06: v2 creator parts read 'undefined is right')", () => {
+  const base = { id: "instagram.profile", path: "/v1/instagram/profile", method: "GET" };
+  assert.equal(catalogOperation({ ...base, costMicros: 500 }).costMicros, 500);
+  assert.equal(catalogOperation({ ...base, price: 500, callMicros: 500 }).costMicros, 500);
+  assert.equal(catalogOperation({ ...base, id: "instagram.user_feed", price: { per1000: 166_666 }, callMicros: 5_500 }).costMicros, 5_500);
+  assert.throws(() => catalogOperation(base), /names no costMicros, price or callMicros/);
 });
