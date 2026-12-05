@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { open } from "../channel/helpers.ts";
+import { fakeLive } from "../fake-live.ts";
 
 /**
  * An event that moves no agent's picture makes no new picture. Under a shot of his Mac's memory panel the owner asked "why so fucking
@@ -12,30 +13,27 @@ import { open } from "../channel/helpers.ts";
  * picture reads, then one that renames an agent.
  */
 type Agent = { id: string; name: string; updatedAt: number; status: string; archived: boolean; thread?: string };
-type Feed = { socket?: WebSocket; clones: number };
+type Feed = { clones: number };
+type Live = Awaited<ReturnType<typeof fakeLive>>;
 
 const feed = (page: Page) => page.evaluate(() => (window as unknown as { avatarFeed: Feed }).avatarFeed.clones);
 /** Hands the page each frame in a task of its own, as its socket does, so the page draws after each one. */
-const send = (page: Page, frames: unknown[]) =>
-  page.evaluate(async (list) => {
-    const { socket } = (window as unknown as { avatarFeed: Feed }).avatarFeed;
+const send = (live: Live, frames: unknown[]) =>
+  live.run(async (socket, list) => {
     for (const frame of list) {
-      socket!.dispatchEvent(new MessageEvent("message", { data: frame }));
+      socket.toPage(frame);
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
   }, frames.map((frame) => JSON.stringify(frame)));
 
 test("60 agent, status and times events that move no picture make no new picture", async ({ page }) => {
+  const live = await fakeLive(page);
   let agents: Agent[] = [];
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    const server = ws.connectToServer();
-    ws.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      const text = String(message);
-      if (text.startsWith('{"type":"hello"')) agents = (JSON.parse(text) as { agents: Agent[] }).agents.filter((agent) => !agent.archived);
-      ws.send(text);
-    });
-  });
+  const listed = () => {
+    const hello = live.hellos().at(-1) as { agents?: Agent[] } | undefined;
+    agents = (hello?.agents ?? []).filter((agent) => !agent.archived);
+    return agents.length;
+  };
   await page.addInitScript(() => {
     const state: Feed = { clones: 0 };
     (window as unknown as { avatarFeed: Feed }).avatarFeed = state;
@@ -45,16 +43,9 @@ test("60 agent, status and times events that move no picture make no new picture
       if (copy instanceof SVGSVGElement && copy.hasAttribute("data-picture")) state.clones++;
       return copy;
     };
-    const Real = WebSocket;
-    (window as unknown as { WebSocket: unknown }).WebSocket = class extends Real {
-      constructor(url: string | URL) {
-        super(url);
-        if (new URL(url, location.href).pathname === "/api/live") state.socket = this;
-      }
-    };
   });
   await open(page, "#/c/dm_vent");
-  await expect.poll(() => agents.length, "the hello lists the agents").toBeGreaterThan(1);
+  await expect.poll(listed, "the hello lists the agents").toBeGreaterThan(1);
   const shown = () => page.locator(".avatar .figure svg[data-picture]").count();
   await expect.poll(shown, "agent avatars on the page").toBeGreaterThan(5);
   // The page's own draws end before the count starts: the count of pictures made stands still for a second.
@@ -69,7 +60,7 @@ test("60 agent, status and times events that move no picture make no new picture
     frames.push({ type: "times", at: agent.updatedAt + n + 100, ids: [agent.id] });
     frames.push({ type: "status", conversation: agent.thread ?? agent.id, status: n % 2 ? "idle" : "working" });
   }
-  await send(page, frames);
+  await send(live, frames);
   await page.waitForTimeout(1000);
   const made = (await feed(page)) - before;
   console.log(`avatar-pictures: ${avatars} agent avatars on the page, ${made} pictures made by ${frames.length} events that move none`);
@@ -80,7 +71,7 @@ test("60 agent, status and times events that move no picture make no new picture
   const renamed = agents.find((agent) => agent.id === "ag_vent") ?? agents[0]!;
   const own = await page.locator(`.avatar[title="${renamed.name}"] .figure svg[data-picture]`).count();
   before = await feed(page);
-  await send(page, [{ type: "agent", agent: { ...renamed, name: `${renamed.name} two` } }]);
+  await send(live, [{ type: "agent", agent: { ...renamed, name: `${renamed.name} two` } }]);
   await page.waitForTimeout(1000);
   const afterRename = (await feed(page)) - before;
   console.log(`avatar-pictures: a rename of ${renamed.name} (${own} avatars) made ${afterRename} pictures`);
