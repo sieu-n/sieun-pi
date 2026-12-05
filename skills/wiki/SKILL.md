@@ -7,14 +7,13 @@ description: Use at session start, for every artifact you write, to record or lo
 
 The wiki is our work written down as notes that must be true today.
 Query it before you re-derive a fact from code, and write what you learn back to it.
+Later sections cover the page format, query, a reference map and validation.
 
 One wiki serves every box at `https://us-metal02-dev.tail0c093d.ts.net:5184/wiki/<path>`.
 Agents on every box, the Mac too, read and write pages only through the API, because a file written straight into a folder skips the gates, the index and the backup.
 The API leaves each curated page read-only, so a direct write such as Python's `open(path, 'w')` fails with EACCES; send that change through `wiki.write` or `wiki.edit` and never chmod the file.
 
 ## The rules
-
-This list is the single source for these rules.
 
 1. At the start of every substantive session, open your workspace with `wiki.workspace()`.
 2. Put drafts, plans, analysis, reviews, scripts, data dumps, probe output and screenshots in that folder with `wiki.write` and `wiki.put`, never in `/tmp`, which other agents cannot see and a reboot deletes.
@@ -45,7 +44,7 @@ This list is the single source for these rules.
 Call the pre-imported `wiki` module in the Python REPL with no `await`, because its calls are sync.
 
 ```python
-ws = wiki.workspace("what this job does")    # opens the folder once, then returns it
+ws = wiki.workspace("what this job does")    # opens the folder once
 open(f"{ws}/run.log", "w").write(log)        # as a path, ws is that folder on us-metal02's disk, for a non-page file
 wiki.write("plan.html", html)                # a page in the workspace, or at a full path such as apps/x/index.html
 wiki.write("notes.html", md, markdown=True)  # markdown in, stored as HTML (pi-host threads)
