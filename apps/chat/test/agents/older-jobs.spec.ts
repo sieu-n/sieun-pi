@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { agentPage, archiveAgent, card, openAgents, sidebarRow, uniqueName, type Agent } from "./helpers.ts";
-import { wholeHello } from "../channel/whole-hello.ts";
+import { fakeLive } from "../fake-live.ts";
 
 /**
  * A hello lists every run that is not idle and each idle job changed in the last 72 h (server/hello-lists.ts `helloJobs`): on 12-04 the
@@ -10,23 +10,25 @@ import { wholeHello } from "../channel/whole-hello.ts";
  * by its `job` event. A view that names a job the hello left out reads it from the server: the job thread's pane, the agent page a job id
  * opens, a post's job-name link and the job pane that link opens.
  */
-type Json = Record<string, unknown> & { type: string };
-type Row = Record<string, unknown> & { id: string; status?: string };
-
 // Chrome drops in-flight loads with ERR_NETWORK_CHANGED when the box's interfaces change, so one rerun covers that.
 test.describe.configure({ retries: 1 });
 
-/** Puts a proxy on the page's socket that leaves the jobs `out` picks out of each hello, `lists` and `buckets` answer and `list_part`. */
-async function leaveOut(page: Page, out: (job: Row) => boolean): Promise<void> {
-  await page.routeWebSocket(/\/api\/live/, (ws) => {
-    const server = ws.connectToServer();
-    ws.onMessage((message) => server.send(message));
-    server.onMessage(wholeHello(server, (text) => {
+/** Which jobs the page's socket leaves out: every job with this status, or the one with this id. */
+type Out = { status?: string; id?: string };
+
+/** Leaves the jobs `out` picks out of each hello, `lists` and `buckets` answer and `list_part`, in the page (test/fake-live.ts). */
+async function leaveOut(page: Page, out: Out): Promise<void> {
+  await fakeLive(page, {
+    whole: true,
+    arg: out,
+    fromServer: (text, _socket, out) => {
       const type = /^\{"type":"([a-z_]+)"/.exec(text)?.[1];
-      if (type !== "hello" && type !== "lists" && type !== "list_part" && type !== "buckets") return ws.send(text);
-      const event = JSON.parse(text) as Json & { jobs?: Row[] };
-      ws.send(JSON.stringify(event.jobs ? { ...event, jobs: event.jobs.filter((job) => !out(job)) } : event));
-    }));
+      if (type !== "hello" && type !== "lists" && type !== "list_part" && type !== "buckets") return text;
+      const event = JSON.parse(text) as { jobs?: { id: string; status?: string }[] };
+      if (!event.jobs) return text;
+      const left = (job: { id: string; status?: string }) => (out.status !== undefined && job.status === out.status) || job.id === out.id;
+      return JSON.stringify({ ...event, jobs: event.jobs.filter((job) => !left(job)) });
+    },
   });
 }
 
@@ -44,7 +46,7 @@ test("an agent's card counts the jobs its hello left out, and a left-out job tha
   const agent = await made(request, { kind: "chat", name: uniqueName("older jobs card") });
   try {
     const older = await made(request, { kind: "job", parent: agent.id, name: uniqueName("older job") });
-    await leaveOut(page, (job) => job.status === "idle");
+    await leaveOut(page, { status: "idle" });
     await openAgents(page);
     const line = card(page, agent).locator("[data-jobs]");
     await expect(line).toHaveText("1 job", { timeout: 20_000 });
@@ -71,7 +73,7 @@ test("a job the hello left out draws in its thread pane, on the agent page its i
   try {
     const older = await made(request, { kind: "job", parent: agent.id, name: uniqueName("older job") });
     expect((await send(request, agent.room, `the report is in \`${older.name}\``)).ok()).toBe(true);
-    await leaveOut(page, (job) => job.id === older.id);
+    await leaveOut(page, { id: older.id });
 
     await page.goto(`/#/c/${agent.room}?thread=${encodeURIComponent(older.id)}`);
     await expect(page.locator("h2", { hasText: older.name })).toBeVisible({ timeout: 20_000 });
