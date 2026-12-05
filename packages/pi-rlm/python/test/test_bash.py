@@ -129,24 +129,19 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
     async def test_backgrounded_tail_and_kill(self):
         handle = bash("echo start; sleep 30")
         self.assertIsNone(handle.poll())
-        for _ in range(100):
-            if "start" in handle.tail():
-                break
+        while "start" not in handle.tail():
             await asyncio.sleep(0.05)
-        self.assertIn("start", handle.tail())
         self.assertTrue(handle.running)
         handle.kill(grace=0.2)
-        result = await asyncio.wait_for(handle, timeout=5)
+        result = await handle
         self.assertNotEqual(result.exit_code, 0)
 
     async def test_kill_escalates_to_sigkill(self):
         handle = bash("trap '' TERM; echo up; sleep 30")
-        for _ in range(100):
-            if "up" in handle.output():
-                break
+        while "up" not in handle.output():
             await asyncio.sleep(0.05)
         handle.kill(grace=0.2)
-        result = await asyncio.wait_for(handle, timeout=10)
+        result = await handle
         self.assertEqual(result.exit_code, -9)
 
     async def test_buffer_cap_keeps_head_and_tail(self):
@@ -241,11 +236,15 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([r["active"] for r in records], [True, False])
 
     async def test_early_shell_exit_returns_and_kills_group(self):
-        handle = bash("sleep 30 & exit 7")
-        result = await asyncio.wait_for(handle, timeout=5)
-        self.assertEqual(result.exit_code, 7)
-        # The leader died without draining, so the stale group must be killed.
-        await _poll_group_dead(handle.pid)
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = os.path.join(tmp, "marker")
+            handle = bash(f"(sleep 30; touch {marker}) & exit 7")
+            result = await handle
+            self.assertEqual(result.exit_code, 7)
+            # The leader died without draining, so the stale group must be killed
+            # before sleep 30 ends and the marker lands.
+            await _poll_group_dead(handle.pid)
+            self.assertFalse(os.path.exists(marker))
 
     async def test_term_ignoring_child_is_escalated(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -267,12 +266,7 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
                 records = _read_journal(journal)
                 self.assertEqual([r["active"] for r in records], [True, False])
                 # Without escalation the group lives until sleep 30 ends and the marker lands.
-                while True:
-                    try:
-                        os.killpg(handle.pid, 0)
-                    except ProcessLookupError:
-                        break
-                    await asyncio.sleep(0.05)
+                await _poll_group_dead(handle.pid)
                 self.assertFalse(os.path.exists(marker))
 
     async def test_delivered_status_wins_when_shell_dies_during_completion(self):
@@ -304,7 +298,7 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
                     self.fail("watcher did not complete while reporter was held")
             finally:
                 release.set()
-            result = await asyncio.wait_for(handle, timeout=5)
+            result = await handle
         self.assertEqual(result.exit_code, 0)
 
     async def test_delivered_status_wins_when_reporter_is_slow(self):
@@ -331,7 +325,7 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(handle.poll())
             finally:
                 release.set()
-            result = await asyncio.wait_for(handle, timeout=5)
+            result = await handle
         self.assertEqual(result.exit_code, 0)
 
     async def test_status_survives_pipe_fds_above_fd_setsize(self):
@@ -353,9 +347,10 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
                 break
         handle = bash("echo hi; sleep 30 & true")
         self.addCleanup(handle.kill, signal.SIGKILL)
-        result = await asyncio.wait_for(handle, timeout=5)
+        result = await handle
         self.assertEqual(result.exit_code, 0)
         self.assertIn("hi", result.output)
+        os.killpg(handle.pid, 0)  # await returned while `sleep 30 &` still runs
 
     async def test_awaits_do_not_hold_executor_threads(self):
         loop = asyncio.get_running_loop()
@@ -381,17 +376,14 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_running_reflects_group_liveness(self):
         handle = bash("echo fg; sleep 30 &")
-        result = await asyncio.wait_for(handle, timeout=5)
+        result = await handle
         self.assertEqual(result.exit_code, 0)
         # The foreground result is in, but the group still anchors `sleep 30 &`.
         self.assertIsNotNone(handle.poll())
         self.assertTrue(handle.running)
         handle.kill(signal.SIGKILL)
-        for _ in range(100):
-            if not handle.running:
-                break
+        while handle.running:
             await asyncio.sleep(0.05)
-        self.assertFalse(handle.running)
 
     async def test_windows_kill_terminates_tree(self):
         # Pins the taskkill fallback when TerminateJobObject failed or raced.
@@ -427,7 +419,7 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
                     proc_kill.assert_called_once()
         finally:
             handle.kill(signal.SIGKILL)
-            await asyncio.wait_for(handle, timeout=5)
+            await handle
 
     def test_gate_eof_without_journal_prevents_command_execution(self):
         # A kernel SIGKILL between Popen and journaling closes the parent socket;
@@ -499,28 +491,31 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancelled_direct_await_kills_group(self):
         with tempfile.TemporaryDirectory() as tmp:
+            gate = os.path.join(tmp, "gate")
             marker = os.path.join(tmp, "marker")
-            pids: list[int] = []
+            handles: list[bash_module.BashHandle] = []
             original_init = bash_module.BashHandle.__init__
 
             def capturing_init(handle_self, command):
                 original_init(handle_self, command)
-                pids.append(handle_self._pid)
+                handles.append(handle_self)
 
             async def run_oneshot():
-                await bash(f"sleep 1.0 && touch {marker}")
+                await bash(
+                    f"echo ready; while [ ! -e {gate} ]; do sleep 0.02; done; touch {marker}"
+                )
 
             with mock.patch.object(bash_module.BashHandle, "__init__", capturing_init):
                 task = asyncio.ensure_future(run_oneshot())
-                await asyncio.sleep(0.3)
+                while not handles or "ready" not in handles[0]._buffer.text():
+                    await asyncio.sleep(0.02)
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await task
-            # The cancel path awaits confirmed group death before propagating.
-            if bash_module._IS_POSIX:
-                with self.assertRaises(ProcessLookupError):
-                    os.killpg(pids[0], 0)
-            await asyncio.sleep(1.0)
+            # Open the gate only after the cancel returned: a command the cancel
+            # left alive would touch the marker before its group ends.
+            open(gate, "w").close()
+            await _poll_group_dead(handles[0]._pid)
             self.assertFalse(os.path.exists(marker))
 
     async def test_cancelled_direct_await_escalates_past_term_trap(self):
@@ -528,27 +523,31 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
         # resolves, so its later side effects never land.
         with tempfile.TemporaryDirectory() as tmp:
             marker = os.path.join(tmp, "marker")
-            pids: list[int] = []
+            gate = os.path.join(tmp, "gate")
+            handles: list[bash_module.BashHandle] = []
             original_init = bash_module.BashHandle.__init__
 
             def capturing_init(handle_self, command):
                 original_init(handle_self, command)
-                pids.append(handle_self._pid)
+                handles.append(handle_self)
 
             async def run_oneshot():
-                await bash(f"trap '' TERM; sleep 1.0; touch {marker}; sleep 30")
+                await bash(
+                    f"trap '' TERM; echo ready; while [ ! -e {gate} ]; do sleep 0.02; done; "
+                    f"touch {marker}"
+                )
 
             with mock.patch.object(bash_module, "_CANCEL_TERM_GRACE", 0.2):
                 with mock.patch.object(bash_module.BashHandle, "__init__", capturing_init):
                     task = asyncio.ensure_future(run_oneshot())
-                    await asyncio.sleep(0.2)
+                    while not handles or "ready" not in handles[0]._buffer.text():
+                        await asyncio.sleep(0.02)
                     task.cancel()
                     with self.assertRaises(asyncio.CancelledError):
                         await task
-            if bash_module._IS_POSIX:
-                with self.assertRaises(ProcessLookupError):
-                    os.killpg(pids[0], 0)
-            await asyncio.sleep(1.2)
+            # TERM is trapped, so only the group KILL stops the marker once the gate opens.
+            open(gate, "w").close()
+            await _poll_group_dead(handles[0]._pid)
             self.assertFalse(os.path.exists(marker))
 
     async def test_background_handle_survives_cancel_of_creating_context(self):
@@ -570,7 +569,7 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
             os.killpg(handle._pid, 0)  # still alive
         finally:
             handle.kill(signal.SIGKILL)
-        await asyncio.wait_for(handle, timeout=5)
+        await handle
 
     async def test_cancelling_await_on_released_handle_does_not_kill(self):
         handle = bash("sleep 30")
@@ -588,7 +587,7 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
             os.killpg(handle._pid, 0)  # still alive
         finally:
             handle.kill(signal.SIGKILL)
-        await asyncio.wait_for(handle, timeout=5)
+        await handle
 
     async def test_second_await_after_cancelled_oneshot_only_waits(self):
         handle = bash("echo done")
@@ -602,30 +601,39 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
     async def test_second_cancel_during_cleanup_still_confirms_group_death(self):
         # Python 3.11: an await inside an except-CancelledError block of a
         # cancelled task is re-cancelled immediately; the shielded confirm task
-        # must survive repeated cancels and the group must be dead on return.
-        pids: list[int] = []
+        # must survive repeated cancels and the group must be killed.
+        handles: list[bash_module.BashHandle] = []
         original_init = bash_module.BashHandle.__init__
 
         def capturing_init(handle_self, command):
             original_init(handle_self, command)
-            pids.append(handle_self._pid)
+            handles.append(handle_self)
 
-        async def run_oneshot():
-            await bash("trap '' TERM; sleep 30")
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = os.path.join(tmp, "gate")
+            marker = os.path.join(tmp, "marker")
 
-        with mock.patch.object(bash_module, "_CANCEL_TERM_GRACE", 0.2):
-            with mock.patch.object(bash_module.BashHandle, "__init__", capturing_init):
-                task = asyncio.ensure_future(run_oneshot())
-                await asyncio.sleep(0.2)
-                task.cancel()
-                await asyncio.sleep(0.05)
-                task.cancel()  # lands inside the cleanup awaits
-                await asyncio.sleep(0.05)
-                task.cancel()
-                with self.assertRaises(asyncio.CancelledError):
-                    await task
-        with self.assertRaises(ProcessLookupError):
-            os.killpg(pids[0], 0)
+            async def run_oneshot():
+                await bash(
+                    f"trap '' TERM; echo ready; while [ ! -e {gate} ]; do sleep 0.02; done; "
+                    f"touch {marker}"
+                )
+
+            with mock.patch.object(bash_module, "_CANCEL_TERM_GRACE", 0.2):
+                with mock.patch.object(bash_module.BashHandle, "__init__", capturing_init):
+                    task = asyncio.ensure_future(run_oneshot())
+                    while not handles or "ready" not in handles[0]._buffer.text():
+                        await asyncio.sleep(0.02)
+                    task.cancel()
+                    await asyncio.sleep(0.05)
+                    task.cancel()  # lands inside the cleanup awaits
+                    await asyncio.sleep(0.05)
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+            open(gate, "w").close()
+            await _poll_group_dead(handles[0]._pid)
+            self.assertFalse(os.path.exists(marker))
 
     async def test_windows_without_bash_raises_teaching_error(self):
         # Windows must raise without consulting PATH: a which() hit would be
@@ -651,13 +659,13 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
             original_write(buffer_self, chunk)
 
         with mock.patch.object(bash_module._BoundedBuffer, "write", delayed_write):
-            result = await asyncio.wait_for(bash("printf delayed-output-complete"), timeout=5)
+            result = await bash("printf delayed-output-complete")
         self.assertEqual(result.exit_code, 0)
         self.assertEqual(result.output, "delayed-output-complete")
 
     async def test_completion_marker_split_across_reads_is_removed(self):
         with mock.patch.object(bash_module, "_READ_CHUNK", 7):
-            result = await asyncio.wait_for(bash("printf exact-pre-fence-output"), timeout=5)
+            result = await bash("printf exact-pre-fence-output")
         self.assertEqual(result.output, "exact-pre-fence-output")
 
     async def test_slow_pump_does_not_lose_foreground_output(self):
@@ -669,7 +677,7 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
             original_pump(handle_self)
 
         with mock.patch.object(bash_module.BashHandle, "_pump", slow_pump):
-            result = await asyncio.wait_for(bash("printf slow-pump-x"), timeout=5)
+            result = await bash("printf slow-pump-x")
         self.assertEqual(result.exit_code, 0)
         self.assertIn("slow-pump-x", result.output)
 
@@ -684,7 +692,7 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
         )
         # rlm.bash imports secrets lazily, so patch the stdlib module itself.
         with mock.patch.object(secrets, "token_hex", return_value=token):
-            result = await asyncio.wait_for(bash(command), timeout=5)
+            result = await bash(command)
         actual_marker = (
             bash_module._COMPLETION_PREFIX + token.encode() + bash_module._COMPLETION_SUFFIX
         )
@@ -699,9 +707,10 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
             "shopt -s expand_aliases; alias command='printf alias-expanded'; sleep 30 &"
         )
         try:
-            result = await asyncio.wait_for(handle, timeout=5)
+            result = await handle
             self.assertEqual(result.exit_code, 0)
             self.assertNotIn("alias-expanded", result.output)
+            os.killpg(handle.pid, 0)  # await returned while `sleep 30 &` still runs
         finally:
             handle.kill(signal.SIGKILL)
             await _poll_group_dead(handle.pid)
@@ -712,17 +721,16 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
         # and wedge the await behind the background job until shell death.
         handle = bash("command() { printf function-expanded; }; sleep 30 &")
         try:
-            result = await asyncio.wait_for(handle, timeout=5)
+            result = await handle
             self.assertEqual(result.exit_code, 0)
             self.assertNotIn("function-expanded", result.output)
+            os.killpg(handle.pid, 0)  # await returned while `sleep 30 &` still runs
         finally:
             handle.kill(signal.SIGKILL)
             await _poll_group_dead(handle.pid)
 
     async def test_shell_killed_before_sentinel_finalizes_from_exit(self):
-        result = await asyncio.wait_for(
-            bash("printf output-before-shell-kill; kill -KILL $$"), timeout=5
-        )
+        result = await bash("printf output-before-shell-kill; kill -KILL $$")
         self.assertEqual(result.exit_code, -signal.SIGKILL)
         self.assertIn("output-before-shell-kill", result.output)
 
@@ -753,11 +761,8 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
                             ):
                                 with mock.patch.object(bash_module._winjob, "close"):
                                     handle = bash("echo hi")
-                                    await asyncio.wait_for(handle, timeout=5)
-                                    for _ in range(100):
-                                        if handle._reaped:
-                                            break
-                                        await asyncio.sleep(0.05)
+                                    await handle
+                                    await _wait_retired(handle)
             active = [r for r in _read_journal(journal) if r["active"]]
             self.assertEqual(len(active), 1)
             self.assertIn("processStartId", active[0])
@@ -802,7 +807,7 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
                 finally:
                     handle._job = None
                     handle.kill(signal.SIGKILL)
-                    await asyncio.wait_for(handle, timeout=5)
+                    await handle
 
     async def test_windows_create_job_failure_fails_closed(self):
         journal_calls = []
@@ -853,7 +858,7 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
                                     bash("sleep 30")
         term.assert_called_once_with(sentinel)
         close.assert_called_once_with(sentinel)
-        self.assertIsNotNone(spawned[0].poll())
+        self.assertEqual(spawned[0].wait(), -signal.SIGKILL)
         spawned[0].close.assert_called_once()
         self.assertEqual(journal_calls, [(spawned[0].pid, True), (spawned[0].pid, False)])
 
@@ -887,7 +892,7 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
         term.assert_called_once_with(sentinel)
         close.assert_called_once_with(sentinel)
         spawned[0].resume.assert_not_called()
-        self.assertIsNotNone(spawned[0].poll())
+        self.assertEqual(spawned[0].wait(), -signal.SIGKILL)
         self.assertEqual(journal_calls, [(spawned[0].pid, True), (spawned[0].pid, False)])
 
     async def test_windows_spawn_failure_closes_precreated_job(self):
@@ -954,7 +959,7 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
                                 handle = bash("echo hi")
                                 handle_box.append(handle)
                                 ready.set()
-                                await asyncio.wait_for(handle, timeout=5)
+                                await handle
                                 self.assertTrue(await asyncio.to_thread(closed_done.wait, 5))
         self.assertEqual(
             order, ["terminate", "job-close", ("taskkill", False), ("proc-close", True)]
@@ -970,7 +975,7 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
 
         def terminate(job):
             entered.set()
-            assert release.wait(timeout=10)
+            release.wait()
             return True
 
         self.enterContext(mock.patch.dict(os.environ, {"PRIME_AGENT_BASH_SHELL": "/bin/sh"}))
@@ -983,20 +988,19 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
                         with mock.patch.object(bash_module._winjob, "close"):
                             with mock.patch.object(bash_module, "_taskkill_tree") as taskkill:
                                 handle = bash("echo hi")
-                                await asyncio.wait_for(handle, timeout=5)
-                                self.assertTrue(await asyncio.to_thread(entered.wait, 5))
-                                fut = asyncio.get_running_loop().run_in_executor(
-                                    None, handle.kill
-                                )
-                                await asyncio.sleep(0.2)
-                                self.assertFalse(fut.done())  # blocked on the reap lock
-                                taskkill.assert_not_called()
-                                release.set()
-                                await asyncio.wait_for(fut, timeout=5)
-                                for _ in range(100):
-                                    if handle._reaped:
-                                        break
-                                    await asyncio.sleep(0.05)
+                                try:
+                                    await handle
+                                    await asyncio.to_thread(entered.wait)
+                                    fut = asyncio.get_running_loop().run_in_executor(
+                                        None, handle.kill
+                                    )
+                                    await asyncio.sleep(0.2)
+                                    self.assertFalse(fut.done())  # blocked on the reap lock
+                                    taskkill.assert_not_called()
+                                finally:
+                                    release.set()
+                                await fut
+                                await _wait_retired(handle)
         taskkill.assert_not_called()
         term.assert_called_once()
         spawned[0].close.assert_called_once()
@@ -1147,7 +1151,7 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
             handle._reaped = False
             handle._job = None
             handle.kill(signal.SIGKILL)
-            await asyncio.wait_for(handle, timeout=5)
+            await handle
 
     async def test_windows_failed_job_terminate_falls_back_to_taskkill(self):
         handle = bash("sleep 30")
@@ -1173,18 +1177,15 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
             handle._reaped = False
             handle._job = None
             handle.kill(signal.SIGKILL)
-            await asyncio.wait_for(handle, timeout=5)
+            await handle
 
     async def test_windows_failed_terminate_and_taskkill_leaves_record_active(self):
         # Failed terminate + failed taskkill on an exited leader: nothing
         # proved the tree died, so the record stays active for the host reaper.
         handle = bash("echo hi")
-        await asyncio.wait_for(handle, timeout=5)
-        for _ in range(100):
-            if handle._proc.poll() is not None:
-                break
-            await asyncio.sleep(0.05)
-        self.assertIsNotNone(handle._proc.poll())
+        await handle
+        # Let the watcher finish its POSIX reap before _IS_POSIX is patched below.
+        await _wait_retired(handle)
         handle._job = 999
         try:
             with mock.patch.object(bash_module, "_IS_POSIX", False):
@@ -1345,9 +1346,10 @@ class BashTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ok", result.output)
 
 
-async def _poll_group_dead(pgid: int, timeout: float = 5.0) -> None:
-    deadline = asyncio.get_running_loop().time() + timeout
-    while asyncio.get_running_loop().time() < deadline:
+async def _poll_group_dead(pgid: int) -> None:
+    # No time bound: a loaded box can take seconds to run a killed group's exit.
+    # Callers make sure the group would outlive a broken kill, such as by a marker.
+    while True:
         try:
             os.killpg(pgid, 0)
         except ProcessLookupError:
@@ -1355,7 +1357,6 @@ async def _poll_group_dead(pgid: int, timeout: float = 5.0) -> None:
         except PermissionError:
             pass  # transient teardown state on macOS
         await asyncio.sleep(0.05)
-    raise AssertionError(f"process group {pgid} still alive after {timeout}s")
 
 
 def _read_journal(path: str) -> list[dict]:
@@ -1378,6 +1379,11 @@ async def _retire_live_handles() -> None:
             live = list(bash_module._live_handles)
         if not live:
             return
+        if not any(t.name.endswith("(_watch)") and t.is_alive() for t in threading.enumerate()):
+            # A watcher died before retiring its handle; waiting would never end.
+            with bash_module._live_lock:
+                bash_module._live_handles.difference_update(live)
+            raise AssertionError(f"handles left live with no watcher thread: {live}")
         for handle in live:
             if not handle._reaped:
                 bash_module._signal_group(handle._pid, signal.SIGKILL)
