@@ -366,24 +366,41 @@ class BashHandle:
                 "bash(): orphan-journal enrollment failed (journal configured but the "
                 "pid could not be recorded); the spawned process was killed"
             )
-        if _IS_POSIX:
-            # Journal first, then open the gate: the child does not run the user
-            # command until this byte arrives. A failed write means the child
-            # already died; the status/EOF paths report that normally.
-            try:
-                os.write(self._status_read, b"\n")
-            except OSError:
-                pass
-        else:
-            # The child is already job-contained and journaled; resume is the
-            # last step. A failed resume would strand a permanently suspended
-            # child: fail closed via the assigned job.
-            if not cast("_winjob.JobProcess", self._proc).resume():
-                self._abort_spawn()
-                raise RuntimeError("bash(): Windows job containment could not be established")
-        threading.Thread(target=self._pump, daemon=True).start()
-        threading.Thread(target=self._report, daemon=True).start()
-        threading.Thread(target=self._watch, daemon=True).start()
+        # From the open gate to the last thread start, a SIGINT raised here as
+        # KeyboardInterrupt would leave a running command no caller holds, and a
+        # Thread.start it breaks may or may not have started its thread. Park it
+        # until all three run, then deliver it and stop the command.
+        parked: list[int] = []
+        previous = _park_sigint(parked)
+        try:
+            if _IS_POSIX:
+                # Journal first, then open the gate: the child does not run the user
+                # command until this byte arrives. A failed write means the child
+                # already died; the status/EOF paths report that normally.
+                try:
+                    os.write(self._status_read, b"\n")
+                except OSError:
+                    pass
+            else:
+                # The child is already job-contained and journaled; resume is the
+                # last step. A failed resume would strand a permanently suspended
+                # child: fail closed via the assigned job.
+                if not cast("_winjob.JobProcess", self._proc).resume():
+                    self._abort_spawn()
+                    raise RuntimeError("bash(): Windows job containment could not be established")
+            threading.Thread(target=self._pump, daemon=True).start()
+            threading.Thread(target=self._report, daemon=True).start()
+            threading.Thread(target=self._watch, daemon=True).start()
+        finally:
+            if previous is not None:
+                signal.signal(signal.SIGINT, previous)
+        try:
+            if parked:
+                signal.raise_signal(signal.SIGINT)
+        except BaseException:
+            # bash() raises, so no caller can await, kill or read this handle.
+            self.kill(signal.SIGKILL if _IS_POSIX else signal.SIGTERM)
+            raise
         self._schedule_background_completion_notice()
 
     @property
@@ -717,14 +734,16 @@ class BashHandle:
 
         self._creating_cell_awaited = asyncio.Event()
         activity = {"id": secrets.token_hex(16), "pid": self._pid, "active": True}
-        # Publish synchronously before bash() returns and the creating cell can end.
-        repl.emit({_BASH_ACTIVITY_MIME: activity})
-        notice = self._notify_background_completion(cell_finished, activity)
+        notice = None
         try:
+            # Publish synchronously before bash() returns and the creating cell can end.
+            repl.emit({_BASH_ACTIVITY_MIME: activity})
+            notice = self._notify_background_completion(cell_finished, activity)
             task = loop.create_task(notice)
         except BaseException:
             self.kill(signal.SIGKILL if _IS_POSIX else signal.SIGTERM)
-            notice.close()
+            if notice is not None:
+                notice.close()
             repl.emit({_BASH_ACTIVITY_MIME: {**activity, "active": False}})
             raise
         task.add_done_callback(_consume_notice_task)
@@ -868,7 +887,9 @@ class BashHandle:
         # CancelledError propagates, so no side effect can land after it.
         try:
             return await self._wait()
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            # KeyboardInterrupt: the SIGINT landed in this step's sync code
+            # before the await suspended, so it raised instead of cancelling.
             # Signal synchronously first: even if the cleanup awaits below are
             # re-cancelled, TERM is already delivered and the escalation timer
             # armed. The confirm wait runs as a shielded task so repeated
@@ -991,13 +1012,19 @@ class BashHandle:
         # A handle awaited before any other API use is a one-shot command tied
         # to the await (kill-on-cancel); touching the handle API first marks it
         # as a deliberate background handle whose awaits only wait.
-        try:
-            current_task = asyncio.current_task()
-        except RuntimeError:
-            current_task = None
-        creating_cell_waited = _creating_cell_waits_for(self._creating_cell_task, current_task)
         owned = not self._released
-        wait = self._wait_owned() if owned else self._wait()
+        try:
+            try:
+                current_task = asyncio.current_task()
+            except RuntimeError:
+                current_task = None
+            creating_cell_waited = _creating_cell_waits_for(self._creating_cell_task, current_task)
+            wait = self._wait_owned() if owned else self._wait()
+        except BaseException:
+            # A SIGINT before the one-shot await took ownership still stops its command.
+            if owned:
+                self.kill(signal.SIGKILL if _IS_POSIX else signal.SIGTERM)
+            raise
         self._released = True
         completed = False
         try:
@@ -1219,6 +1246,13 @@ def _only_detached_services_remain(leader: int, capture: frozenset[str]) -> bool
                 tree.add(kid)
                 pending.append(kid)
     return all(pid in tree for pid, proc in table.items() if proc.pgrp == leader and proc.state != "Z")
+
+
+def _park_sigint(parked: list[int]) -> Any:
+    """Record SIGINTs in `parked`; returns the handler to restore, or None if none was swapped."""
+    if threading.current_thread() is not threading.main_thread() or signal.getsignal(signal.SIGINT) is None:
+        return None
+    return signal.signal(signal.SIGINT, lambda signum, frame: parked.append(signum))
 
 
 def _signal_group(pid: int, sig: int) -> bool:

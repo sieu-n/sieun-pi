@@ -123,6 +123,49 @@ def reply_ok(repl: ReplProcess, request: dict) -> None:
     repl.send({"type": "host_reply", "id": request["id"], "data": {"status": "ok", "result": {}}})
 
 
+def _read_pid_file(path: str, timeout: float = 60.0) -> int:
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with open(path) as f:
+                text = f.read().strip()
+            if text:
+                return int(text)
+        except FileNotFoundError:
+            pass
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"no pid in {path} after {timeout} s")
+        time.sleep(0.02)
+
+
+def _group_has_live_member(pgid: int) -> bool:
+    # A killed member stays a zombie until its reaper runs, and on a loaded box
+    # the user manager that reaps orphans can stall for a minute.
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", "rb") as f:
+                fields = f.read().rsplit(b")", 1)[1].split()
+        except OSError:
+            continue
+        if int(fields[2]) == pgid and fields[0] != b"Z":
+            return True
+    return False
+
+
+def _marker_before_group_exit(marker: str, pgid: int, timeout: float = 60.0) -> bool:
+    """True if `marker` appears while process group `pgid` still runs; False once no member runs."""
+    deadline = time.monotonic() + timeout
+    while not os.path.exists(marker):
+        if not _group_has_live_member(pgid):
+            return os.path.exists(marker)
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"process group {pgid} neither exited nor touched {marker} in {timeout} s")
+        time.sleep(0.05)
+    return True
+
+
 class ReplTest(unittest.TestCase):
     def setUp(self) -> None:
         self.repl = ReplProcess()
@@ -465,19 +508,80 @@ class ReplTest(unittest.TestCase):
 
     def test_interrupted_await_bash_leaves_no_side_effects(self):
         # One-shot `await bash(...)` (the %%bash-rewrite pattern) must not leak
-        # the command past an interrupt.
+        # the command past an interrupt. The interrupt goes out once the cell is
+        # suspended in the await, and the command touches its marker only after
+        # the test creates `go`, which happens after the done event.
+        mime = "application/vnd.prime-agent.bash-activity+json"
         with tempfile.TemporaryDirectory() as tmp:
-            marker = os.path.join(tmp, "marker")
-            code = f"from rlm import bash\nr = await bash('sleep 1.5 && touch {marker}')"
+            marker, go = os.path.join(tmp, "marker"), os.path.join(tmp, "go")
+            command = f"while [ ! -e {go} ]; do sleep 0.05; done; touch {marker}"
+            code = "\n".join(
+                [
+                    "import asyncio",
+                    "from rlm import bash, repl",
+                    # Runs on the loop's next turn, which comes only once the cell suspends.
+                    "asyncio.get_running_loop().call_soon(repl.emit, {'application/json': {'suspended': True}})",
+                    f"r = await bash({command!r})",
+                ]
+            )
             self.repl.send({"type": "execute", "id": "ibash", "code": code})
-            time.sleep(0.4)
+            events = []
+            while not events or not events[-1].get("data", {}).get("application/json", {}).get("suspended"):
+                events.append(self.repl.read_event(timeout=60))
+            pid = next(e["data"][mime]["pid"] for e in events if e.get("data", {}).get(mime, {}).get("active"))
             self.repl.send({"type": "interrupt"})
-            events = self.repl.until_done("ibash")
+            events += self.repl.until_done("ibash")
             error = one(events, "error")
             self.assertEqual(error["ename"], "KeyboardInterrupt")
             self.assertEqual(one(events, "done")["status"], "error")
-            time.sleep(1.6)
-            self.assertFalse(os.path.exists(marker))
+            open(go, "w").close()
+            self.assertFalse(_marker_before_group_exit(marker, pid))
+
+    def test_interrupt_inside_bash_start_stops_the_command(self):
+        # A SIGINT that lands while bash() finishes starting, after the gate
+        # opened, must not leave a running command that no caller holds. Each
+        # hook sends the interrupt from inside one step of that start.
+        hooks = {
+            "thread-start": [
+                "real_start = threading.Thread.start",
+                "def start(thread):",
+                "    target = getattr(thread, '_target', None)",
+                "    if getattr(target, '__name__', '') == '_watch':",
+                "        threading.Thread.start = real_start",
+                "        open(pid_path, 'w').write(str(target.__self__._pid))",
+                "        repl._request_interrupt(None)",
+                "    return real_start(thread)",
+                "threading.Thread.start = start",
+                "restore = lambda: setattr(threading.Thread, 'start', real_start)",
+            ],
+            "activity-emit": [
+                "real_emit = repl.emit",
+                "def emit(data):",
+                "    real_emit(data)",
+                "    item = data.get('application/vnd.prime-agent.bash-activity+json') or {}",
+                "    if item.get('active') is True:",
+                "        repl.emit = real_emit",
+                "        open(pid_path, 'w').write(str(item['pid']))",
+                "        repl._request_interrupt(None)",
+                "repl.emit = emit",
+                "restore = lambda: setattr(repl, 'emit', real_emit)",
+            ],
+        }
+        for name, hook in hooks.items():
+            with self.subTest(hook=name), tempfile.TemporaryDirectory() as tmp:
+                marker, go, pid_path = (os.path.join(tmp, part) for part in ("marker", "go", "pid"))
+                command = f"while [ ! -e {go} ]; do sleep 0.05; done; touch {marker}"
+                code = "\n".join(
+                    ["import threading", "from rlm import bash, repl", f"pid_path = {pid_path!r}", *hook]
+                    + ["try:", f"    r = await bash({command!r})", "finally:", "    restore()"]
+                )
+                events = self.repl.execute(f"start-int-{name}", code)
+                error = one(events, "error")
+                self.assertEqual(error["ename"], "KeyboardInterrupt")
+                self.assertEqual(one(events, "done")["status"], "error")
+                pid = _read_pid_file(pid_path)
+                open(go, "w").close()
+                self.assertFalse(_marker_before_group_exit(marker, pid))
 
     def _interrupt_after_running(self, rid: str, code: str) -> list[dict]:
         self.repl.send({"type": "execute", "id": rid, "code": code})
