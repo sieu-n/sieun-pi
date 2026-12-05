@@ -1,5 +1,6 @@
 import type { Stats } from 'node:fs';
 import path from 'node:path';
+import { pathTokens } from '../path-tokens.mjs';
 import { deriveTitleFromPath } from './session-artifact-index';
 import type { WikiPageSummary } from './wiki';
 import { parseFrontmatter } from './wiki-frontmatter';
@@ -51,8 +52,6 @@ export function summarize(content: string, wikiPath: string, fileStat: Stats): W
 export const WIKI_URL = /^(\/(?:wiki\/)?(?:raw|page)\/)([^?#]*)/;
 /** Attributes that hold words for a reader, so a file name there is no link, such as a figure's caption or a citation's note. */
 export const READER_TEXT_ATTRS = /\s(?:alt|title|caption|note|aria-label)\s*=\s*(?:"[^"]*"|'[^']*')/gi;
-/** A run of path characters that ends in a file extension, such as `../run/chart.png` or `/raw/ev/run.txt`. */
-const PATH_TOKEN = /[\w./%~@+-]*\.[A-Za-z][\w]*/g;
 const TAG = /<[a-zA-Z][^>]*>/g;
 
 /** The content path a link or src value opens: a `/raw/` or `/page/` URL names it whole, and any other value is read from `page`'s folder. */
@@ -101,7 +100,7 @@ export function fileRefs(content: string, page: string): string[] {
 		}
 	}
 	const body = meta ? content.slice(0, meta.index) + content.slice(meta.index + meta[0].length) : content;
-	for (const [tag] of body.matchAll(TAG)) for (const [token] of tag.replace(READER_TEXT_ATTRS, ' ').matchAll(PATH_TOKEN)) add(fileTarget(token, page));
+	for (const [tag] of body.matchAll(TAG)) for (const token of pathTokens(tag.replace(READER_TEXT_ATTRS, ' '))) add(fileTarget(token, page));
 	if (!meta && !/\.html?$/i.test(page)) for (const [, target] of body.matchAll(/\]\(([^)\s]+)/g)) add(fileTarget(target, page));
 	return [...refs];
 }
@@ -112,7 +111,7 @@ export function fileRefs(content: string, page: string): string[] {
  */
 function namedFiles(content: string, page: string): string[] {
 	const files = new Set(fileRefs(content, page));
-	for (const [tag] of content.matchAll(TAG)) for (const [token] of tag.matchAll(PATH_TOKEN)) {
+	for (const [tag] of content.matchAll(TAG)) for (const token of pathTokens(tag)) {
 		const target = rootTarget(token);
 		if (target) files.add(target);
 	}
