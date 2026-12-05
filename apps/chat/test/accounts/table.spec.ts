@@ -109,6 +109,7 @@ test("5 a row used by threads shows the count with a hint that names the window"
   await expect(count).toHaveText(String(row!.sessions));
   await expect(count).toBeVisible();
   await count.hover();
+  await page.getByRole("tooltip").waitFor();
   await expect(page.getByRole("tooltip")).toContainText(text.hint);
 });
 
@@ -146,6 +147,7 @@ test("7 with no thread the account the pool picks next says Next request", async
   await expect(accountRow(page, next!).getByText(badge, { exact: true })).toBeVisible();
   await expect(page.getByRole("row").getByText(badge, { exact: true })).toHaveCount(1);
   await accountRow(page, next!).getByText(badge, { exact: true }).hover();
+  await page.getByRole("tooltip").waitFor();
   await expect(page.getByRole("tooltip")).toContainText(badge === "Manual" ? "This thread stays on this account." : "A new thread starts on this account.");
   await expect(page.getByRole("row").getByText("Auto", { exact: true })).toHaveCount(0);
 });
