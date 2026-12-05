@@ -97,7 +97,7 @@ import { ChatRecords, docKind, type DocSpec } from "./chat-records.ts";
 import { AGENTS, CHANNELS, FOR_ME, ROOMS, STATE } from "./record-kinds.ts";
 import { POSTS } from "./post-log.ts";
 import { readJson, Store, threadMarks, writeJson } from "./store.ts";
-import { modelRef, OWNER, parseConversationId, Threads, type ItemsSplit, type MovedRows } from "./threads.ts";
+import { modelRef, OWNER, parseConversationId, Threads, yieldLoop, type ItemsSplit, type MovedRows } from "./threads.ts";
 import { TurnWaits, type KeptWaits } from "./turn-waits.ts";
 import { QueueWatch, waitingPlace } from "./queue.ts";
 import { webEntry } from "./web-entry.ts";
@@ -694,6 +694,10 @@ export class App {
     times.mark("host");
     const watched = this.threads.stop();
     times.mark("threads", `${watched} watched conversations`);
+    // The thread list's save and the marks' save run in two turns, so a call that came in the first waits for one of them. Run back to back
+    // they held a hand-over's calls 500 to 1,325 ms on live on 12-05, while the old server ran outside the core scope. The marks and the
+    // sockets' close stay in one turn, so no row event goes to a page after the marks the successor numbers on from.
+    await yieldLoop();
     this.keepMarks();
     times.mark("row marks");
     for (const client of this.clients) client.socket.close();
@@ -2610,10 +2614,15 @@ export class App {
   /** Where a stop keeps the row marks without chat.sqlite's caches (`keepMarks`). */
   private readonly marksFile: string;
 
-  /** Keeps the row marks and each row's digest now for the next server, which takes them at its start (row-marks.ts `saved`). */
+  /**
+   * Keeps the row marks for the next server, which takes them at its start (row-marks.ts `saved`), with each row's digest as the last
+   * hello's lists read it, or as the server before kept it when this one built no hello. Until 12-05 the stop built the hello lists again
+   * here to digest every row as it stood then: 278 to 305 ms of CPU on a copy of the live data for a server that had built no hello, in
+   * the turn that held a hand-over's calls (~/work/p583-gc/stop-window). A server with neither builds them.
+   */
   private keepMarks(): void {
-    helloLists(new URLSearchParams(), this.helloSource(), this.hello, { marks: this.marks });
-    const saved = this.marks.saved(seenRows(this.hello.base!));
+    if (!this.hello.base && !this.marks.carried) helloLists(new URLSearchParams(), this.helloSource(), this.hello, { marks: this.marks });
+    const saved = this.marks.saved(this.marks.carried ? undefined : seenRows(this.hello.base!));
     if (this.store.caches) void this.store.caches.write(ROW_MARKS, saved);
     else writeJson(this.marksFile, saved);
   }

@@ -29,9 +29,12 @@ const KEPT_BOOTS = 4_000;
 /** One row as a hello's lists read it, which `saw` compares with the read before. */
 export type SeenRow = { id: string; digest: string };
 
-/** What a stop keeps for the next server (`saved`, `from`). */
+/**
+ * What a stop keeps for the next server (`saved`, `from`). `seen` holds each row's digest as of row event `seenN`; a save from before 12-05
+ * has no `seenN`, and its `seen` is as of `n`.
+ */
 export type SavedMarks = {
-  boots: string[]; n: number;
+  boots: string[]; n: number; seenN?: number;
   changed: Record<PartialList, [string, number][]>; removed: Record<PartialList, [string, number][]>; seen: Record<PartialList, [string, string][]>;
 };
 
@@ -60,7 +63,7 @@ export class RowMarks {
     if (!kept || !Array.isArray(kept.boots) || typeof kept.n !== "number" || !kept.changed || !kept.removed || !kept.seen) return marks;
     marks.boots.unshift(...kept.boots.filter(one => typeof one === "string").slice(-(KEPT_BOOTS - 1)));
     marks.n = kept.n;
-    marks.seenN = kept.n;
+    marks.seenN = typeof kept.seenN === "number" && kept.seenN <= kept.n ? kept.seenN : kept.n;
     marks.seen = { jobs: new Map(), conversations: new Map() };
     for (const list of PARTIAL_LISTS) {
       for (const [id, n] of kept.changed[list] ?? []) marks.changed[list].set(id, n);
@@ -70,13 +73,17 @@ export class RowMarks {
     return marks;
   }
 
-  /** What the next server takes: the marks and each row's digest now (`rows`). */
-  saved(rows: Record<PartialList, readonly SeenRow[]>): SavedMarks {
-    const entries = (maps: Record<PartialList, Map<string, number>>) => ({ jobs: [...maps.jobs], conversations: [...maps.conversations] });
-    return {
-      boots: [...this.boots], n: this.n, changed: entries(this.changed), removed: entries(this.removed),
-      seen: { jobs: rows.jobs.map(row => [row.id, row.digest]), conversations: rows.conversations.map(row => [row.id, row.digest]) },
-    };
+  /**
+   * What the next server takes: the marks, and each row's digest as the last hello's lists read it (`rows`) with the row event number then.
+   * A server that built no hello keeps the digests and the number it carried from the server before, and `rows` is left out. The next
+   * server's first hello marks a row that differs from its digest `ALWAYS` only when no event numbered after then marked it (`saw`), as this
+   * server's next hello would have.
+   */
+  saved(rows: Record<PartialList, readonly SeenRow[]> | undefined): SavedMarks {
+    const entries = <V>(maps: Record<PartialList, Map<string, V>>) => ({ jobs: [...maps.jobs], conversations: [...maps.conversations] });
+    const seen = this.seen ? entries(this.seen)
+      : { jobs: (rows?.jobs ?? []).map((row): [string, string] => [row.id, row.digest]), conversations: (rows?.conversations ?? []).map((row): [string, string] => [row.id, row.digest]) };
+    return { boots: [...this.boots], n: this.n, seenN: this.seenN, changed: entries(this.changed), removed: entries(this.removed), seen };
   }
 
   /** Whether a page's mark of the server with `boot` holds here: this server's, or one it numbers on from. */
