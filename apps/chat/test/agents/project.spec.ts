@@ -25,7 +25,7 @@ const panel = (page: Page) => page.getByTestId("agent-config");
 const project = (page: Page) => panel(page).locator('[data-fact="cwd"]');
 const projectsRead = (page: Page) => page.waitForResponse((answer) => new URL(answer.url()).pathname === "/api/projects" && answer.ok());
 
-test("a new agent runs in the project picked in the dialog, and its panel moves it to another one", async ({ page, request, made }) => {
+test("a new agent runs in the project picked in the dialog", async ({ page, made }) => {
   await openAgents(page);
   // The folder the dialog starts on is checked against the list the dialog itself read: the default is the folder most agents run in
   // (server/projects.ts), which other specs' agents can change after a list read before the load.
@@ -33,7 +33,7 @@ test("a new agent runs in the project picked in the dialog, and its panel moves 
   await newAgentButton(page).click();
   const list = (await (await read).json()) as Projects;
   test.skip(list.projects.length < 2, "needs two project folders on this server");
-  const [first, second] = list.projects as [Projects["projects"][0], Projects["projects"][0]];
+  const second = list.projects[1]!;
   const dialog = page.getByRole("dialog", { name: "Create agent" });
   const picker = dialog.getByRole("combobox", { name: "Project folder" });
   await expect(picker).toHaveValue(list.default!);
@@ -53,6 +53,19 @@ test("a new agent runs in the project picked in the dialog, and its panel moves 
   await expect(project(page)).toHaveAttribute("data-project", "yes");
   await expect(project(page).locator("code")).toHaveAttribute("title", second.path);
   await expect(project(page).getByText("No project", { exact: true })).toHaveCount(0);
+});
+
+// The move gets its own test with an agent made over the API: at box load 280 the Agents page load and the dialog above took up to 29 of
+// the 30 s a test has, in a run where each page step took 1 to 7 s, and the move needs neither.
+test("an agent's panel moves it to another project folder and refuses the home folder", async ({ page, request, made }) => {
+  const list = (await (await request.get("/api/projects")).json()) as Projects;
+  test.skip(list.projects.length < 2, "needs two project folders on this server");
+  const [first, second] = list.projects as [Projects["projects"][0], Projects["projects"][0]];
+  const agent = (await (await request.post("/api/agents", { data: { name: uniqueName("spec project move"), cwd: second.path } })).json()) as { id: string };
+  made.push(agent.id);
+  const id = agent.id;
+  await page.goto(`/#/agents/${encodeURIComponent(id)}`);
+  await expect(project(page).locator("code")).toHaveAttribute("title", second.path, { timeout: 20_000 });
 
   await project(page).getByRole("button", { name: "Change project folder" }).click();
   await project(page).getByRole("combobox", { name: "Project folder" }).selectOption(first.path);
