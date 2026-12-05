@@ -490,7 +490,11 @@ function releaseOf(path: string): string | undefined {
   }
   return undefined;
 }
-/** Skills of sieun-pi's own tooling, whose text tells how a walk is run: neither the prompt nor the fence shows them to a test agent away from sieun-pi. */
+/**
+ * Skills of sieun-pi's own tooling, whose text tells how a walk is run: neither the prompt nor the fence shows them to a test agent away from
+ * sieun-pi (`awayFromSource`), and both show them to one at home there. From 12-03 to 12-05 the fence hid them from every test agent, so a
+ * test agent at sieun-pi found sw-factory in its prompt and read 'No such file or directory' (p590).
+ */
 export const SOURCE_SKILLS = ["sw-factory"];
 /**
  * The commands of ~/.local/bin a test agent's PATH shows, each with a reader: git is the app repo's git shim, which runs the git of
@@ -519,10 +523,18 @@ export const HOME_ALLOW: readonly string[] = [
   // The app repo installs with pnpm, Chrome reads ~/.local/share/fonts, and the git shim runs the git its agent-git-shim/real-git names.
   ".nvm", ".bun", ...LOCAL_BIN.map(name => join(".local", "bin", name)), join(".local", "node"), ...["uv/python", "pnpm", "fonts", "agent-git-shim"].map(path => join(".local", "share", path)),
   ".gitconfig", ".bashrc", ".profile", join(".config", "uv"), join(".config", "pnpm"), join(".config", "matplotlib"),
-  ...["AGENTS.md", "pstack-models.json", "skills", "settings.json", "models.json", "models-store.json", "models", "mcp", "bin", "kernel-venv", "rlm"]
+  ...["AGENTS.md", "pstack-models.json", "settings.json", "models.json", "models-store.json", "models", "mcp", "bin", "kernel-venv", "rlm"]
     .map(name => join(PRIME_AGENT, name)),
-  ...PI_HOST_KEPT, join(".claude", "rules"), join(".agents", "skills"),
+  ...PI_HOST_KEPT, join(".agents", "skills"),
 ];
+/**
+ * Folders of links into a runtime release, which a Linux fence makes again as links to the release current when the fence was built
+ * (`wantedOf`), so a kernel that outlives a runtime swap still reads its skills. Kept whole, the folder showed prime-sync's new links, whose
+ * release the kernel's fence never bound: from 12-03 to 12-05 prime-sync swapped the runtime 120, 64 and 17 times a day, about 4 min apart at
+ * the median, and every skill of a longer-lived test kernel then read as missing (p590). prime-sync keeps a release while a kernel started under
+ * it lives (sync.py `prune_releases`). The macOS profile has no mounts and lets the agent read them as they are (`MAC_HOME_ALLOW`).
+ */
+const LINK_FOLDERS = [join(PRIME_AGENT, "skills"), join(".claude", "rules")];
 /**
  * Chrome's config folders and NSS store, each an empty writable folder in a Linux test agent's home: Chrome exits with "chrome_crashpad_handler:
  * --database is required" and a trap when it cannot make its crash folder under ~/.config (p551, 12-03).
@@ -542,7 +554,7 @@ const LOCAL_TOOLS: readonly (readonly [string, RegExp])[] = [
  * (`CACHES_SHARED`); the node on pi-host's PATH there, ~/.hermes/node, whose bin folder alone left npm's modules out; and git's global
  * ignore file, as git warns at each command when it cannot read ~/.config/git (his Mac, 12-04).
  */
-const MAC_HOME_ALLOW = [join("Library", "Caches", "ms-playwright"), join(".hermes", "node"), join(".config", "git")];
+const MAC_HOME_ALLOW = [join("Library", "Caches", "ms-playwright"), join(".hermes", "node"), join(".config", "git"), ...LINK_FOLDERS];
 /**
  * The folders outside his home a macOS test agent reads as absent, its data roots there: his per-user folder under /var/folders, whose
  * temp folder holds the Prime daemon's socket, Chrome's and Aside's SingletonSockets, aside-box logs and tool spills and whose cache folder
@@ -630,18 +642,21 @@ function absentOf(home: string, at: string | undefined, overlays: readonly Overl
  * folders, its ledger and its own duty files in the chat's data folder. A named ledger in a tree with no ledger path of his to show it at stays
  * readable at its own path. A ledger path of his in a tree stays as the mount point the agent's own ledger is bound on.
  */
-function wantedOf(home: string, at: string | undefined, writable: readonly string[], ledger: NamedLedger | undefined, agent?: string): string[] {
+function wantedOf(home: string, at: string | undefined, writable: readonly string[], ledger: NamedLedger | undefined, agent: string | undefined, away: boolean): string[] {
   const linked = LINK_DIRS.map(dir => join(home, dir)).filter(isDir).flatMap(dir => readdirSync(dir, { withFileTypes: true })
-    .filter(entry => entry.isSymbolicLink() && !SOURCE_SKILLS.includes(entry.name)).map(entry => join(dir, entry.name)));
+    .filter(entry => entry.isSymbolicLink() && !(away && SOURCE_SKILLS.includes(entry.name))).map(entry => join(dir, entry.name)));
   // A PATH folder in which the allow list names entries, such as ~/.local/bin (`LOCAL_BIN`), shows those entries alone. Before, pi-host's
   // PATH kept ~/.local/bin whole: on 12-03 a test agent's fence listed its 171 entries there, 49 of them links into folders it leaves out,
   // and `command -v gh` found the app repo's gh shim (p551).
   const named = HOME_ALLOW.map(path => join(home, path));
   const paths = [process.env.PATH, process.env.PYTHONPATH].flatMap(list => list ? list.split(":") : [])
     .filter(path => isAbsolute(path) && !named.some(name => name !== resolve(path) && inside(name, resolve(path))));
+  // The entries of a `LINK_FOLDERS` folder that are no link, such as a skill folder of his own, which show as they are.
+  const own = LINK_FOLDERS.map(dir => join(home, dir)).filter(isDir).flatMap(dir => readdirSync(dir, { withFileTypes: true })
+    .filter(entry => !entry.isSymbolicLink()).map(entry => join(dir, entry.name)));
   const releases = new Set(linked.filter(existsSync).map(path => releaseOf(realpathSync.native(path))).filter(dir => dir !== undefined));
   const reads = [...releases].flatMap(dir => RELEASE_READS.map(path => join(dir, path)));
-  return [...kernelCode, ...binDir ? [binDir] : [], ...linked, ...reads, ...paths, ...at ? [at] : [], ...writable, ...ledger ? ledger.at.length ? ledger.at : [ledger.file] : [],
+  return [...kernelCode, ...binDir ? [binDir] : [], ...linked, ...own, ...reads, ...paths, ...at ? [at] : [], ...writable, ...ledger ? ledger.at.length ? ledger.at : [ledger.file] : [],
     ...agent && /^[\w.-]+$/.test(agent) ? [join(home, CHAT_AGENTS, agent)] : []];
 }
 
@@ -649,7 +664,7 @@ function wantedOf(home: string, at: string | undefined, writable: readonly strin
  * The paths a test agent's allow list keeps, each one that exists: the `homeShown` paths, the paths every fence keeps (`wantedOf`), the
  * kernel's Python install and the folders of each runtime release on PATH or PYTHONPATH that its kernel guard reads.
  */
-function allowedOf(home: string, at: string | undefined, writable: readonly string[], ledger: NamedLedger | undefined, agent: string | undefined, python: string | undefined, platform: NodeJS.Platform): string[] {
+function allowedOf(home: string, at: string | undefined, writable: readonly string[], ledger: NamedLedger | undefined, agent: string | undefined, python: string | undefined, platform: NodeJS.Platform, overlays: readonly Pick<Overlay, "real">[] = []): string[] {
   // The kernel's Python install, two folders above its real interpreter: uv's cpython-<version> folder.
   const install = python && existsSync(python) ? [python, dirname(dirname(realpathSync.native(python)))] : [];
   // The release folders that hold a PATH or PYTHONPATH folder, whose kernel guard a sitecustomize there loads by a relative path.
@@ -659,7 +674,7 @@ function allowedOf(home: string, at: string | undefined, writable: readonly stri
     return undefined;
   }).filter(dir => dir !== undefined));
   install.push(...[...releases].flatMap(dir => [...RELEASE_READS, join("legacy", "prime", "rules")].map(path => join(dir, path))));
-  return [...homeShown(home, platform), ...wantedOf(home, at, writable, ledger, agent), ...install]
+  return [...homeShown(home, platform), ...wantedOf(home, at, writable, ledger, agent, awayFromSource(at, overlays, home)), ...install]
     .flatMap(path => platform === "linux" ? releaseLoaded(path) : [path]).filter(existsSync);
 }
 
@@ -723,7 +738,7 @@ function homeAllowed(home: string, at: string | undefined, overlays: readonly Ov
   const reals = overlays.map(o => realOf(o.real));
   // fence-bin is read outside the fence alone, where its scripts are copied to the fence's run folder (`binCopy`), and its name would show
   // as a mount of its own.
-  const wanted = allowedOf(home, at, writable, ledger, agent, python, "linux").filter(path => path !== binDir && !reals.some(r => inside(realOf(path), r)));
+  const wanted = allowedOf(home, at, writable, ledger, agent, python, "linux", overlays).filter(path => path !== binDir && !reals.some(r => inside(realOf(path), r)));
   const links = new Map<string, string>();
   const kept = new Set<string>();
   const outside = new Set<string>();
