@@ -16,10 +16,12 @@ Four rules for live :5184 come first.
 - A release goes live on the type checks, `fixture.test.ts` and the boot check, and the tests of the files it changed run after the hand-over. When your release log ends `live, with N red test file(s)`, fix each file it marks `red from this range` and send each one marked `red before this range` to your parent in the same turn. `references/releases.md` says what the log and `<release>/test-reds.json` list for each red file. The pre-push hook refuses a push that fails the server type check. `node scripts/release-apps-chat.mjs --checks-only <sha>` runs the page check and the other gates on any commit and changes nothing live.
 - A walk of the owner's real rooms on live :5184 runs in a throwaway browser profile and lets only GET through, with `page.route('**/api/**', ...)` set before the first load and every other call answered `{"ok":true}`, because opening a room posts `/api/c/<id>/read`, which moves his read mark, and every page posts `/api/timings` into his speed data.
 
-Two more rules break something when missed.
+Four more rules break something when missed.
 
 - Only agent factory's work thread runs `scripts/install-pi-host-box.mjs`, and any other thread sends agent factory the pushed pi-host or pi-rlm sha with one line on what it changes and what could break.
 - Any walk on live :5184 that needs an owner send, blind or not, makes its own agent and room with `test: true` (`POST /api/agents`, `POST /api/rooms`) or runs the fixture, never types into a real agent's DM, and archives them after the walk.
+- A job removes only the paths it made, by exact path, never by a glob under /tmp or another shared folder, where other jobs keep their run folders.
+- A test that flakes at box load gets a fix job at once, never a wait for the next daily run, and the fix waits for the real event or bounds CPU time, never a longer timeout (`references/releases.md`).
 
 The sections "How agents should write in a room", "Reactions and threads", "A behavior change is done when a blind fresh session behaves" and "Agents own their area through duties" are short here, and each names the file under `references/` to open before that work. "Removing a feature" and "Adding no rules nobody asked for" hold for every change, and "Where the chat server keeps its data" ends this file.
 
@@ -64,7 +66,6 @@ A change to how agents write is done only when a blind fresh session, given the 
 `references/blind-check.md` has the 7 steps, each blind script with its `--set` and what it checks, and how to read a fail.
 
 - Never steer the test agent, never tell it it is a test, and never reuse an agent that saw an earlier run, because each of those makes the run no longer blind.
-- A test of role text or prompt steps finds a step by its text, never by its index or number.
 - A new param on an agent tool gets the same check, and a blind fresh agent must pick it unprompted (c210).
 - One passing run alone shows no change, so count how often that check failed in the stored replies before and after a text change.
 

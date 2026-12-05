@@ -10,3 +10,12 @@ The log's last lines list each red test file with its failing test, the last com
 The same list is in `<release>/test-reds.json`, which reads `"done": false` while the tests run, and one line per release goes to `~/work/apps-chat-release-tests/last.jsonl`. The header of `scripts/release-apps-chat.mjs` has the details.
 
 Agent factory's Area review counts every file whose last run failed until a later release runs it green.
+
+## A test that flakes at box load
+
+A test that fails in the release run and passes alone, or fails only while us-metal02 is busy, gets a fix job at once.
+Left for the next daily run to watch, it stays red for another day, as first-hello.spec.ts did in 9 of 14 runs at load 480 to 615.
+
+- The fix makes the test wait for the real event it needs, such as the page's GET of the thread's items, never for a fixed time.
+- A test that times work compares CPU time from `process.cpuUsage()` against a control run in the same process, as `apps/chat/test/server/usage-restore.test.ts` and `packages/pi-host/test/durable/cache-shape.test.ts` do.
+- A longer timeout or a retry is no fix, because a load of 250 to 650 on 80 cores stretches any wall-clock bound.
