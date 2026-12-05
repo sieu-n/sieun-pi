@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { fakeLive } from "../fake-live";
 import { open, tag, timingLines } from "./helpers";
 
 /**
@@ -14,9 +15,10 @@ declare global {
 /**
  * Keeps the page's lane to the test's own calls. The fixture is shared: with the live socket open, the hello makes the page read ahead the
  * rooms and boards every other spec made (129 room and 72 agent reads in a failed run on 11-23), 2 at once, so networkidle never came and the
- * test's released reads waited behind them. Each test's writes read their panel again on their own (membership.ts `refresh`).
+ * test's released reads waited behind them. Each test's writes read their panel again on their own (membership.ts `refresh`). The page's
+ * sockets never open, so no hello comes and the page reads only what the test asks.
  */
-const noSocket = (page: Page) => page.routeWebSocket(/\/api\/live/, () => {});
+const noSocket = (page: Page) => fakeLive(page, { shut: true });
 
 /** Holds every request to a path matching `match` until the returned function runs, and lists the ones that went out. */
 async function hold(page: Page, match: RegExp): Promise<{ sent: string[]; release: () => void }> {
