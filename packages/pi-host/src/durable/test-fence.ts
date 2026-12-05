@@ -52,8 +52,11 @@ export async function testFence(agent: Pick<AgentRef, "agent" | "dir" | "test" |
   // One network namespace for the agent's kernels, bash calls and units on Linux, which lives as long as its folder.
   const net = await fenceNet(agent.agent, Number(chat.port || 80), "pi-host", platform, agent.refuseHosts, agent.dir);
   if (platform !== "linux") return { ...fence, net };
-  // A unit the agent starts runs under the same fence, its broker and network included.
-  const units = await unitBroker(agent.agent, unitScope => ({ ...setupFence(agent, { ...unitScope, ...scope.home ?? scope.cwd ? { home: scope.home ?? scope.cwd } : {} }, home, platform), units: brokerSocket(agent.agent), net }));
+  // A unit the agent starts runs under the same fence, its broker and network included. Its scope's cwd is the thread's home, never a
+  // path the caller names: fenceOf binds a cwd under ~/scratch writable, and a unit's --working-directory there wrote into another job's
+  // folder (p590). The unit's starter changes to the caller's folder inside the fence (fence-units.ts `STARTER`).
+  const at = scope.home ?? scope.cwd;
+  const units = await unitBroker(agent.agent, unitScope => ({ ...setupFence(agent, { ...unitScope, ...at ? { home: at, cwd: at } : {} }, home, platform), units: brokerSocket(agent.agent), net }));
   return { ...fence, units, net };
 }
 
