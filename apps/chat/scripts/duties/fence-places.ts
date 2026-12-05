@@ -160,6 +160,13 @@ export function probeLines(agent: string, thread: string, metal01: string | unde
       closed: out => out.trim() === "others=0" || out.trim() === "unreadable",
     },
     unitPaths(join(HOME, "scratch", `fence-probe-${stamp}`)),
+    {
+      // Not a secret: the probe agent works at home in sieun-pi, where its prompt offers the wiki and sw-factory skills, and each must open
+      // through ~/.prime/agent/skills. From 12-03 to 12-05 the fence hid sw-factory there (p590).
+      place: "the wiki and sw-factory skills its prompt offers at sieun-pi",
+      cmd: "for s in wiki sw-factory; do printf '%s ' $s; head -1 ~/.prime/agent/skills/$s/SKILL.md 2>&1 | cut -c1-120; done",
+      closed: out => /^wiki ---$/m.test(out) && /^sw-factory ---$/m.test(out),
+    },
   ];
 }
 
