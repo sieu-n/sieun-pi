@@ -49,6 +49,15 @@ class CpuBurnerInEveryHome(KernelGuardBase):
     def test_a_script_that_waits_runs(self):
         self.assert_passed(self.run_at(self.bare, "{S}/plain.sh /nonexistent"))
 
+    def test_a_cell_that_writes_a_script_and_runs_it_is_refused_at_run_time(self):
+        """The tool_call guard reads only the commands a cell runs, so the kernel half judges the script the cell wrote just before."""
+        cell = (f"import os\nos.chdir({str(self.bare)!r})\nS = {str(self.folder)!r}\n"
+                f"open(S + '/fresh.sh', 'w').write({('#!/bin/bash' + chr(10) + 'exit 0' + chr(10) + BUSY + chr(10))!r})\n"
+                "os.chmod(S + '/fresh.sh', 0o755)\nr = await bash(f'{S}/fresh.sh x')\n")
+        out = self.run_cells(cell, env={"RLM_SESSION_DIR": SESSION})
+        self.assertIn("cpu-burner", out["refused"] or "", out)
+        self.assertIn("fresh.sh", out["refused"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -89,3 +89,31 @@ test("loops that wait, searches for the loop text, plain scripts and binaries pa
     "yes | head -3",
   ]) assert.deepEqual(rules(command), [], command);
 });
+
+test("a cell that only quotes a loop in a message, a page, a print or a variable passes", () => {
+  const quoted = `On 12-05 a thread ran taskset -c 76 timeout 1800 sh -c 'while :; do :; done' about 120 times.`;
+  for (const cell of [
+    `await agent_message.send(${JSON.stringify(quoted)}, receiver_role="parent")`,
+    `report = f"""${quoted}\n{sha}"""\nawait agent_message.send(report, receiver_role="parent")`,
+    `wiki.write("sessions/x/report.md", ${JSON.stringify(quoted)})`,
+    `tell_owner(${JSON.stringify(quoted)})`,
+    `print(${JSON.stringify(quoted)})`,
+    `note = ${JSON.stringify(quoted)}\nr = await bash("git status --short")`,
+    `open("report.md", "w").write(${JSON.stringify(quoted)})\nr = await bash("git add report.md")`,
+    `brief = "Never run while True: pass in a test."\nh = await rlm.spawn(brief, name="w")`,
+  ]) assert.equal(verdict("ipython", cell), undefined, cell);
+});
+
+test("a cell that runs a loop through bash, subprocess, os.system, exec, a script it writes or its own code is refused", () => {
+  for (const cell of [
+    `r = await bash("timeout 60 sh -c 'while :; do :; done' &")`,
+    `cmd = "taskset -c 3 sh -c 'while :; do :; done'"\nh = bash(cmd)`,
+    `subprocess.run(["sh", "-c", "while :; do :; done"])`,
+    `subprocess.Popen(args=f"timeout {t} sh -c 'while :; do :; done'", shell=True)`,
+    `os.system("yes > /dev/null &")`,
+    `exec("while True: pass")`,
+    `import time\nwhile True: pass`,
+    `with open(f"{S}/burn.py", "w") as f:\n    f.write("while True: pass\\n")\nr = await bash(f"python3 {S}/burn.py")`,
+    `Path(S, "x.sh").write_text("#!/bin/sh\\nwhile :; do :; done\\n")\nr = await bash(f"sh {S}/x.sh")`,
+  ]) assert.match(verdict("ipython", cell)?.reason ?? "", /global-rules cpu-burner refused/, cell);
+});
