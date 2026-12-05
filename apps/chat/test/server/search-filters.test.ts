@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { after, before, describe as suite, test } from "node:test";
 import type { SearchHit, SearchPlace, SearchResult } from "../../web/src/lib/api/types.ts";
 import { FIXTURE_AGENTS as agents, FIXTURE_IDS as ids } from "../../server/fixture/seed.ts";
-import { and, eq, holds, not, type EntryDoc, type PostDoc } from "../../server/search-engine.ts";
+import { startOwnMeili } from "../../server/meili.ts";
+import { and, eq, holds, not, SearchEngine, type EntryDoc, type PostDoc } from "../../server/search-engine.ts";
 import { hitLink, parseHas, parseQuery, SEARCH_PLACES, threadTitle } from "../../server/search.ts";
 import { describe, indexedAuthor } from "../../server/search-snippet.ts";
 import { start, type Running } from "./helpers.ts";
@@ -19,10 +20,28 @@ suite("search filters", () => {
   before(async () => { s = await start(); });
   after(() => s.close());
   const search = (query: string) => s.get<SearchResult>(`/api/search?q=relay&limit=100&${query}`);
+  /**
+   * Runs `measure` until the `control` search reads the same hits before and after it, and gives what that run measured, so the sums and
+   * lists a test compares come from one state of the index. The fixture's agents write at real time after the server starts and after each
+   * post: at box load 330 to 660 on 12-05 their notes, such as QUIET_NOTE ("Read the relay log and the board..."), reached search between
+   * two searches of one measurement, 14 entries of the work threads, and a sum of places was 14 more than the search of all of them.
+   */
+  const steady = async <T>(measure: () => Promise<T>, control = () => search("")): Promise<T> => {
+    for (let run = 1; ; run++) {
+      const before = ids_(await control());
+      const measured = await measure();
+      const after = ids_(await control());
+      if (JSON.stringify(after) === JSON.stringify(before)) return measured;
+      assert.ok(run < 20, `the index changed during each of ${run} runs`);
+    }
+  };
 
   test("each hit's where is root, thread or tool: rooms hold root and thread, threads only thread, and jobs and tools only tool", async () => {
-    const all = await search("");
-    const [rooms, thread, tool] = await Promise.all([search("place=channels,dms,solo"), search("place=threads"), search("place=jobs,tools")]);
+    const { all, rooms, thread, tool, roomsAndThreads } = await steady(async () => {
+      const all = await search("");
+      const [rooms, thread, tool] = await Promise.all([search("place=channels,dms,solo"), search("place=threads"), search("place=jobs,tools")]);
+      return { all, rooms, thread, tool, roomsAndThreads: await search("place=channels,dms,solo,threads") };
+    });
     assert.ok(rooms.total > 0 && thread.total > 0 && tool.total > 0);
     assert.equal(rooms.total + tool.total, all.total);
     assert.ok(rooms.hits.every(hit => hit.where === "root" || hit.where === "thread"), "rooms");
@@ -30,7 +49,7 @@ suite("search filters", () => {
     for (const [where, result] of [["thread", thread], ["tool", tool]] as const) assert.ok(result.hits.every(hit => hit.where === where), where);
     assert.deepEqual(ids_(thread), rooms.hits.filter(hit => hit.where === "thread").map(hit => hit.id).sort(), "threads is the replies among the rooms' hits");
     assert.ok(all.hits.filter(hit => hit.kind === "tool").every(hit => hit.where === "tool"));
-    assert.deepEqual(ids_(await search("place=channels,dms,solo,threads")), ids_(rooms), "threads adds no hit to the rooms that hold it");
+    assert.deepEqual(ids_(roomsAndThreads), ids_(rooms), "threads adds no hit to the rooms that hold it");
   });
 
   test("a room's place finds the replies in its threads, and no reply of another kind of room", async () => {
@@ -71,11 +90,25 @@ suite("search filters", () => {
   });
 
   test("channels, dms, solo, jobs and tools split every hit, threads is the replies of the first three, OR-ed within, AND-ed with in and from", async () => {
-    // "quiet" keeps Vent from answering: its two answers landed 260 to 700 ms after the send, in the middle of this test on a loaded box.
+    // "quiet" keeps Vent from posting an answer, which said "relay" too; its private note still lands at real time, and `steady` waits it out.
     const dm = await s.send("POST", "/api/c/dm_vent/send", { text: "quiet: is the relay up in the DM too", requestId: "filters-place-dm" });
     assert.equal(dm.status, 200, JSON.stringify(dm.body));
-    const all = await search("");
-    const by = Object.fromEntries(await Promise.all(SEARCH_PLACES.map(async place => [place, await search(`place=${place}`)] as const)));
+    const m = await steady(async () => ({
+      all: await search(""),
+      by: Object.fromEntries(await Promise.all(SEARCH_PLACES.map(async place => [place, await search(`place=${place}`)] as const))),
+      words: await s.get<SearchResult>("/api/search?q=clock&place=solo&limit=100"),
+      rootWords: await s.get<SearchResult>("/api/search?q=clock&place=channels,dms,solo&limit=100"),
+      mix: await search("place=jobs,threads"),
+      channelsAndThreads: await search("place=channels,threads"),
+      repeated: await search("place=jobs&place=threads"),
+      cased: await search("place=Job,THREAD"),
+      typed: await s.get<SearchResult>("/api/search?q=relay%20place:jobs%20place:threads&limit=100"),
+      toolCalls: await search("place=tool%20calls"),
+      every: await search("place=channels,dms,solo,threads,jobs,tools"),
+      none: await search(`in=${ids.cutoverChannel}&place=solo,dms`),
+      ownerJobs: await search("from=owner&place=jobs"),
+    }));
+    const { all, by, mix } = m;
     const inRoom = (hit: SearchHit) => hit.where === "root" || hit.where === "thread";
     const fits: Record<SearchPlace, (hit: SearchHit) => boolean> = {
       channels: hit => inRoom(hit) && hit.conversation.kind === "channel",
@@ -96,19 +129,16 @@ suite("search filters", () => {
     assert.deepEqual(ids_(by.threads!), replies, "threads is the replies among channels, dms and solo");
     assert.ok(by.channels!.hits.some(hit => hit.where === "thread") && by.channels!.hits.some(hit => hit.where === "root"), "a channel's posts and its replies");
     assert.ok(by.solo!.hits.some(hit => hit.conversation.id === ids.soloRoom), "a Solo room's posts");
-    const words = await s.get<SearchResult>("/api/search?q=clock&place=solo&limit=100");
-    assert.deepEqual(ids_(words), ids_(await s.get<SearchResult>("/api/search?q=clock&place=channels,dms,solo&limit=100")), "a root chat's words");
-    const mix = await search("place=jobs,threads");
+    assert.deepEqual(ids_(m.words), ids_(m.rootWords), "a root chat's words");
     assert.equal(mix.total, by.jobs!.total + by.threads!.total);
-    assert.equal((await search("place=channels,threads")).total, by.channels!.total + by.threads!.total - by.channels!.hits.filter(hit => hit.where === "thread").length, "a reply named by two places counts once");
-    assert.deepEqual(ids_(await search("place=jobs&place=threads")), ids_(mix));
-    assert.deepEqual(ids_(await search("place=Job,THREAD")), ids_(mix));
-    assert.deepEqual(ids_(await s.get<SearchResult>("/api/search?q=relay%20place:jobs%20place:threads&limit=100")), ids_(mix));
-    assert.deepEqual(ids_(await search("place=tool%20calls")), ids_(by.tools!));
-    assert.deepEqual(ids_(await search("place=channels,dms,solo,threads,jobs,tools")), ids_(all));
-    assert.equal((await search(`in=${ids.cutoverChannel}&place=solo,dms`)).total, 0);
-    const ownerJobs = await search("from=owner&place=jobs");
-    assert.ok(ownerJobs.hits.every(hit => fits.jobs(hit) && hit.author.id === "owner"));
+    assert.equal(m.channelsAndThreads.total, by.channels!.total + by.threads!.total - by.channels!.hits.filter(hit => hit.where === "thread").length, "a reply named by two places counts once");
+    assert.deepEqual(ids_(m.repeated), ids_(mix));
+    assert.deepEqual(ids_(m.cased), ids_(mix));
+    assert.deepEqual(ids_(m.typed), ids_(mix));
+    assert.deepEqual(ids_(m.toolCalls), ids_(by.tools!));
+    assert.deepEqual(ids_(m.every), ids_(all));
+    assert.equal(m.none.total, 0);
+    assert.ok(m.ownerJobs.hits.every(hit => fits.jobs(hit) && hit.author.id === "owner"));
   });
 
   test("each hit carries the link that opens it, and a reply names its thread", async () => {
@@ -125,14 +155,17 @@ suite("search filters", () => {
   });
 
   test("from takes many values as a comma list or repeated, OR-ed, and agent names in any case", async () => {
-    const [owner, vent, crawler] = await Promise.all([search("from=owner"), search(`from=${agents.vent}`), search(`from=${agents.crawler}`)]);
-    assert.ok(owner.total > 0 && vent.total > 0 && crawler.total > 0);
-    const both = await search(`from=owner,${agents.vent}`);
-    assert.equal(both.total, owner.total + vent.total);
-    assert.deepEqual(ids_(await search(`from=owner&from=${agents.vent}`)), ids_(both));
-    assert.deepEqual(ids_(await search("from=Vent")), ids_(vent));
-    assert.deepEqual(ids_(await search("from=crawler%20vp")), ids_(crawler));
-    assert.deepEqual(ids_(await s.get<SearchResult>("/api/search?q=relay%20from:owner%20from:vent&limit=100")), ids_(both));
+    const m = await steady(async () => ({
+      owner: await search("from=owner"), vent: await search(`from=${agents.vent}`), crawler: await search(`from=${agents.crawler}`),
+      both: await search(`from=owner,${agents.vent}`), repeated: await search(`from=owner&from=${agents.vent}`), named: await search("from=Vent"),
+      crawlerNamed: await search("from=crawler%20vp"), typed: await s.get<SearchResult>("/api/search?q=relay%20from:owner%20from:vent&limit=100"),
+    }));
+    assert.ok(m.owner.total > 0 && m.vent.total > 0 && m.crawler.total > 0);
+    assert.equal(m.both.total, m.owner.total + m.vent.total);
+    assert.deepEqual(ids_(m.repeated), ids_(m.both));
+    assert.deepEqual(ids_(m.named), ids_(m.vent));
+    assert.deepEqual(ids_(m.crawlerNamed), ids_(m.crawler));
+    assert.deepEqual(ids_(m.typed), ids_(m.both));
   });
 
   test("from an agent finds its posts, its agent messages and its own work, jobs included", async () => {
@@ -153,22 +186,30 @@ suite("search filters", () => {
   });
 
   test("in takes a channel or Solo room name, with or without #, and an agent name for its DM", async () => {
-    const channel = await search(`in=${ids.cutoverChannel}`);
-    assert.ok(channel.total > 0);
-    assert.deepEqual(ids_(await search("in=pi-cutover")), ids_(channel));
-    assert.deepEqual(ids_(await search("in=%23PI-Cutover")), ids_(channel));
-    const room = await search(`in=${ids.soloRoom}`);
-    assert.ok(room.total > 0);
-    assert.deepEqual(ids_(await search("in=Relay%20Protocol")), ids_(room));
-    assert.deepEqual(ids_(await search("in=vent")), ids_(await search(`in=${agents.vent}`)));
+    const m = await steady(async () => ({
+      channel: await search(`in=${ids.cutoverChannel}`), channelName: await search("in=pi-cutover"), channelHash: await search("in=%23PI-Cutover"),
+      room: await search(`in=${ids.soloRoom}`), roomName: await search("in=Relay%20Protocol"),
+      dm: await search(`in=${agents.vent}`), dmName: await search("in=vent"),
+    }), async () => {
+      // Vent's DM reaches its comm thread, which only a scoped search reads.
+      const [all, dm] = await Promise.all([search(""), search(`in=${agents.vent}`)]);
+      return { hits: [...all.hits, ...dm.hits], total: all.total + dm.total };
+    });
+    assert.ok(m.channel.total > 0);
+    assert.deepEqual(ids_(m.channelName), ids_(m.channel));
+    assert.deepEqual(ids_(m.channelHash), ids_(m.channel));
+    assert.ok(m.room.total > 0);
+    assert.deepEqual(ids_(m.roomName), ids_(m.room));
+    assert.deepEqual(ids_(m.dmName), ids_(m.dm));
   });
 
   test("in takes a job's name as a hit shows it, so an agent scopes to a job the way it reads it", async () => {
     const id = `${ids.vent}:14`;
     const job = (await search("")).hits.find(hit => hit.conversation.id === id)!;
-    const byId = await search(`in=${encodeURIComponent(id)}`);
-    assert.ok(byId.total > 0);
-    assert.deepEqual(ids_(await search(`in=${encodeURIComponent(job.conversation.name.toUpperCase())}`)), ids_(byId));
+    const byId = () => search(`in=${encodeURIComponent(id)}`);
+    const { scoped, named } = await steady(async () => ({ scoped: await byId(), named: await search(`in=${encodeURIComponent(job.conversation.name.toUpperCase())}`) }), byId);
+    assert.ok(scoped.total > 0);
+    assert.deepEqual(ids_(named), ids_(scoped));
   });
 
   test("an unknown value is a 400 that names it", async () => {
@@ -279,4 +320,46 @@ suite("the pieces filters are built from", () => {
     assert.equal(hitLink("ch_x", "p4", "p1"), "#/c/ch_x?thread=p1&m=p4");
     assert.equal(threadTitle("**Ship** the `relay`\n\nnow"), "Ship the relay now");
   });
+});
+
+test("a post changed again while the send of its earlier copy is on its way is counted once, from memory", async () => {
+  // At box load 330 to 660 on 12-05 a channel reply came back twice, once from Meilisearch and once from memory: its second change dropped
+  // the mark of the send in flight, a search's fetch found no copy yet, and the filter stopped naming it before Meilisearch indexed that send.
+  const own = await startOwnMeili();
+  const cursors = new Map<string, string>();
+  const engine = new SearchEngine({
+    connect: async () => own.meili, sources: [], allPosts: () => [],
+    cursors: { get: box => cursors.get(box), set: (box, cursor) => void cursors.set(box, cursor) }, channelCopy: /^\[#/, log: () => undefined,
+  });
+  const { put } = own.meili;
+  try {
+    await engine.settled();
+    const held: (() => void)[] = [];
+    const tasks: Promise<{ taskUid: number }>[] = [];
+    own.meili.put = (uid, docs) => {
+      const task = new Promise<void>(resolve => held.push(resolve)).then(() => put.call(own.meili, uid, docs));
+      tasks.push(task);
+      return task;
+    };
+    const post = (text: string): PostDoc => ({ id: "p_ch_p9", source: "post", kind: "room.reply", text, reactions: "", at: 1, tier: 0, author: "owner", room: "ch", post: "p9", dm: false, listed: true, ownerPost: true, has: [] });
+    engine.postChanged("p_ch_p9", post("the numbat reply"));
+    // The first send after a quiet spell leaves at once; it waits here until the test lets it reach Meilisearch.
+    for (let turn = 0; !held.length; turn++) {
+      assert.ok(turn < 10_000, "the send left");
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    engine.postChanged("p_ch_p9", post("the numbat reply, edited"));
+    const posts = eq("source", "post");
+    assert.equal((await engine.search("numbat", posts, { sort: "relevance", limit: 10 })).total, 1, "before Meilisearch has the first copy");
+    held[0]!();
+    await own.meili.waitTask(await tasks[0]!);
+    for (const sort of ["relevance", "recent"] as const) {
+      const answer = await engine.search("numbat", posts, { sort, limit: 10 });
+      assert.deepEqual([answer.total, answer.docs.map(doc => doc.text)], [1, ["the numbat reply, edited"]], sort);
+    }
+  } finally {
+    own.meili.put = put;
+    engine.stop();
+    own.stop();
+  }
 });

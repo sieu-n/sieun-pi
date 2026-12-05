@@ -347,7 +347,10 @@ export function docMatches(doc: SearchDoc, words: readonly string[]): number {
  * says whether Meilisearch held a document of this id before that send: `true` once a fetch found one, `false` once a fetch found none,
  * and unset until one asked. A relevance search ranks a held document by Meilisearch's copy and every other one by the engine's rule.
  */
-/** `sending` marks a document from the moment its send leaves, before Meilisearch answers with its `task`. */
+/**
+ * `sending` marks a document from the moment its send leaves, before Meilisearch answers with its `task`, and keeps marking it when a newer
+ * copy replaces it in `pending`: until that copy's own send, Meilisearch may index the earlier one at any time.
+ */
 type Pending = { doc: SearchDoc | null; task?: number; held?: boolean; sending?: true };
 
 /** The engine's rule for the hits Meilisearch does not rank: tier, then how often the words occur, then newest first. */
@@ -719,7 +722,7 @@ export class SearchEngine {
             if (!merged) continue;
             foldedText(merged);
             // A copy Meilisearch held of the entry is still there; one it did not hold may have landed since, with the send in flight.
-            this.pending.set(doc.id, { doc: merged, ...(was?.held ? { held: true } : {}) });
+            this.pending.set(doc.id, { doc: merged, ...(was?.held ? { held: true } : {}), ...(was?.sending ? { sending: true as const } : {}) });
             this.unsent.set(doc.id, merged);
           }
         }
@@ -822,7 +825,8 @@ export class SearchEngine {
    */
   postChanged(id: string, doc: PostDoc | null): void {
     if (!this.ready) return;
-    this.pending.set(id, { doc });
+    // An earlier copy's send may still be on its way into Meilisearch, so the id stays named in its filter until this copy's own send.
+    this.pending.set(id, { doc, ...(this.pending.get(id)?.sending ? { sending: true as const } : {}) });
     if (doc) {
       this.unsentGone.delete(id);
       this.unsent.set(id, doc);
