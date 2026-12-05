@@ -26,10 +26,42 @@ declare global {
  */
 const noSocket = async (page: Page): Promise<void> => void (await fakeLive(page, { shut: true }));
 
+/**
+ * The page's /api calls on their way, from the page's first load. The spec waits on these, never on networkidle: on the vite dev server the
+ * page loads about 570 modules after its first screen, 25 s at box load 330 on 12-05, so networkidle came after the 30 s test time. Module
+ * loads never go through the lane.
+ */
+const apiCalls = new WeakMap<Page, { on: Set<object>; changed: number }>();
+test.beforeEach(({ page }) => {
+  const calls = { on: new Set<object>(), changed: Date.now() };
+  apiCalls.set(page, calls);
+  const api = (url: string) => {
+    const path = new URL(url).pathname;
+    return path.startsWith("/api/") && path !== "/api/live";
+  };
+  page.on("request", (r) => {
+    if (!api(r.url())) return;
+    calls.on.add(r);
+    calls.changed = Date.now();
+  });
+  const end = (r: object) => {
+    if (calls.on.delete(r)) calls.changed = Date.now();
+  };
+  page.on("requestfinished", end);
+  page.on("requestfailed", end);
+});
+
+/** Waits until no /api call of the page has been on its way for 500 ms, the quiet networkidle waits for, within the test's time. */
+const apiIdle = (page: Page) =>
+  expect.poll(() => {
+    const calls = apiCalls.get(page)!;
+    return calls.on.size === 0 && Date.now() - calls.changed >= 500;
+  }, { timeout: 0, intervals: [100] }).toBe(true);
+
 async function lane(page: Page): Promise<void> {
   await noSocket(page);
   await open(page, "#/c/ch_general");
-  await page.waitForLoadState("networkidle");
+  await apiIdle(page);
   await page.evaluate(async () => {
     const client = "/src/lib/api/client.ts";
     const keptModule = "/src/lib/api/kept.svelte.ts";
@@ -152,7 +184,7 @@ test("a read ahead a view takes over leaves the lane: a queued one goes at once 
 test("a new Cmd K list drops the queued reads of the rows it no longer shows", async ({ page }) => {
   await noSocket(page);
   await open(page, "#/c/ch_general");
-  await page.waitForLoadState("networkidle");
+  await apiIdle(page);
   const hits: Record<string, string[]> = {};
   page.on("response", async (r) => {
     const url = new URL(r.url());
@@ -185,7 +217,7 @@ test("a new Cmd K list drops the queued reads of the rows it no longer shows", a
   expect(around).toEqual([]);
   later.release();
   await expect.poll(() => around.length).toBeGreaterThan(0);
-  await page.waitForLoadState("networkidle");
+  await apiIdle(page);
   const gone = hits.relay!.filter((hit) => !hits.board!.includes(hit));
   expect(gone.length).toBeGreaterThan(0);
   expect(around.filter((hit) => gone.includes(hit))).toEqual([]);
@@ -199,7 +231,7 @@ test("a new Cmd K list drops the queued reads of the rows it no longer shows", a
 async function heldHits(page: Page, q: string): Promise<{ hits: string[]; around: string[]; release: () => void }> {
   await noSocket(page);
   await open(page, "#/c/ch_general");
-  await page.waitForLoadState("networkidle");
+  await apiIdle(page);
   const hits: string[] = [];
   page.on("response", async (r) => {
     const url = new URL(r.url());
@@ -238,7 +270,7 @@ test("a closed Cmd K palette drops the queued reads of its hits", async ({ page 
   await page.waitForTimeout(300);
   expect(around).toEqual([]);
   release();
-  await page.waitForLoadState("networkidle");
+  await apiIdle(page);
   await page.waitForTimeout(500);
   expect(around).toEqual([]);
 });
@@ -250,7 +282,7 @@ test("a picked Cmd K hit reads only its own page", async ({ page }) => {
   await picked.click();
   await expect(palette).toBeHidden();
   release();
-  await page.waitForLoadState("networkidle");
+  await apiIdle(page);
   await page.waitForTimeout(500);
   expect(around.length).toBeLessThanOrEqual(1);
   expect(around.every((hit) => hits.includes(hit))).toBe(true);
@@ -261,12 +293,12 @@ test("a picked Cmd K hit reads only its own page", async ({ page }) => {
 test("a work thread's open reads its header once", async ({ page }) => {
   const thread = "0f1e0000-0000-4000-8000-000000000001";
   await open(page, "#/c/ch_general");
-  await page.waitForLoadState("networkidle");
+  await apiIdle(page);
   const headers: string[] = [];
   page.on("request", (r) => (r.method() === "GET" && new URL(r.url()).pathname === `/api/c/${thread}` ? headers.push(r.url()) : undefined));
   await page.evaluate((id) => { location.hash = `#/c/${id}`; }, thread);
   await expect(page.getByTestId("conversation-title")).toBeVisible();
-  await page.waitForLoadState("networkidle");
+  await apiIdle(page);
   await page.waitForTimeout(500);
   // One read, or none over HTTP when the socket kept the thread current and the open read its header over the socket.
   expect(headers.length).toBeLessThanOrEqual(1);
@@ -290,21 +322,21 @@ test("a room the socket kept current opens with no read of its posts or header o
   const hello = liveHello(page);
   await open(page, `#/c/${room}`);
   await hello;
-  await page.waitForLoadState("networkidle");
+  await apiIdle(page);
   expect(watched, "the page follows the test's room").toContain(room);
   const away = async () => {
     await page.evaluate(() => { location.hash = "#/c/ch_cutover"; });
     await expect(page.getByTestId("conversation-title")).toContainText("pi-cutover");
-    await page.waitForLoadState("networkidle");
+    await apiIdle(page);
   };
   const back = async () => {
     await page.evaluate((id) => { location.hash = `#/c/${id}`; }, room);
     await expect(page.getByTestId("conversation-title")).toContainText(name);
-    await page.waitForLoadState("networkidle");
+    await apiIdle(page);
     await page.waitForTimeout(300);
   };
-  // The first open may read before the socket opened, so the second read marks the page current. networkidle returns at once after the
-  // load, so the spec waits for that read's answer.
+  // The first open may read before the socket opened, so the second read marks the page current. The /api calls may be quiet before that
+  // read starts, so the spec waits for that read's answer.
   await away();
   const read = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/c/${room}/items`);
   await back();
@@ -434,7 +466,7 @@ test("a refresh leaves in the task that asks for it, with no wait for the next p
 test("a Cmd K typing burst reads each hit's page at most once", async ({ page }) => {
   await noSocket(page);
   await open(page, "#/c/ch_general");
-  await page.waitForLoadState("networkidle");
+  await apiIdle(page);
   const around = new Map<string, number>();
   // Each page read takes 600 ms, so the next keystroke's search starts while it is on its way.
   await page.route((url) => url.searchParams.has("around"), async (route) => {
@@ -453,7 +485,7 @@ test("a Cmd K typing burst reads each hit's page at most once", async ({ page })
     await input.press(letter);
   }
   await page.waitForTimeout(500);
-  await page.waitForLoadState("networkidle");
+  await apiIdle(page);
   await page.waitForTimeout(1_500);
   expect(around.size).toBeGreaterThan(0);
   expect([...around].filter(([, n]) => n > 1)).toEqual([]);
