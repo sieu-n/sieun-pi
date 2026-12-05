@@ -1,4 +1,4 @@
-import WebSocket from "ws";
+import { fakeLive } from "../fake-live";
 import { HARNESS_AGENT, expect, resetFixture, test } from "./helpers";
 
 /**
@@ -14,25 +14,10 @@ const DUTIES = `/api/agents/${HARNESS_AGENT}/duties`;
 
 test("a duties event that comes while a read of the duties is on its way stays on the card after that read answers", async ({ page, request, chatServer }) => {
   const toggle = page.getByRole("region", { name: "Duties" }).getByRole("switch", { name: "Relay uptime on" });
-  // The socket goes to the worker's server, as helpers.ts sends it, and tells when the pause's duties event reached the page.
-  let came!: () => void;
-  const event = new Promise<void>(resolve => (came = resolve));
-  await page.routeWebSocket(/\/api\/live/, route => {
-    const url = new URL(route.url());
-    url.protocol = "ws:";
-    url.host = new URL(chatServer).host;
-    const upstream = new WebSocket(url.toString());
-    const early: string[] = [];
-    upstream.on("open", () => { for (const message of early.splice(0)) upstream.send(message); });
-    upstream.on("message", data => {
-      const text = String(data);
-      route.send(text);
-      if (text.startsWith('{"type":"duties"')) came();
-    });
-    upstream.on("close", () => void route.close().catch(() => undefined));
-    route.onMessage(message => (upstream.readyState === WebSocket.OPEN ? upstream.send(String(message)) : early.push(String(message))));
-    route.onClose(() => upstream.close());
-  });
+  // The socket goes to the worker's server, as helpers.ts sends it, and the rig hears each server message after the page got it.
+  const live = await fakeLive(page, { server: chatServer });
+  const paused = (text: string) => text.startsWith('{"type":"duties"') &&
+    (JSON.parse(text) as { duties: { duty: { id: string; status: string } }[] }).duties.some(row => row.duty.id === "d1" && row.duty.status === "paused");
 
   // The page's first read of the duties gets the rows as they are now, and its answer is held until the pause's event reached the page.
   // A fresh page keeps no duties, so its open reads them over HTTP. Until 12-04 the spec read them on a reload, whose open reads the duties
@@ -55,8 +40,10 @@ test("a duties event that comes while a read of the duties is on its way stays o
   await page.goto(`/#/board/${HARNESS_AGENT}`);
   await expect.poll(() => asked, { timeout: 30_000 }).toBe(true);
 
+  // The server sends the pause's event only to a socket it holds, so the pause waits for the page's first hello.
+  await expect.poll(() => live.hellos().length, { timeout: 30_000 }).toBeGreaterThan(0);
   await request.post(`${chatServer}${DUTIES}`, { data: { duty: "d1", action: "pause" } });
-  await event;
+  await expect.poll(() => live.sockets.some(socket => socket.heard.some(paused)), { timeout: 30_000 }).toBe(true);
   release();
   await done;
   await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
