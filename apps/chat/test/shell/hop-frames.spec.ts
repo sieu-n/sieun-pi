@@ -34,8 +34,11 @@ test("a working row's hopping dots move by compositing alone, and hold still whi
   for (const n of [1, 2, 3]) expect((await request.post(`/api/c/${room.id}/send`, { data: { text: `post ${n} of ${word}`, requestId: crypto.randomUUID() } })).ok()).toBe(true);
   await open(page, `#/c/${room.id}`);
   await expect(page.locator("section.conversation [data-message-id]")).toHaveCount(3);
-  // The fixture's AI harness VP works, so its rows show the hopping dots.
+  // The fixture's AI harness VP works, so its rows show the hopping dots. Other spec files on the one fixture server make channels that sort
+  // above #pi-cutover, the first working row, and in the full run of 12-05 they had pushed it below the sidebar's fold. So the test scrolls
+  // the sidebar to put the row in its middle, where a few more such channels during the test leave it in view and a shorter window clips it.
   const row = page.locator("[data-sidebar-row][data-working]").first();
+  await row.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await expect(row).toBeInViewport();
   const hops = () => page.evaluate(() => document.getAnimations().filter((one) => /(^|-)hop$/.test((one as CSSAnimation).animationName ?? "") && one.playState === "running").length);
   expect(await hops(), "running hop animations").toBeGreaterThan(0);
@@ -65,6 +68,8 @@ test("a working row's hopping dots move by compositing alone, and hold still whi
   expect(count(outOfView, "DrawFrame"), "frames drawn in 2 s with the working row out of view").toBeLessThanOrEqual(2);
 
   await page.setViewportSize({ width: 1512, height: 945 });
+  // Channels other workers made meanwhile may have moved the row down again.
+  await row.evaluate((el) => el.scrollIntoView({ block: "center" }));
   await expect(row).toBeInViewport();
   await expect.poll(hops, { message: "hop animations running back in view" }).toBeGreaterThan(0);
 });
