@@ -2,7 +2,7 @@
  * Search sends what agents wrote to Meilisearch at most once every `SEND_SPACING_MS`, ten minutes: with 1.8 million documents a batch took
  * 45 to 78 s whatever its size, so 60 s apart kept Meilisearch indexing 43 to 53 min of each hour on 12-04 and 5 min apart 12 to 14 (p581).
  * A waiting document Meilisearch holds no copy of stays out of the search's filter once a search has asked about it. A start keeps the last
- * server's send time and sends the posts that changed during the hand-over with its next spaced send.
+ * server's send time for thread entries, and the posts that changed during the hand-over go to search-posts in a posts send of their own.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none --test-timeout=120000 test/server/search-spacing.test.ts
  */
 import assert from "node:assert/strict";
@@ -86,7 +86,7 @@ test("a write a minute after a send waits for the send ten minutes after it, fou
 });
 
 
-test("a start a minute after the last server's send waits out its spacing, and the posts that changed meanwhile go with that send", async () => {
+test("a start a minute after the last server's send waits out its spacing for entries, and the posts that changed meanwhile go to search-posts at once", async () => {
   const rows = [row(101, "an echidna entry")];
   const cursors = new Map<string, string>();
   let sentAt: number | undefined;
@@ -113,10 +113,10 @@ test("a start a minute after the last server's send waits out its spacing, and t
   await first.settled();
   first.stop();
 
-  const puts: number[] = [];
+  const puts: { uid: string; at: number }[] = [];
   const { put } = own.meili;
   own.meili.put = (uid, docs) => {
-    puts.push(Date.now());
+    puts.push({ uid, at: Date.now() });
     return put.call(own.meili, uid, docs);
   };
   const last = sentAt!;
@@ -130,14 +130,13 @@ test("a start a minute after the last server's send waits out its spacing, and t
     mock.timers.tick(0);
     const quiet = performance.now() + 1_000;
     while (performance.now() < quiet) await new Promise(resolve => setImmediate(resolve));
-    assert.equal(puts.length, 0, "the start sent nothing of its own");
+    assert.deepEqual(puts.map(one => one.uid), [SPLIT_INDEXES.posts], "the start sent only the changed post, in a posts send of its own");
     const found = await second.search("echidna", { op: "or", conds: [entries, { op: "eq", field: "source", value: "post" }] }, { sort: "recent", limit: 10 });
     assert.equal(found.total, 4);
     assert.ok(found.docs.some(doc => doc.text.includes("edited during the hand-over")));
     mock.timers.tick(SEND_SPACING_MS - 60_000);
-    for (const until = performance.now() + 3_000; !puts.length && performance.now() < until;) await new Promise(resolve => setImmediate(resolve));
-    // The send puts the post in search-posts and the entry in search-msgs, one request each, at the same moment.
-    assert.deepEqual([...new Set(puts)], [last + SEND_SPACING_MS], "one send, ten minutes after the last server's");
+    for (const until = performance.now() + 3_000; puts.length < 2 && performance.now() < until;) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(puts.slice(1), [{ uid: SPLIT_INDEXES.msgs, at: last + SEND_SPACING_MS }], "the entry went with one send, ten minutes after the last server's");
     assert.equal(sentAt, last + SEND_SPACING_MS);
   } finally {
     mock.timers.reset();

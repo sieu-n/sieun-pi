@@ -139,7 +139,7 @@ export const SEARCH_SETTINGS = {
 };
 
 /**
- * Sends to Meilisearch are this far apart, posts included. A batch costs about the same for 1 or 9 documents (word fst 0.6 s, facet search
+ * Sends of thread entries to Meilisearch are this far apart; posts go every `POST_SPACING_MS`. A batch costs about the same for 1 or 9 documents (word fst 0.6 s, facet search
  * 0.8 s a batch on 11-03), and a send on each pi-host write kept it indexing 48 batches a minute, all of the time. At 5 s apart it still
  * indexed about 99% of the time on 11-26: a batch cost about 6.9 s plus 0.10 s a document, mostly post processing words, and wrote 84 MB/s
  * (~/work/meili-shrink on us-metal02). Documents in between are read from memory and left out of Meilisearch's answer by id, so counts stay
@@ -154,6 +154,12 @@ export const SEARCH_SETTINGS = {
  * ids took Meilisearch 77 ms at the median against 50 ms with none on 12-04.
  */
 export const SEND_SPACING_MS = 10 * 60_000;
+/**
+ * Posts go to search-posts this often, apart from the spaced send of thread entries: a posts batch took 0.1 to 0.4 s on 12-06, since the
+ * index holds about 13,700 documents, against 39 to 148 s for a send to search-msgs and search-tools. The owner searches rooms and DMs most,
+ * and a post that waits matches by prefix only, with no typo tolerance, until it is sent.
+ */
+export const POST_SPACING_MS = 60_000;
 /** Another box's index is read this often; its rows wait in memory for the next send. */
 const PULL_SPACING_MS = 5_000;
 /**
@@ -554,6 +560,8 @@ export class SearchEngine {
   private pullTimer?: ReturnType<typeof setInterval>;
   private sweepTimer?: ReturnType<typeof setInterval>;
   private lastSend = 0;
+  private postTimer?: ReturnType<typeof setTimeout>;
+  private lastPostSend = 0;
   private meili!: Meili;
   /**
    * Settles once a search can ask Meilisearch, which is before `start` has sent the posts that changed while no server ran. On 12-01 and
@@ -679,13 +687,12 @@ export class SearchEngine {
           opened();
           const openMs = Math.round(performance.now() - began);
           const changed = await this.changedPosts(posts);
-          // The changed posts wait in memory for the next spaced send, as a post changed after the start does; a send of their own was a
-          // batch of 2 to 10 documents that cost Meilisearch 26 to 40 s at each hand-over on 12-05.
+          // The changed posts go with the next posts send, as a post changed after the start does.
           for (const doc of changed.docs) {
             this.pending.set(doc.id, { doc, held: changed.held.get(doc.id), ...(this.pending.get(doc.id)?.sending ? { sending: true as const } : {}) });
             this.unsent.set(doc.id, doc);
           }
-          if (changed.docs.length) this.scheduleRefresh();
+          if (changed.docs.length) this.schedulePosts();
           this.deps.log(`search: open for searches in ${openMs} ms; the ${posts.length} posts checked and ${changed.docs.length} changed ones wait for the next send ` +
             `${Math.round(performance.now() - began)} ms after the start`);
           void this.markSystemInputs().catch(error => this.deps.log(`search: ${String(error)}`));
@@ -730,6 +737,7 @@ export class SearchEngine {
     clearInterval(this.pullTimer);
     clearInterval(this.sweepTimer);
     clearTimeout(this.sendTimer);
+    clearTimeout(this.postTimer);
     clearTimeout(this.readTimer);
   }
 
@@ -997,10 +1005,38 @@ export class SearchEngine {
     return this.sync;
   }
 
+  /** A send of the waiting posts alone, at most once per `POST_SPACING_MS`. */
+  private schedulePosts(): void {
+    if (this.postTimer) return;
+    this.postTimer = setTimeout(() => {
+      this.postTimer = undefined;
+      this.lastPostSend = Date.now();
+      void this.sendPosts().catch(error => this.deps.log(`search: ${String(error)}`));
+    }, Math.max(0, this.lastPostSend + POST_SPACING_MS - Date.now()));
+    this.postTimer.unref?.();
+  }
+
+  /** Sends the waiting posts and post removals to search-posts; thread entries wait for the spaced send. A refused send goes again later. */
+  private async sendPosts(): Promise<void> {
+    await this.start();
+    const docs = [...this.unsent.values()].filter(doc => doc.source === "post");
+    const gone = [...this.unsentGone];
+    for (const doc of docs) this.unsent.delete(doc.id);
+    this.unsentGone.clear();
+    try {
+      if (docs.length) await this.putDocs(docs);
+      if (gone.length) await this.deleteDocs(gone, "posts");
+    } catch (error) {
+      for (const doc of docs) if (!this.unsent.has(doc.id) && !this.unsentGone.has(doc.id)) this.unsent.set(doc.id, doc);
+      for (const id of gone) if (!this.unsent.has(id)) this.unsentGone.add(id);
+      this.schedulePosts();
+      throw error;
+    }
+  }
+
   /**
    * A post that was added or changed, or `null` with its id when it left search. Search reads it from memory at once, and it goes to
-   * Meilisearch with the next spaced send: on 11-26 these sends came about 437 times a day, each a batch of its own. Before search starts,
-   * `start` reads every post.
+   * search-posts with the next posts send (`schedulePosts`). Before search starts, `start` reads every post.
    */
   postChanged(id: string, doc: PostDoc | null): void {
     if (!this.ready) return;
@@ -1013,7 +1049,7 @@ export class SearchEngine {
       this.unsent.delete(id);
       this.unsentGone.add(id);
     }
-    this.scheduleRefresh();
+    this.schedulePosts();
   }
 
   /** Waits until Meilisearch holds every document search has read or sent it, from every box that is up; a test reads the index after it. */
