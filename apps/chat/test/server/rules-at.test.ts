@@ -1,7 +1,6 @@
 /**
  * When an agent's threads load a repo's path-scoped rule file (`AgentRecord.rulesAt`, pi-host scoped-rules.ts): "write", the default, at the
- * first write under the rule's paths, "touch" at the first call that touches them, a read included, and "before-write" before the first
- * write or edit tool call under them runs. A test agent gets it at create
+ * first write under the rule's paths, and "touch" at the first call that touches them, a read included. A test agent gets it at create
  * (`POST /api/agents {test: true, rulesAt}`) and a real agent by `PUT /api/agents/:id/rules-at`; the value goes on the agent.ref of its work
  * thread, its comm thread and a job filed under it, and "write" leaves no field.
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none --test-timeout=120000 test/server/rules-at.test.ts
@@ -64,20 +63,17 @@ describe("when an agent's threads load a scoped rule file", () => {
     await until(() => refOf(made.thread), value => value !== null && !("rulesAt" in value));
   });
 
-  test("a test agent made with rulesAt \"before-write\" carries it on its ref, and PUT sets it on a real agent and \"write\" takes it off", async () => {
-    const walk = (await s.send<Made>("POST", "/api/agents", { name: "before write walk", test: true, rulesAt: "before-write" })).body;
-    assert.equal(s.app.agents.record(walk.id)!.rulesAt, "before-write");
-    assert.equal((await until(() => refOf(walk.thread), value => value?.rulesAt === "before-write"))?.test, true);
-    const made = (await s.send<Made>("POST", "/api/agents", { name: "portal before write" })).body;
+  test("a stored record that still says \"before-write\", a value removed on 12-06, writes no rulesAt into its refs, and PUT still sets \"touch\"", async () => {
+    const made = (await s.send<Made>("POST", "/api/agents", { name: "old before write" })).body;
     await until(() => refOf(made.thread), Boolean);
-    const on = await s.send<{ agent: string; rulesAt: string }>("PUT", `/api/agents/${made.id}/rules-at`, { rulesAt: "before-write" });
-    assert.deepEqual(on.body, { agent: made.id, rulesAt: "before-write" });
+    (s.app.agents.record(made.id) as { rulesAt?: string }).rulesAt = "before-write";
+    await s.app.host.docPut(made.thread, "agent.ref", { ...await refOf(made.thread), rulesAt: "before-write" });
     await s.app.agents.sweepRefs();
-    await until(() => refOf(made.thread), value => value?.rulesAt === "before-write");
-    const off = await s.send<{ agent: string; rulesAt: string }>("PUT", `/api/agents/${made.id}/rules-at`, { rulesAt: "write" });
-    assert.deepEqual(off.body, { agent: made.id, rulesAt: "write" });
-    await s.app.agents.sweepRefs();
+    await s.app.agents.verifyRefs();
     await until(() => refOf(made.thread), value => value !== null && !("rulesAt" in value));
+    assert.equal((await s.send("PUT", `/api/agents/${made.id}/rules-at`, { rulesAt: "before-write" })).status, 400);
+    assert.equal((await s.send("PUT", `/api/agents/${made.id}/rules-at`, { rulesAt: "touch" })).status, 200);
+    assert.equal(s.app.agents.record(made.id)!.rulesAt, "touch");
   });
 
   test("another value, a real agent's create and a job's create with rulesAt are a 400", async () => {
@@ -91,7 +87,7 @@ describe("when an agent's threads load a scoped rule file", () => {
     for (const [body, why] of [
       [{ rulesAt: "touch" }, /for a test agent only/],
       [{ test: true, kind: "job", rulesAt: "touch" }, /for a test agent only/],
-      [{ test: true, rulesAt: "read" }, /"touch", "before-write" or "write"/],
+      [{ test: true, rulesAt: "read" }, /"touch" or "write"/],
     ] as const) {
       const name = `rules bad ${JSON.stringify(body)}`;
       const res = await s.send<{ error: string }>("POST", "/api/agents", { name, ...body });

@@ -123,6 +123,11 @@ test("an agent.ref value reads as an agent only in its exact shape", () => {
   assert.equal(conversationHarnessDir({ id: "t", file }, 3, { agent: "a", dir: "/a/vent", role: "work" }), "/a/vent/harness");
 });
 
+test("rulesAt \"touch\" stays on a ref, and a ref that still says \"before-write\", a value removed on 12-06, reads as the default", () => {
+  assert.deepEqual(parseAgentRef({ agent: "ag_p", dir: "/a/p", role: "job", rulesAt: "touch" }), { agent: "ag_p", dir: "/a/p", role: "job", rulesAt: "touch" });
+  for (const rulesAt of ["before-write", "write"]) assert.deepEqual(parseAgentRef({ agent: "ag_p", dir: "/a/p", role: "job", rulesAt }), { agent: "ag_p", dir: "/a/p", role: "job" });
+});
+
 test("the platform agent is the one apps/chat's agent list gives the platform role, and its name and id come from that row (c281)", () => {
   const rows = [{ id: "ag_vent", name: "vent" }, { id: "ag_studio", name: "studio", roles: ["platform"] }, { id: "ag_agent-factory", name: "agent factory", roles: [] }];
   const platform = platformAgentOf(rows);

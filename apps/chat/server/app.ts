@@ -21,7 +21,7 @@ import { AgentFolders, agentFolderDir, diskFiles, type BoxFiles } from "./agent-
 import { ownFolder, ownLedgerPath } from "../../../packages/pi-host/src/durable/own-ledger.ts";
 import { COPY_STATE_FILE, FolderCopies } from "./folder-copy.ts";
 import { BoxPrivateTools } from "./box-private-tools.ts";
-import { AgentStore, isRulesAt, storedRulesAt, type AgentRecord, type MemberChange, type RoomDelivery, type RoomId, type RoomPost, type StoredRulesAt, type WakeOn } from "./agent-store.ts";
+import { AgentStore, type AgentRecord, type MemberChange, type RoomDelivery, type RoomId, type RoomPost, type WakeOn } from "./agent-store.ts";
 import { Agents, isGroupRoomId, isRoomId } from "./agents.ts";
 import type { Caller } from "./caller-thread.ts";
 import { Boards } from "./boards.ts";
@@ -2279,15 +2279,14 @@ export class App {
   }
 
   /**
-   * When a new test agent's threads load a path-scoped rule file (`AgentRecord.rulesAt`): "touch" at the first touch of its paths,
-   * "before-write" before the first write or edit tool call under them runs, "write", the default, on the first write's result. A real agent
-   * gets it by `PUT /api/agents/:id/rules-at` from its owner.
+   * When a new test agent's threads load a path-scoped rule file (`AgentRecord.rulesAt`): "touch" at the first touch of its paths, "write",
+   * the default, at the first write. A real agent gets it by `PUT /api/agents/:id/rules-at` from its owner.
    */
-  private rulesAtOf(input: { rulesAt?: unknown; test?: boolean; kind?: string; parent?: string }): StoredRulesAt | undefined {
+  private rulesAtOf(input: { rulesAt?: unknown; test?: boolean; kind?: string; parent?: string }): "touch" | undefined {
     if (input.rulesAt === undefined) return undefined;
     if (input.test !== true || input.kind === "job" || input.parent) throw new Error("A new agent's rulesAt is for a test agent only, made with test: true; a real agent's owner sets it with PUT /api/agents/:id/rules-at.");
-    if (!isRulesAt(input.rulesAt)) throw new Error('A new agent\'s rulesAt is "touch", "before-write" or "write".');
-    return storedRulesAt(input.rulesAt).rulesAt;
+    if (input.rulesAt !== "touch" && input.rulesAt !== "write") throw new Error('A new agent\'s rulesAt is "touch" or "write".');
+    return input.rulesAt === "touch" ? "touch" : undefined;
   }
 
   /**

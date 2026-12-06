@@ -35,10 +35,9 @@ import { getHarnessStatePath, getLocalHarnessStateDir } from "./vendor/prime-har
  * throwaway agent (apps/chat `POST /api/agents {test: true}`), whose refine keeps every lesson in its own store (`refine.ts`). `overlays`, on a
  * test agent alone, names the checkout copies its fence shows at real checkout paths (`fence.ts` `Overlay`). `corrections`, on a test agent
  * alone, is the absolute path of the ledger its prompt, its board skill and its fence show in place of the owner's (`fence.ts` `NamedLedger`).
- * `refuseHosts`, on a test agent alone, are the hosts its egress proxy closes to it (`fence-net.ts` `parseRefuseHosts`). `rulesAt`, on any
- * agent, sets when a path-scoped rule file loads (`scoped-rules.ts`): "touch" at the first call that touches its paths, a read included,
- * and "before-write" before the first write or edit tool call under them runs, instead of on the first write's result. apps/chat sets it
- * with `PUT /api/agents/:id/rules-at` or at a test agent's create. Any other value reads as absent.
+ * `refuseHosts`, on a test agent alone, are the hosts its egress proxy closes to it (`fence-net.ts` `parseRefuseHosts`). `rulesAt: "touch"`,
+ * on any agent, loads a path-scoped rule file at the first call that touches its paths, a read included, instead of the first write
+ * (`scoped-rules.ts`); apps/chat sets it with `PUT /api/agents/:id/rules-at` or at a test agent's create. Any other value reads as absent.
  * `harnessGlobal`, on a test agent alone, is the global harness store it reads in place of the owner's (`fence.ts` `harnessGlobalRefusal`,
  * `globalHarnessOf`).
  */
@@ -46,7 +45,7 @@ export type AgentRef = (
   | { agent: string; dir: string; role: "work"; comm?: string }
   | { agent: string; dir: string; role: "job" }
   | { agent: string; dir: string; role: "comm"; room: string; work: string }
-) & { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[]; rulesAt?: "touch" | "before-write"; harnessGlobal?: string };
+) & { test?: true; overlays?: Overlay[]; corrections?: string; refuseHosts?: string[]; rulesAt?: "touch"; harnessGlobal?: string };
 export type AgentRole = AgentRef["role"];
 export const AGENT_REF_DOC = "agent.ref";
 
@@ -72,7 +71,7 @@ export function parseAgentRef(value: unknown): AgentRef | undefined {
       test, ...pairs ? { overlays: pairs } : {}, ...corrections ? { corrections } : {}, ...closed?.length ? { refuseHosts: closed } : {},
       ...harnessGlobal ? { harnessGlobal: harnessGlobal as string } : {},
     } : {},
-    ...rulesAt === "touch" || rulesAt === "before-write" ? { rulesAt } : {},
+    ...rulesAt === "touch" ? { rulesAt } : {},
   };
   if (role === "job") return { agent, dir, role, ...flag };
   if (role === "work") {
