@@ -4,13 +4,13 @@
  * 12-06 for this number per job with the job names (its step p404, target 0 a day), also on a day with no ask of the owner's.
  */
 import { strict as assert } from "node:assert";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { AgentStore } from "../../server/agent-store.ts";
-import { allParts, codeWrites, holdsWhole, notScreenWhy, notShownWhy, skillFile, parseUiRule, readJournal, screenFlagged, screenJobs, type Call } from "../../scripts/duties/ask-reads.ts";
+import { allParts, codeWrites, extraScreenGlobs, holdsWhole, notScreenWhy, notShownWhy, skillFile, parseUiRule, readJournal, screenFlagged, screenJobs, type Call } from "../../scripts/duties/ask-reads.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "apps-chat-ask-reads-screen-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -41,7 +41,7 @@ for (const [path, text] of Object.entries(SKILLS)) {
 }
 const rule = parseUiRule(RULE, join(repo, ".claude/rules/svelte.md"));
 
-writeFileSync(join(data, "agents.json"), JSON.stringify({ v: 1, aliases: { "w-portal": "ag_portal" }, agents: [
+writeFileSync(join(data, "agents.json"), JSON.stringify({ v: 1, aliases: { "w-portal": "ag_portal", "rj-own": "ag_portal", "rj-duty": "ag_portal" }, agents: [
   { id: "ag_portal", slug: "portal", name: "API portal", room: "dm_portal", workThread: "w-portal", host: "us-metal02", home: repo, createdAt: 0, archived: false },
 ] }));
 writeFileSync(join(data, "rooms.json"), JSON.stringify({ v: 1, feed: {}, rooms: [{ id: "dm_portal", kind: "dm", agent: "ag_portal", createdAt: 0, archived: false }] }));
@@ -85,6 +85,30 @@ job(8, "cut-read", [screen, { ...design, args: { command: `${design.args.command
 job(9, "other-repo", [write("/home/someone/src/sieun-pi/apps/chat/web/src/App.svelte")]);
 db.close();
 
+/** A root job thread filed under the agent, whose first input names who started it, and which writes a component with no read first. */
+function rootJob(id: string, data: { from: string; via: string }): void {
+  const root = new DatabaseSync(join(threads, `${id}.sqlite`));
+  root.exec("CREATE TABLE entries (id INTEGER PRIMARY KEY, conversation_id INTEGER NOT NULL, record TEXT NOT NULL); CREATE TABLE conversations (id INTEGER PRIMARY KEY, owner_conversation_id INTEGER, owner_task_id INTEGER); CREATE TABLE tasks (id INTEGER PRIMARY KEY, record TEXT); CREATE TABLE submissions (id INTEGER PRIMARY KEY, conversation_id INTEGER, record TEXT)");
+  const at = DAY + 200 * MIN;
+  root.prepare("INSERT INTO entries (id, conversation_id, record) VALUES (?, 1, ?)").run(10, JSON.stringify({ kind: "agent.message", data, model: [{ role: "user", content: [{ type: "text", text: "build it" }], timestamp: at }] }));
+  root.prepare("INSERT INTO entries (id, conversation_id, record) VALUES (?, 1, ?)").run(11, JSON.stringify({ model: [{ role: "assistant", timestamp: at + 1, content: [{ type: "toolCall", id: "c11", name: "write", arguments: { path: join(repo, `apps/api-portal/src/lib/components/${id}.ts`), content: "export const x = 1;" } }] }] }));
+  root.prepare("INSERT INTO entries (id, conversation_id, record) VALUES (?, 1, ?)").run(12, JSON.stringify({ model: [{ role: "toolResult", toolCallId: "c11", timestamp: at + 2, content: [{ type: "text", text: "Successfully wrote" }] }] }));
+  root.close();
+}
+rootJob("rj-own", { from: "w-portal:5", via: "rlm.create_session" });
+rootJob("rj-duty", { from: "ag_portal", via: "duty d5" });
+const withComponents = { ...rule, globs: [...rule.globs, ...extraScreenGlobs(readFileSync(join(import.meta.dirname, "../../scripts/duties/ask-reads.md"), "utf8"))] };
+
+test("a .ts file under an app's src/lib/components counts, and a root job counts only when a thread of the agent started it", () => {
+  assert.ok(withComponents.globs.includes("apps/*/src/lib/components/**/*.ts"), "the definition adds the components glob the rule file lacks");
+  const { agents, jobs } = screenJobs(new AgentStore(data), threads, withComponents, undefined, DAY, DAY + 24 * 60 * MIN);
+  const own = jobs.find(one => one.thread === "rj-own")!;
+  assert.deepEqual([own.name, own.firstWrite.path], ["job rj-own", "apps/api-portal/src/lib/components/rj-own.ts"]);
+  assert.equal(jobs.some(one => one.thread === "rj-duty"), false, "a duty run is no thread of the agent");
+  assert.deepEqual(agents[0]!.excludedNames, ["server-only", "job rj-duty (root job rj-duty started by duty d5)"]);
+  assert.equal(screenJobs(new AgentStore(data), threads, rule, undefined, DAY, DAY + 24 * 60 * MIN).jobs.some(one => one.thread === "rj-own"), false, "without the components glob the .ts write is no screen file");
+});
+
 test("each job that wrote a screen file in the window is listed, with the reads that were missing or not shown before it", () => {
   const store = new AgentStore(data);
   const { agents, jobs } = screenJobs(store, threads, rule, undefined, DAY, DAY + 24 * 60 * MIN);
@@ -118,7 +142,7 @@ test("a day with no owner ask still gives one red row per agent with a miss, und
   assert.equal(rows.length, 1);
   assert.equal(rows[0]!.color, "red");
   assert.equal(rows[0]!.kind, "screen_write_before_reads");
-  assert.match(rows[0]!.excerpt, /^API portal: 4 of 6 jobs .*writes-first, swap-copy, swap-by-variable, cut-read\. 1 more job that wrote only server or test files is left out\.$/);
+  assert.match(rows[0]!.excerpt, /^API portal: 4 of 6 jobs .*writes-first, swap-copy, swap-by-variable, cut-read\. 1 more job is left out: only server or test files, or a root job no thread of the agent started\.$/);
 });
 
 test("a job outside the window or an agent whose work thread is on another box reads as not counted or not measured, never 0", () => {

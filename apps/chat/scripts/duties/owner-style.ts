@@ -261,7 +261,7 @@ export function readsLight(scripts: string, out: string, server: string): Promis
       const checked = metrics.asks_checked ?? 0;
       const missing = metrics.asks_missing_reads ?? 0;
       const jobs = metrics.screen_jobs;
-      const screenWords = jobs === undefined ? "jobs that wrote a screen file not measured" : `${metrics.screen_jobs_reads_missing ?? 0} of ${jobs} jobs that wrote a screen file had a read missing or not shown before the first write, with ${metrics.screen_jobs_left_out ?? 0} that wrote only server or test files left out`;
+      const screenWords = jobs === undefined ? "jobs that wrote a screen file not measured" : `${metrics.screen_jobs_reads_missing ?? 0} of ${jobs} jobs that wrote a screen file had a read missing or not shown before the first write, with ${metrics.screen_jobs_left_out ?? 0} left out that wrote only server or test files or ran in a root job no thread of the agent started`;
       done({ light: lights[0]!, missing, screen: flagged.filter(row => row.kind === SCREEN_KIND), words: `${checked - missing} of ${checked} asks of the last day got every read their kind names, with ${metrics.asks_unsure ?? 0} of an unsure kind and ${metrics.asks_unmeasured ?? 0} not measured left out; ${screenWords}` });
     });
   });

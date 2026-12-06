@@ -395,7 +395,7 @@ writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ lights: [${JSON.stringif
   const read = await readsLight(scripts, join(dir, "reads-out.json"), "http://127.0.0.1:1");
   assert.deepEqual(read.light, first);
   assert.equal(read.missing, 3);
-  assert.match(read.words, /^2 of 5 asks of the last day got every read their kind names, with 2 of an unsure kind and 4 not measured left out; 1 of 7 jobs that wrote a screen file had a read missing or not shown before the first write, with 2 that wrote only server or test files left out$/);
+  assert.match(read.words, /^2 of 5 asks of the last day got every read their kind names, with 2 of an unsure kind and 4 not measured left out; 1 of 7 jobs that wrote a screen file had a read missing or not shown before the first write, with 2 left out that wrote only server or test files or ran in a root job no thread of the agent started$/);
   assert.deepEqual(read.screen, [screenRow], "the per-agent rows of jobs that wrote a screen file sit under this light (p610)");
   process.env.NO_OUTPUT = "1";
   try {
