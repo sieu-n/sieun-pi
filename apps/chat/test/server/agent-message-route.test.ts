@@ -1,7 +1,8 @@
 /**
  * POST /api/threads/:id/agent-message (app.ts `agentMessageAsAgent`) submits a pi-host root's sibling send to a thread on another box through
  * that box's relay, against a fake Mac relay: by the thread's id or exact name, 404 for a name no box runs. A send the Mac has not taken, as
- * while it is away, answers `queued`, waits in the outbox and goes once the Mac is back, once, in send order per thread (p615).
+ * while it is away, answers `queued`, waits in the outbox and goes once the Mac is back, once, in send order per thread (p615). A send of
+ * the same text from the same thread to the same target while the first still waits is that message, with or without a requestId (p617).
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/agent-message-route.test.ts
  */
 import assert from "node:assert/strict";
@@ -64,7 +65,7 @@ test("a sibling send reaches a Mac thread by id or name through its relay; an un
 
   const byId = await send(sender.id, { to: designer.id, text: "hello from metal", requestId: "agentmsg:m1" });
   assert.equal(byId.status, 200, JSON.stringify(byId.body));
-  assert.deepEqual({ ...byId.body, submission: typeof byId.body.submission }, { thread: designer.id, name: "5180 designer", box: "mac", submission: "number" });
+  assert.deepEqual({ ...byId.body, submission: typeof byId.body.submission }, { thread: designer.id, name: "5180 designer", box: "mac", submission: "number", requestId: "agentmsg:m1" });
   const submits = relay.calls.filter(call => call.op === "durable_submit");
   assert.equal(submits.length, 1);
   assert.deepEqual(submits[0]!.args, {
@@ -108,9 +109,9 @@ test("a send while the Mac is away answers queued, is listed, and goes once when
   await until(async () => app.boards.boxLink?.("mac"), link => link?.state === "away");
   const answers = [];
   for (const [i, whenBusy] of (["steer", "followUp", "steer"] as const).entries()) answers.push(await send(sender.id, { to: designer.id, text: `note ${i + 1}`, requestId: `agentmsg:q${i + 1}`, whenBusy }));
-  for (const answer of answers) {
+  for (const [i, answer] of answers.entries()) {
     assert.equal(answer.status, 200, JSON.stringify(answer.body));
-    assert.deepEqual(answer.body, { thread: designer.id, name: "designer away", box: "mac", queued: "queued: mac is away; it goes out when the box is back." });
+    assert.deepEqual(answer.body, { thread: designer.id, name: "designer away", box: "mac", queued: "queued: mac is away; it goes out when the box is back.", kept: true, requestId: `agentmsg:q${i + 1}` });
   }
   const listed = await waiting(sender.id);
   assert.deepEqual(listed.map(row => [row.requestId, row.to, row.name, row.box, row.away, row.text]), [1, 2, 3].map(i => [`agentmsg:q${i}`, designer.id, "designer away", "mac", true, `note ${i}`]));
@@ -129,7 +130,7 @@ test("a send while the Mac is away answers queued, is listed, and goes once when
   assert.deepEqual(submits.map(call => [call.args.requestId, call.args.whenBusy]), [["agentmsg:q1", "steer"], ["agentmsg:q2", "followUp"], ["agentmsg:q3", "steer"]]);
   // The repeated id after delivery answers as sent and adds nothing.
   const late = await send(sender.id, { to: designer.id, text: "note 1", requestId: "agentmsg:q1" });
-  assert.deepEqual(late.body, { thread: designer.id, name: "designer away", box: "mac" });
+  assert.deepEqual(late.body, { thread: designer.id, name: "designer away", box: "mac", requestId: "agentmsg:q1" });
   assert.equal((await arrived(designer.id)).length, 3);
 });
 
@@ -162,4 +163,40 @@ test("a Mac that comes back and drops the link under the first submit loses noth
   assert.equal(ids[0], "agentmsg:f1");
   assert.ok(ids.filter(id => id === "agentmsg:f1").length >= 2, `the first send went again under its id: ${ids.join(", ")}`);
   assert.deepEqual([...new Set(ids)], ["agentmsg:f1", "agentmsg:f2", "agentmsg:f3"]);
+});
+
+test("identical sends to an away Mac with no requestId keep one message and deliver one; the same text after delivery goes again", async () => {
+  const designer = await relay.host.create({ name: "designer naps" });
+  const job = await app.host.create({ name: "landing dm figure" });
+  await until(async () => { await app.threads.refresh(); return app.threads.thread(designer.id); }, row => row?.box === "mac");
+
+  relay.drop(true);
+  await until(async () => app.boards.boxLink?.("mac"), link => link?.state === "away");
+  // As the job's apply.sh did every 5 min from 03:17Z to 09:49Z on 12-06: curl, no requestId, the same report each time.
+  const answers = [];
+  for (let i = 0; i < 6; i++) answers.push(await send(job.id, { to: designer.id, text: "landing dm figure: done." }));
+  for (const answer of answers) {
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+    assert.equal(answer.body.kept, true);
+    assert.equal(answer.body.queued, "queued: mac is away; it goes out when the box is back.");
+  }
+  assert.equal((await waiting(job.id)).length, 1, "six identical sends keep one message");
+  const ids = new Set(answers.map(answer => answer.body.requestId));
+  assert.equal(ids.size, 1, `one message, one id: ${[...ids].join(", ")}`);
+  // A pi-host send of the same text under its own requestId while the first waits is the same message too.
+  const own = await send(job.id, { to: designer.id, text: "landing dm figure: done.", requestId: "agentmsg:own" });
+  assert.equal(own.body.requestId, answers[0]!.body.requestId);
+  // Another text from the same job, and the same text from another thread, are other messages.
+  assert.notEqual((await send(job.id, { to: designer.id, text: "landing dm figure: one more note." })).body.requestId, answers[0]!.body.requestId);
+  assert.equal((await waiting(job.id)).length, 2);
+
+  relay.drop(false);
+  await until(() => waiting(job.id), rows => rows.length === 0, 20_000);
+  assert.deepEqual(await arrived(designer.id), ["landing dm figure: done.", "landing dm figure: one more note."]);
+
+  // Once it went, the same text is a new message: a second "done" a day later is real.
+  const later = await send(job.id, { to: designer.id, text: "landing dm figure: done." });
+  assert.equal(typeof later.body.submission, "number", JSON.stringify(later.body));
+  assert.notEqual(later.body.requestId, answers[0]!.body.requestId);
+  assert.deepEqual(await arrived(designer.id), ["landing dm figure: done.", "landing dm figure: one more note.", "landing dm figure: done."]);
 });

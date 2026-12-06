@@ -51,7 +51,11 @@ if child is not None:
   A send from a pi-host thread to a thread on another box whose box is away,
   or has not taken it yet, is also `"queued"`: the chat server keeps it and
   sends it once, in send order, when that box is back. Its receipt has a
-  `waiting` line that says so.
+  `waiting` line that says so. Queued means taken and kept: never send it
+  again. A script that POSTs `/api/threads/<id>/agent-message` itself gets
+  `kept: true` and the message's `requestId` for such a send, and a second
+  send of the same text to the same thread while the first still waits is
+  the same message.
 - `await agent_message.waiting()` lists the messages from this thread that the
   chat server still keeps for another box, oldest first, each with `to`,
   `name`, `box`, `at`, `away` and the start of its `text`.

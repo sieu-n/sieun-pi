@@ -1476,7 +1476,7 @@ export class App {
    * the field only narrows what a send reaches, so taking pi-host's word gives no thread more reach.
    */
   async agentMessageAsAgent(from: string, input: { to?: unknown; text?: unknown; requestId?: unknown; whenBusy?: unknown; test?: unknown }):
-    Promise<{ thread: string; name: string; box: string; submission?: number; queued?: string }> {
+    Promise<{ thread: string; name: string; box: string; requestId: string; submission?: number; queued?: string; kept?: true }> {
     const to = typeof input.to === "string" ? input.to.trim() : "";
     if (!to || typeof input.text !== "string" || !input.text.trim()) throw new ReactionError(400, "An agent message is { to: <thread id or name>, text }.");
     const rows = this.threads.threadsList().filter(row => !row.archived && row.id !== from);
@@ -1488,9 +1488,16 @@ export class App {
     if (found.length > 1) throw new ReactionError(400, `${JSON.stringify(to)} names ${found.length} threads: ${found.map(where).join(", ")}; send to one full id.`);
     const target = found[0]!;
     const box = target.box ?? this.config.box;
-    const requestId = typeof input.requestId === "string" && input.requestId ? input.requestId : `agentmsg:${randomUUID()}`;
+    // A message with the same sender, target and text as one the outbox still keeps is that message: it is not kept twice, and the answer
+    // names the first one's requestId. On 12-06 the apply.sh of three finished designer jobs POSTed their report every 5 min with no
+    // requestId while the Mac was away; each POST was kept under a new id, and at the Mac's return 81, 82 and 10 copies each started a
+    // turn of the designer (p617). A text that already went is a new message when it comes again.
+    const twin = this.outbox.keptSends(send => send.thread === target.id && send.input.entry?.data.via === "agent_message"
+      && send.input.entry.data.from === from && send.input.text === input.text)[0];
+    const requestId = twin?.input.requestId ?? (typeof input.requestId === "string" && input.requestId ? input.requestId : `agentmsg:${randomUUID()}`);
     // One line per send and one per try the outbox logs, so a count can group a send's tries by its requestId.
     const said = `agent-message: ${requestId} from ${from} to ${target.id} on ${box}`;
+    if (twin) return this.keptAnswer(target, box, requestId, `${said}: same text as the message it keeps`);
     const tried = this.outbox.submit(target.id, {
       text: input.text, whenBusy: input.whenBusy === "followUp" ? "followUp" : "steer", requestId, entry: { kind: "agent.message", data: { from, via: "agent_message" } },
     });
@@ -1508,15 +1515,23 @@ export class App {
     }
     if (sent && sent !== "slow") {
       this.log(`${said}: submission ${sent.submission}`);
-      return { thread: target.id, name: target.name, box, submission: sent.submission };
+      return { thread: target.id, name: target.name, box, submission: sent.submission, requestId };
     }
-    const waits = this.outbox.keptSends(send => send.input.requestId === requestId)[0];
     // A repeated request id whose first send already went.
-    if (!waits && this.outbox.finished(requestId)) return { thread: target.id, name: target.name, box };
+    if (!this.outbox.keptSends(send => send.input.requestId === requestId).length && this.outbox.finished(requestId)) return { thread: target.id, name: target.name, box, requestId };
+    return this.keptAnswer(target, box, requestId, said);
+  }
+
+  /**
+   * The answer to an agent message the outbox keeps: `kept: true` with its requestId, and `queued` as a plain line. Kept means taken: the
+   * message goes once the box takes it, so a caller sends it again never, also a script that looks for `submission`.
+   */
+  private keptAnswer(target: { id: string; name: string }, box: string, requestId: string, said: string) {
+    const waits = this.outbox.keptSends(send => send.input.requestId === requestId)[0];
     const away = waits?.away !== undefined || this.boards.boxLink?.(box)?.state === "away";
     const queued = away ? `queued: ${box} is away; it goes out when the box is back.` : `queued: ${box} has not taken it yet; this server keeps it and sends it again until it does.`;
     this.log(`${said}: ${queued}`);
-    return { thread: target.id, name: target.name, box, queued };
+    return { thread: target.id, name: target.name, box, queued, kept: true as const, requestId };
   }
 
   /**
