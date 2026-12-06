@@ -175,6 +175,7 @@ export async function usageReport(sums: UsageSums, threads: Threads, opts: Usage
  * 10 s OTLP export does, so the kept 10 s sums answer it with no call to the store.
  */
 export async function usageLive(sums: UsageSums, opts: { thread?: string; host?: string; client?: string }, now = Date.now()): Promise<UsageLive> {
+  await sums.fresh?.();
   const at = Math.floor(now / LIVE_TICK_MS) * LIVE_TICK_MS;
   const window = BUCKET_MS.minute / LIVE_TICK_MS;
   const points = LIVE_SPAN_MS / LIVE_TICK_MS + 1;

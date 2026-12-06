@@ -1,13 +1,14 @@
 /**
  * api/usage's answers kept between changes of the sums. A 30-day report by hour took 31 to 46 ms to build from the kept sums and 102 ms at
- * box load 90 on 11-24, against about 22 ms from pi-host before, so from Korea it came 48 ms slower at p50. The sums change at one 2 s pull
- * in seven (41 of 300 on 11-24), so each answer a page is reading is built again off the request path after such a pull, and a call gets
- * it as it is until the sums change again or its last bucket ends. An answer no page asked for in three of its refreshes is dropped, and
+ * box load 90 on 11-24, against about 22 ms from pi-host before, so from Korea it came 48 ms slower at p50. A call starts a read of the
+ * store once the last is 10 s old (`StoreUsage.fresh`), and the sums changed at one read in seven (41 of 300 on 11-24), so each answer a
+ * page is reading is built again off the request path after such a read, and a call gets it as it is until the sums change again or its
+ * last bucket ends. An answer no page asked for in three of its refreshes is dropped, and
  * the next call for it builds it.
  */
 import type { Threads } from "./threads.ts";
 import { usageReport, type UsageReportOptions } from "./usage.ts";
-import { USAGE_PULL_MS, type UsageSums } from "./usage-store.ts";
+import type { UsageSums } from "./usage-store.ts";
 import { toColumns, type UsageReportWire } from "../web/src/lib/api/shared/usage-columns.ts";
 import { USAGE_REFRESH_MS } from "../web/src/lib/api/shared/usage-range.ts";
 
@@ -19,6 +20,9 @@ import { USAGE_REFRESH_MS } from "../web/src/lib/api/shared/usage-range.ts";
  * stored report it draws at once (pages/usage/reports.ts).
  */
 export const ASKED_KEPT_MS = 3 * USAGE_REFRESH_MS;
+
+/** How often the kept answers are checked against the sums' version and the clock; it reads only memory. */
+const ANSWERS_CHECK_MS = 2_000;
 
 type Kept = { opts: UsageReportOptions; version: number; until: number; answer: Promise<UsageReportWire>; askedAt: number };
 
@@ -36,8 +40,8 @@ export class UsageAnswers {
     this.now = now;
   }
 
-  /** Checks the kept answers each pull and builds again those the sums or the clock outdated. A store with no version keeps nothing. */
-  start(ms = USAGE_PULL_MS): void {
+  /** Checks the kept answers every `ANSWERS_CHECK_MS` and builds again those the sums or the clock outdated; a store with no version keeps none. */
+  start(ms = ANSWERS_CHECK_MS): void {
     if (!this.sums.version) return;
     this.timer = setInterval(() => void this.rebuild(), ms);
     this.timer.unref?.();
@@ -47,7 +51,9 @@ export class UsageAnswers {
     clearInterval(this.timer);
   }
 
+  /** A call is a reader of the sums, so it brings them up to date first (`UsageSums.fresh`); the rebuild after a change reads them as kept. */
   async report(opts: UsageReportOptions): Promise<UsageReportWire> {
+    await this.sums.fresh?.();
     if (!this.sums.version) return toColumns(await usageReport(this.sums, this.threads, opts));
     const key = JSON.stringify([opts.range, opts.bucket, opts.split, opts.thread, opts.host, opts.client]);
     const now = this.now();

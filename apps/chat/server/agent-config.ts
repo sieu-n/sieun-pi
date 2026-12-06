@@ -204,17 +204,21 @@ async function firstInput(app: App, thread: string, conversation: number): Promi
 
 /**
  * The thread's usage over the Usage page's 7 days by hour: the 168 clock hours that end with the one holding now, which fall on the kept
- * hour sums (usage-store.ts `StoreUsage`), so the read calls no store. Null while the store does not answer, and "pending" while a new
- * server has no sums yet and the read does not `wait`: the snapshot read and the tail read behind it end 0.5 to 6 s after a start takes
- * the port, and on 11-23 and 11-24 every one of the 28 config reads over 1 s waited for them.
+ * hour sums (usage-store.ts `StoreUsage`), brought up to date first as for any reader (`fresh`). Null while the store does not answer, and
+ * "pending" while a new server has no sums yet and the read does not `wait`: the snapshot read and the tail read behind it end 0.5 to 6 s
+ * after a start takes the port, and on 11-23 and 11-24 every one of the 28 config reads over 1 s waited for them.
  */
 function weekUsage(app: App, threads: readonly string[], wait: boolean, agent?: string, now = Date.now()): Promise<UsageTotal[] | null | "pending"> {
   const until = bucketStart("hour", now) + BUCKET_MS.hour;
   const since = until - RANGE_MS["7d"];
   // Sums the store has not refreshed are unknown here, as an unreachable store's are: this card has no line that says how old they are.
   if (app.usage.staleSince?.() !== undefined) return Promise.resolve(null);
-  if (!wait && app.usage.ready?.() === false) return Promise.resolve("pending");
-  return app.usage.usage({ since, until, bucketMs: until - since, threads: [...threads], ...(agent ? { agent } : {}) }).catch(() => null);
+  if (!wait && app.usage.ready?.() === false) {
+    void app.usage.fresh?.();
+    return Promise.resolve("pending");
+  }
+  const read = () => app.usage.usage({ since, until, bucketMs: until - since, threads: [...threads], ...(agent ? { agent } : {}) });
+  return (app.usage.fresh ? app.usage.fresh().then(read) : read()).catch(() => null);
 }
 
 /**

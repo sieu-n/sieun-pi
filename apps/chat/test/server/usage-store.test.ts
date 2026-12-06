@@ -216,19 +216,21 @@ test("the read every 10 min reads only the hours whose calls moved, and takes a 
   const [, hours, sums] = /: (\d+) of \d+ hours moved, (\d+) sums/.exec(line)!;
   assert.ok(Number(hours) >= moved.size && Number(hours) <= moved.size + 2, line);
   assert.ok(Number(sums) * 20 < kept, `${sums} sums read again of ${kept}`);
-  assert.ok(!asked.some(sql => sql.includes("ARRAY JOIN") && !sql.includes(" OR ") && !sql.includes("call_at < ")), "no read of every sum");
+  assert.ok(!asked.some(sql => sql.includes("ARRAY JOIN") && sql.includes(" FINAL ")), "no read of every sum");
+  assert.ok(asked.every(sql => !sql.includes("ARRAY JOIN") || sql.includes("LIMIT 1 BY row_id")), "the hours that moved and the tail read each row_id's latest copy");
   for (const [range, bucket] of [["90d", "day"], ["30d", "hour"], ["24h", "minute"], ["7d", "hour"]] as const) {
     const report = await usageReport(store, threads, { range, bucket }, now);
     assert.deepEqual(totalsOf(report), await storeTotals(report.since, report.until), `${range} by ${bucket} equals the store`);
     assert.deepEqual(reportBuckets(report), await storeBuckets(bucket, report.since, report.until), `${range} by ${bucket}, each bucket`);
   }
 
-  // A read with nothing moved reads the marks alone.
+  // A read with nothing moved reads the marks and then the tail alone.
   now += 10 * MIN;
   asked.length = 0;
   await store.pull();
   assert.match(lines.at(-1)!, /: 0 of \d+ hours moved, 0 sums/);
-  assert.equal(asked.filter(sql => sql.includes("ARRAY JOIN")).length, 0);
+  assert.equal(asked.filter(sql => sql.includes("ARRAY JOIN")).length, 1);
+  assert.doesNotMatch(asked.find(sql => sql.includes("ARRAY JOIN"))!, /call_at < /, "the one read of sums is the tail read");
 });
 
 test("the Grafana transport reads the same sums as ClickHouse HTTP, from Grafana's column frames", { skip }, async () => {
