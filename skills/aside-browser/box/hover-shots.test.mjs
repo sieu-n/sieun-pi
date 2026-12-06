@@ -15,11 +15,13 @@ const XVFB = path.join(os.homedir(), ".local/opt/xvfb/usr/bin/Xvfb-localxkb");
 const hasXvfb = process.platform === "linux" && (fs.existsSync(XVFB) || (process.env.PATH || "").split(":").some((d) => d && fs.existsSync(path.join(d, "Xvfb"))));
 
 const PAGE = `<!doctype html><body style="margin:0"><div id="t" style="position:absolute;left:100px;top:100px;width:200px;height:200px;background:#0000ff"></div>
+<div id="u" style="position:fixed;left:400px;top:600.5px;width:200px;height:200px;background:#0000ff"></div>
 <script>
-const t = document.getElementById("t");
 window.leaves = [];
-t.addEventListener("pointerenter", () => { t.style.background = "#ff0000"; });
-t.addEventListener("pointerleave", (e) => { t.style.background = "#0000ff"; leaves.push([e.clientX, e.clientY]); });
+for (const t of document.querySelectorAll("div")) {
+  t.addEventListener("pointerenter", () => { t.style.background = "#ff0000"; });
+  t.addEventListener("pointerleave", (e) => { t.style.background = "#0000ff"; leaves.push([t.id, e.clientX, e.clientY]); });
+}
 </script>`;
 
 function runner(tmp) {
@@ -51,7 +53,7 @@ const middle = (base64) => {
   return [...png.data.subarray(at, at + 3)];
 };
 
-test("a clipped, locator or element screenshot of a hovered element keeps its hover", { skip: !hasXvfb, timeout: 120_000 }, async () => {
+test("a clipped, locator or element screenshot of a hovered element keeps its hover, also one past the view by under 1 px", { skip: !hasXvfb, timeout: 120_000 }, async () => {
   const server = http.createServer((_req, res) => { res.setHeader("content-type", "text/html"); res.end(PAGE); });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hover-shots-test-"));
@@ -63,6 +65,8 @@ test("a clipped, locator or element screenshot of a hovered element keeps its ho
       clip: "page.screenshot({ clip: { x: 100, y: 100, width: 200, height: 200 } })",
       locator: 'page.locator("#t").screenshot()',
       element: '(await page.$("#t")).screenshot({ type: "png" })',
+      // #u ends at y 800.5, past the 800 px view by half a pixel, as demo.virev.ai's .fd does at 1440x900.
+      past: '(await page.hover("#u"), await page.evaluate(() => { leaves.length = 0; }), await page.locator("#u").screenshot())',
     };
     for (const [name, shot] of Object.entries(shots)) {
       const out = await call(`const b = await ${shot}; console.log(JSON.stringify({ shot: b.toString("base64"), leaves: await page.evaluate(() => leaves) }))`).catch((e) => assert.fail(`${e}\n${err()}`));

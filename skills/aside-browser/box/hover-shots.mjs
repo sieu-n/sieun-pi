@@ -10,15 +10,18 @@ import { createRequire } from "node:module";
 
 const { PNG, jpegjs } = createRequire(import.meta.url)("playwright-core/lib/utilsBundle");
 
-/** The `clip` part of a whole-view shot of `page`, as `page.screenshot` would return it, or null when the clip is not
- *  wholly inside the view and only Chrome's clipped shot can take it. */
+/** The `clip` part of a whole-view shot of `page`, as `page.screenshot` would return it, or null when the clip reaches 1 px
+ *  or more past the view and only Chrome's clipped shot can take it. A clip past the view by less, as demo.virev.ai's `.fd`
+ *  at 1440x900 ends at y 900.094, is cut to the view. */
 async function cut(page, clip, options, shootView) {
   const view = page.viewportSize() ?? (await page.evaluate(() => ({ width: innerWidth, height: innerHeight })));
-  const x0 = Math.floor(clip.x);
-  const y0 = Math.floor(clip.y);
-  const x1 = Math.ceil(clip.x + clip.width);
-  const y1 = Math.ceil(clip.y + clip.height);
-  if (x0 < 0 || y0 < 0 || x1 > view.width || y1 > view.height || x1 <= x0 || y1 <= y0) return null;
+  const past = Math.max(-clip.x, -clip.y, clip.x + clip.width - view.width, clip.y + clip.height - view.height);
+  if (past >= 1) return null;
+  const x0 = Math.max(0, Math.floor(clip.x));
+  const y0 = Math.max(0, Math.floor(clip.y));
+  const x1 = Math.min(view.width, Math.ceil(clip.x + clip.width));
+  const y1 = Math.min(view.height, Math.ceil(clip.y + clip.height));
+  if (x1 <= x0 || y1 <= y0) return null;
   const { path: file, clip: _clip, type, quality, fullPage: _full, ...rest } = options;
   const whole = PNG.sync.read(await shootView.call(page, { ...rest, type: "png" }));
   const k = whole.width / view.width;
