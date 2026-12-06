@@ -26,13 +26,16 @@ const tail = (path: string) => path.split("/").filter(Boolean).at(-1)!;
 /** The chat with the most to show: a board and jobs if any has them. */
 async function richChat(request: APIRequestContext): Promise<{ chat: Agent; config: Config } | null> {
   const chats = (await listAgents(request)).filter((agent) => agent.kind === "chat");
+  // The reads go at once: one after another they were 16 round trips before the page opened.
+  const scored = await Promise.all(chats.slice(0, 8).map(async (chat) => {
+    const [config, duties] = await Promise.all([
+      configOf(request, chat.id),
+      request.get(`/api/agents/${encodeURIComponent(chat.id)}/duties`).then(async (response) => ((await response.json()) as { duties: unknown[] }).duties),
+    ]);
+    return { chat, config, score: (config.board ? 2 : 0) + (config.swarm.jobs.shown.length ? 1 : 0) + (duties.length ? 1 : 0) };
+  }));
   let best: { chat: Agent; config: Config; score: number } | null = null;
-  for (const chat of chats.slice(0, 8)) {
-    const config = await configOf(request, chat.id);
-    const duties = ((await (await request.get(`/api/agents/${encodeURIComponent(chat.id)}/duties`)).json()) as { duties: unknown[] }).duties;
-    const score = (config.board ? 2 : 0) + (config.swarm.jobs.shown.length ? 1 : 0) + (duties.length ? 1 : 0);
-    if (!best || score > best.score) best = { chat, config, score };
-  }
+  for (const entry of scored) if (!best || entry.score > best.score) best = entry;
   return best;
 }
 
@@ -40,9 +43,10 @@ test("the agent's page shows its host, home directory, board and memory, and eac
   const found = await richChat(request);
   test.skip(!found, "no chats on this server");
   const { chat, config } = found!;
-  await openAgents(page);
-  await card(page, chat).click({ position: { x: 40, y: 120 } });
-  await expect(panel(page)).toBeVisible();
+  // The page opens by its link, since a card's click is cards.spec.ts's test. With Chrome's CPU slowed 12x the grid and the click took
+  // 12.3 s to the panel and the link 8 to 9 s; this test ran out of its 30 s in both tries of the 12-06 full run, at box load 190 to 215 (p595).
+  await page.goto(`/#/agents/${encodeURIComponent(chat.id)}`);
+  await expect(panel(page)).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId("main-panel").getByTestId("agent-config")).toHaveAttribute("data-agent-id", chat.id);
   await expect(panel(page).getByRole("tab")).toHaveText(["Brief", "Memory", "Skills and files", "Board", "Duties", "Threads", ...(chat.id.startsWith("ag_") ? [`For ${chat.name}`] : []), "Prompt"]);
 
@@ -59,6 +63,7 @@ test("the agent's page shows its host, home directory, board and memory, and eac
   await panel(page).getByRole("button", { name: /Where it runs/ }).click();
   await expect(panel(page).getByRole("tabpanel")).toContainText(config.runs.thread);
   for (const room of config.swarm.rooms) await expect(panel(page).getByRole("button", { name: room.name, exact: true })).toBeVisible();
+  for (const job of config.swarm.jobs.shown.slice(0, 5)) await expect(panel(page).locator(`li[data-job-id="${job.id}"]`)).toContainText(job.name.slice(0, 20));
 
   await section(page, "Memory").click();
   if (config.folder) await expect(panel(page).getByTestId("agent-memory")).toBeVisible();
@@ -68,8 +73,6 @@ test("the agent's page shows its host, home directory, board and memory, and eac
   await section(page, "Skills and files").click();
   for (const file of config.instructions.files) await expect(panel(page).locator(`li[data-path="${file.path}"]`)).toContainText(tail(file.path));
 
-  await section(page, "Threads").click();
-  for (const job of config.swarm.jobs.shown.slice(0, 5)) await expect(panel(page).locator(`li[data-job-id="${job.id}"]`)).toContainText(job.name.slice(0, 20));
   await section(page, "Duties").click();
   await expect(page).toHaveURL(/section=duties/);
   const { duties } = (await (await request.get(`/api/agents/${encodeURIComponent(chat.id)}/duties`)).json()) as { duties: { duty: { id: string; name: string } }[] };
@@ -82,10 +85,8 @@ test("the agent's page shows its host, home directory, board and memory, and eac
     const { board } = (await (await request.get(`/api/agents/${encodeURIComponent(config.board.chat)}/board`)).json()) as { board: { plan: { id: string; text: string }[] } | null };
     const goals = panel(page).getByRole("region", { name: "Goals" });
     for (const goal of (board?.plan ?? []).slice(0, 5)) await expect(goals.getByRole("listitem").filter({ hasText: goal.text })).toContainText(goal.id);
-    await panel(page).getByRole("tabpanel").getByRole("link", { name: "Open board" }).click();
-    await expect(page).toHaveURL(new RegExp(`#/board/${config.board.chat}$`));
-    await page.goBack();
-    await expect(panel(page)).toBeVisible();
+    // The link's target, not a trip to the board page and back, which board.spec.ts walks: that trip took 2.8 s with Chrome's CPU slowed 10x.
+    await expect(panel(page).getByRole("tabpanel").getByRole("link", { name: "Open board" })).toHaveAttribute("href", `#/board/${config.board.chat}`);
   }
 });
 
