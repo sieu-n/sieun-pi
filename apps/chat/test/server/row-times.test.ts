@@ -65,6 +65,9 @@ class Page {
   constructor(readonly socket: LiveClient) {}
 
   private lists(hello: Hello): void {
+    // The hello's lists are newer than any row an event before it brought (stores.svelte.ts `takeLists`).
+    this.jobBurst.clear();
+    this.conversationBurst.clear();
     this.jobs = untimed("jobs", hello.jobs, hello.times).sort(newestFirst);
     this.conversations = untimed("conversations", hello.conversations, hello.times);
     this.ready = true;
@@ -74,17 +77,25 @@ class Page {
   take(): LiveEvent[] {
     const events = this.socket.events.slice(this.taken);
     this.taken = this.socket.events.length;
-    const jobsById = byId(this.jobs);
-    const conversationsById = byId(this.conversations);
+    let jobsById = byId(this.jobs);
+    let conversationsById = byId(this.conversations);
+    // The page's index follows its lists (indexed-list.svelte.ts), so a row or a time right behind a hello finds the hello's rows. Until
+    // 12-06 these maps stayed the ones made before the hello: with a board tick in before(), the check-ins' rows came behind the hello in
+    // one take, went in as new rows a second time, and a time for a held job found no row, which read as a row the page had lost.
+    const taken = (hello: Hello): void => {
+      this.lists(hello);
+      jobsById = byId(this.jobs);
+      conversationsById = byId(this.conversations);
+    };
     for (const event of events) {
       if (event.type === "hello") {
         this.agents = event.agents;
         this.parts = event.parts ? { hello: { ...event, jobs: [...event.jobs], conversations: [...event.conversations] }, left: event.parts } : undefined;
-        if (!this.parts) this.lists(event);
+        if (!this.parts) taken(event);
       } else if (event.type === "list_part" && this.parts) {
         this.parts.hello.jobs.push(...event.jobs);
         this.parts.hello.conversations.push(...event.conversations);
-        if (--this.parts.left === 0) this.lists(this.parts.hello);
+        if (--this.parts.left === 0) taken(this.parts.hello);
       } else if (event.type === "agent") this.agents = this.agents.some(a => a.id === event.agent.id) ? this.agents.map(a => (a.id === event.agent.id ? event.agent : a)) : [event.agent, ...this.agents];
       else if (event.type === "agent_removed") this.agents = this.agents.filter(a => a.id !== event.id);
       else if (event.type === "job") this.jobBurst.put(event.job, jobsById);
@@ -304,4 +315,50 @@ test("a status the list read took from a status event is no time-only move: the 
   watcher.close();
   await settled();
   await same("after a status event over a list read");
+});
+
+test("a time that moves around a page's hello reaches that page: before the hello, between the socket's open and the hello, and right behind it", async () => {
+  setStatus("running");
+  await s.app.threads.poll();
+  await settled();
+  const node = running[0]!;
+  const id = jobId(node);
+  const asks = "?sidebar=rows&times=ids";
+  /** What a page that just loaded holds of the job, its conversation row and its agent's card, against what the server answers once it is quiet. */
+  const holds = async (fresh: Page, what: string): Promise<void> => {
+    await settled();
+    fresh.take();
+    const served = byId(await s.get<AgentSummary[]>("/api/jobs")).get(id)!;
+    assert.deepEqual(byId(fresh.jobs).get(id), served, `${what}: the job's row`);
+    assert.equal(byId(fresh.conversations).get(id)?.lastActivityAt, served.updatedAt, `${what}: its conversation row's time`);
+    const card = (await s.get<AgentSummary[]>("/api/agents")).find(agent => agent.id === agents.frontend)!;
+    assert.equal(fresh.agents.find(agent => agent.id === agents.frontend)?.updatedAt, card.updatedAt, `${what}: its agent's time`);
+    fresh.socket.close();
+  };
+
+  // The thread writes and no list read has seen it when the page opens: the hello or the read's time brings it.
+  write(node.id, "A step no list read has seen when the page opens.");
+  const early = new Page(await s.live(asks));
+  await early.socket.waitFor(e => e.type === "hello");
+  await holds(early, "a write before the hello");
+
+  // The socket is open and its hello waits for the page's word (`greet=ask`, as live.svelte.ts opens it). A list read sends the time
+  // first, which the page drops, since it holds no row yet (stores.svelte.ts `case "times"`), and the hello behind it carries the time.
+  const waiting = new Page(await s.live(`${asks}&greet=ask`));
+  write(node.id, "A step a list read sends before the page's hello.");
+  await s.app.threads.poll();
+  await waiting.socket.waitFor(e => e.type === "times" && e.ids.includes(id));
+  waiting.socket.send({ type: "greet" });
+  await waiting.socket.waitFor(e => e.type === "hello");
+  const order = waiting.socket.events.map(e => e.type);
+  assert.ok(order.indexOf("times") < order.indexOf("hello"), `the time came before the hello: ${order.join(", ")}`);
+  await holds(waiting, "a time that came before the hello");
+
+  // The hello is on the page, and the thread writes before the next list read: the read sends the time behind the hello.
+  const late = new Page(await s.live(asks));
+  await late.socket.waitFor(e => e.type === "hello");
+  const from = late.socket.events.length;
+  write(node.id, "A step right behind the page's hello.");
+  await holds(late, "a write right behind the hello");
+  assert.ok(timesOf(late.socket.events.slice(from)).some(e => e.ids.includes(id)), "which came as a time, not as the row");
 });
