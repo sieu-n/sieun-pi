@@ -24,6 +24,8 @@
  *    An agent is off it too while a core wiki leftover its Area review handed it still stands a review later (wiki-leftovers.ts
  *    `leftoversKept`), by the owner's c283 (#dev-api-portal p101, mx9cf0s5): "make sure each agent has a duty setup to tidy up (“dreaming”)
  *    their relevant wiki files".
+ *    An agent is off it too while its own Clerk test member, `<agent>+clerk_test@konti.bot`, has no virevKept flag or was deleted after a
+ *    run saw it kept (test-members.ts `testMembers`, read from Clerk through local Vent, p603); an unread Clerk says not measured.
  * 2. Open steps nobody moves or holds for the owner (`agentBoards`), by his rule in #sw-factory-build p205 (11-24, msg mwtu5kfz: "all
  *    board items should be either user-bottlenecked or actively being worked on"). It reads each agent's `GET /api/agents/:id/steps`,
  *    which counts by the same rule as the check-in (server/check-in-job.ts `checkInPrecheck`): a step is moved while its own job is at
@@ -59,6 +61,7 @@ import { light } from "./light.ts";
 import { leftoversKept } from "./wiki-leftovers.ts";
 import { isMain } from "./main-module.ts";
 import { realAgents } from "./real-agents.ts";
+import { readTestUsers, testMembers } from "./test-members.ts";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { parseArgs } from "node:util";
@@ -258,7 +261,7 @@ export function stalePause(pause: { since: number; reason?: string }, now: numbe
 export const WORKING_MEMORY_LAG_MS = 12 * 3_600_000;
 
 /** The kinds of item that put an agent off the pattern of c249. */
-const OFF_PATTERN_KINDS = new Set(["uncovered_agent", "duty_paused", "duty_overdue", "common_missing", "common_late", "empty_run", "ask_unheld", "pause_stale", "working_memory_stale", "light_quiet", "wiki_untidied"]);
+const OFF_PATTERN_KINDS = new Set(["uncovered_agent", "duty_paused", "duty_overdue", "common_missing", "common_late", "empty_run", "ask_unheld", "pause_stale", "working_memory_stale", "light_quiet", "wiki_untidied", "test_member_lost"]);
 
 /** The commits to a duty's helper since a time (duty-health.ts `helperCommits`), null when they cannot be read. */
 export type CommitsSince = (agent: Agent, row: DutyRow, since: number) => { script: string; commits: readonly string[] } | null;
@@ -269,7 +272,7 @@ export type CommitsSince = (agent: Agent, row: DutyRow, since: number) => { scri
  * ask it was given (`dutyCoverage`). A board push is empty when the board has stuck steps and has not changed in 24 h. The light counts the
  * agents with one or more such items, and each item names its agent, so d7's job reads who is off and why.
  */
-export function agentPattern(agents: readonly AgentRead[], areas: readonly AgentAreas[] = [], now = Date.now(), sorted: SortedAsks = NO_SORTED_ASKS, commitsSince: CommitsSince = () => null): Reading {
+export function agentPattern(agents: readonly AgentRead[], areas: readonly AgentAreas[] = [], now = Date.now(), sorted: SortedAsks = NO_SORTED_ASKS, commitsSince: CommitsSince = () => null, extra: readonly Flag[] = []): Reading {
   const named = (entry: { agent: string }, agent: Agent): boolean => entry.agent === agent.id || entry.agent === agent.name;
   // An agent's standing asks: the posts the sorted file gives it, and a post in neither list that one of its own duties already names.
   const standing = (read: AgentRead): Ask[] => (read.asks ?? []).filter(ask => {
@@ -277,7 +280,7 @@ export function agentPattern(agents: readonly AgentRead[], areas: readonly Agent
     return entry ? named(entry, read.agent) : !sortedAs(ask, sorted.one_time) && askHeld(ask, read.duties);
   });
   const coverage = dutyCoverage(agents.map(read => ({ ...read, asks: standing(read) })), areas, now);
-  const flagged = [...coverage.flagged];
+  const flagged = [...coverage.flagged, ...extra];
   const noArea = new Set(coverage.flagged.filter(flag => flag.kind === "no_area").map(flag => flag.item));
   let missing = 0;
   let late = 0;
@@ -661,7 +664,12 @@ if (isMain(import.meta.url)) {
         ...folder ? { brief: folder.brief?.text ?? "", asks: asksTo(store, agent, folder.brief?.text?.trim() ? folder.brief.modifiedAt ?? 0 : 0, sorted.standing.filter(entry => entry.agent === agent.id || entry.agent === agent.name)) } : { brief: "(its folder did not answer)", asks: [] },
       };
     }));
-    const pattern = agentPattern(reads, readAreas(areasFile), now, sorted, (agent, row, since) => agent.home && row.duty.helper ? helperCommits(row.duty.helper, agent.home, since) : null);
+    const stateFile = process.env.STATE_FILE;
+    const state = (stateFile ? readJson<{ seen?: Record<string, number>; testMembers?: Record<string, string> }>(stateFile) : undefined) ?? {};
+    let unread = "";
+    const users = await readTestUsers().catch((error: unknown) => { unread = error instanceof Error ? error.message : String(error); return null; });
+    const members = testMembers(agents, users, state.testMembers ?? {}, unread);
+    const pattern = agentPattern(reads, readAreas(areasFile), now, sorted, (agent, row, since) => agent.home && row.duty.helper ? helperCommits(row.duty.helper, agent.home, since) : null, members.flagged);
     const boards = agentBoards(reads);
     // Every agent that is not archived keeps its folder, an away one too; GET /api/agents lists no test agent.
     const live = realAgents(await get<Agent[]>(server, "/api/agents"));
@@ -679,12 +687,11 @@ if (isMain(import.meta.url)) {
     const kept = dutiesNotKept(reads, now, job => calls ? calls.get(job) ?? null : undefined);
     const colors = dutyColors(reads);
     const homes = agentHomes(await homeReads({ server, agents, now }));
-    const stateFile = process.env.STATE_FILE;
-    const listed = listedSince([...pattern.flagged, ...boards.flagged, ...kept.flagged, ...again.flagged, ...blind.flagged, ...homes.flagged, ...clutter.flagged], (stateFile ? readJson<{ seen?: Record<string, number> }>(stateFile)?.seen : undefined) ?? {}, now);
-    if (stateFile) writeFileSync(stateFile, JSON.stringify({ seen: listed.seen }));
+    const listed = listedSince([...pattern.flagged, ...boards.flagged, ...kept.flagged, ...again.flagged, ...blind.flagged, ...homes.flagged, ...clutter.flagged], state.seen ?? {}, now);
+    if (stateFile) writeFileSync(stateFile, JSON.stringify({ seen: listed.seen, testMembers: members.remember }));
     return {
       ...cardLights([pattern.light, boards.stuck, kept.light, again.light, blind.light, homes.light, boards.gaps]),
-      counts: { agents: agents.length, ...pattern.counts, ...boards.counts, ...kept.counts, ...again.counts, ...blind.counts, ...homes.counts, ...colors.counts, ...clutter.counts },
+      counts: { agents: agents.length, ...pattern.counts, ...members.counts, ...boards.counts, ...kept.counts, ...again.counts, ...blind.counts, ...homes.counts, ...colors.counts, ...clutter.counts },
       flagged: [...listed.flagged, ...colors.flagged],
       areasFile: existsSync(areasFile) ? areasFile : null, asksFile: existsSync(asksFile) ? asksFile : null, pastFile: existsSync(pastFile) ? pastFile : null, returnsFile: existsSync(returnsFile) ? returnsFile : null,
     };
