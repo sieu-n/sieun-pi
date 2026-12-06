@@ -10,8 +10,8 @@ import { UsageError } from "./otel.ts";
  * collector on each host fills from every chat client (components/usage-collector). The SQL and the sums by hour, minute and 10 s are sw
  * factory's own (a copy of apps/chat/server/usage-store.ts `StoreUsage` in store-sums.ts), and a range is whole buckets that end with the one holding now, a day starting
  * at Seoul midnight, as sw factory's `usageReport` cuts it, so both Usage pages show the same totals and bars for the same range. The store is
- * read through Grafana's /api/ds/query on the ClickHouse datasource with the Viewer token in `<data dir>/grafana-alerts.json`. Nothing is read
- * until a page asks, and the sums follow the store every 2 s while the feed has a listener.
+ * read through Grafana's /api/ds/query on the ClickHouse datasource with the Viewer token in `<data dir>/grafana-alerts.json`. Only a reader
+ * reads the store: a page's api/usage call or a feed reading for a listener, at most once per 10 s (`StoreUsage.fresh`).
  */
 
 export const DATASOURCE = "estate_ch_prod";
@@ -53,7 +53,7 @@ function addTokens(into: UsageTokens, row: UsageTotal): void {
 const tokensOf = (rows: readonly UsageTotal[]): UsageTokens => { const sum = zeroTokens(); for (const row of rows) addTokens(sum, row); return sum; };
 const scale = (tokens: UsageTokens, by: number): UsageRate => ({ input: tokens.input / by, output: tokens.output / by, cacheRead: tokens.cacheRead / by, cacheWrite: tokens.cacheWrite / by, total: tokens.total / by });
 
-/** The feed asks again every 5 s; the store's sums are read again every 2 s while it has a listener, so each reading is at most 2 s old. */
+/** The feed asks again every 5 s while it has a listener, and each of its readings reads the store when the last read is 10 s old. */
 const FEED_MS = 5000;
 /** The group key of one store row. */
 const KEY_OF: Record<Exclude<UsageGroup, "none" | "kind">, (row: UsageTotal) => string> = {
@@ -64,7 +64,6 @@ export class Usage {
   private readonly listeners = new Set<(feed: UsageFeed) => void>();
   private feed: ReturnType<typeof setInterval> | null = null;
   private store: StoreUsage | null = null;
-  private following = false;
 
   constructor(private readonly reader: () => StoreReader, private readonly now: () => number = Date.now, private readonly log: (line: string) => void = () => {}) {}
 
@@ -77,13 +76,14 @@ export class Usage {
     return this.store = new StoreUsage(reader, TABLE, this.log, this.now);
   }
 
-  /** The range's rows in buckets of `bucketMs`; with no listener the store is read once first, so a lone api/usage read is never stale. */
+  /** The range's rows in buckets of `bucketMs`, after the store's sums are brought up to date for this reader (`StoreUsage.fresh`). */
   private async rows(since: number, until: number, bucketMs: number): Promise<UsageTotal[]> {
     const store = this.sums();
-    if (!this.following) {
+    const reading = store.fresh();
+    if (reading) {
       // The read runs on the store's box, so a slow answer is its time, not this box's (chat-latency.ts waitedOnHost).
       waitedOnHost();
-      await store.pull();
+      await reading;
     }
     try { return await store.usage({ since, until, bucketMs }); }
     catch (error) { throw new UsageError(502, error instanceof Error ? error.message : String(error)); }
@@ -195,12 +195,10 @@ export class Usage {
     catch (error) { return { state: "error", at: this.now(), error: error instanceof Error ? error.message : String(error) }; }
   }
 
-  /** The `usage` feed: one reading now, then one every FEED_MS while anyone listens; the store's sums follow it every 2 s meanwhile. */
+  /** The `usage` feed: one reading now, then one every FEED_MS while anyone listens; each reading is a reader of the store. */
   subscribe(listener: (feed: UsageFeed) => void): () => void {
     this.listeners.add(listener);
     if (!this.feed) {
-      try { this.sums().start(); this.following = true; }
-      catch { /* reading() below reports the missing token */ }
       let busy = false;
       this.feed = setInterval(() => {
         if (busy) return;
@@ -219,8 +217,6 @@ export class Usage {
   close(): void {
     if (this.feed) clearInterval(this.feed);
     this.feed = null;
-    this.store?.stop();
-    this.following = false;
     this.listeners.clear();
   }
 }

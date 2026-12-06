@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import type { Columns, StoreReader } from "../src/usage/store-sums.ts";
+import { type Columns, type StoreReader, USAGE_REUSE_MS } from "../src/usage/store-sums.ts";
 import { seoulMidnight, TABLE, Usage, windowRange } from "../src/usage/store.ts";
 
 type Call = { at: number; host: string; client: string; model: string; input: number; output: number; cacheRead?: number; cacheWrite?: number; cost?: number };
@@ -124,7 +124,7 @@ test("a failed read keeps the last sums and marks them stale, logged once, and t
     const first = await usage.series("24h", "hour", "none");
     assert.equal(first.staleSince, undefined);
     fail = true;
-    clock += 2_000;
+    clock += 2 * USAGE_REUSE_MS;
     const stale = await usage.series("24h", "hour", "none");
     assert.deepEqual(stale.points.map(p => p.tokens.output), first.points.map(p => p.tokens.output), "the last good sums stay");
     assert.equal(stale.staleSince, now, "the reading says when the sums were read");
@@ -133,9 +133,42 @@ test("a failed read keeps the last sums and marks them stale, logged once, and t
     assert.equal(lines.filter(line => line.includes("stopped answering")).length, 1, "the failure is logged once, not at each read");
     assert.match(lines.find(line => line.includes("stopped answering"))!, /Code: 497/);
     fail = false;
-    clock += 2_000;
+    clock += 2 * USAGE_REUSE_MS;
     assert.equal((await usage.series("24h", "hour", "none")).staleSince, undefined);
     assert.equal(lines.at(-1), "usage: the store answers again");
+  } finally { usage.close(); }
+});
+
+test("the feed reads the store at most once per 10 s while it has a listener, and nothing reads it with none", async t => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const calls: Call[] = [{ at: now - 60_000, host: "us-metal02", client: "prime", model: "m", input: 10, output: 20, cost: 1 }];
+  const reader = store(calls);
+  let clock = now;
+  const usage = new Usage(() => reader, () => clock);
+  const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const pass = async (seconds: number) => {
+    for (let s = 0; s < seconds; s++) {
+      clock += 1000;
+      t.mock.timers.tick(1000);
+      await settle();
+    }
+  };
+  try {
+    const readings: number[] = [];
+    const off = usage.subscribe(feed => { if (feed.state === "live") readings.push(feed.at); });
+    await settle();
+    await pass(60);
+    assert.ok(readings.length >= 12, `the feed sends a reading every 5 s, got ${readings.length}`);
+    assert.ok(reader.asked.length <= 7, `60 s with a listener read the store ${reader.asked.length} times, more than once per 10 s`);
+    off();
+    const read = reader.asked.length;
+    await pass(300);
+    assert.equal(reader.asked.length, read, "no listener and no page call, so no read");
+
+    calls.push({ at: clock - 5_000, host: "mbp", client: "codex", model: "m", input: 1, output: 7, cost: 1 });
+    const series = await usage.series("24h", "hour", "none");
+    assert.equal(reader.asked.length, read + 1, "a page after the quiet time reads once");
+    assert.equal(series.points.reduce((sum, p) => sum + p.tokens.output, 0), 27, "and shows the store as it is now");
   } finally { usage.close(); }
 });
 

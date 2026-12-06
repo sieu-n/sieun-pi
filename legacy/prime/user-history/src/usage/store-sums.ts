@@ -67,8 +67,12 @@ export const LIVE_TICK_MS = 10_000;
 /** The live spark's span, 10 min as Prime's card draws it; its first point looks back one more minute. */
 export const LIVE_SPAN_MS = 600_000;
 export const TICKS_KEPT_MS = LIVE_SPAN_MS + BUCKET_MS.minute + LIVE_TICK_MS;
-/** The last minutes are read again this often, as often as `Threads` reads the thread list, so the page is never further behind than the sidebar. */
-export const USAGE_PULL_MS = 2_000;
+/**
+ * A reader's call reads the store again once the last read is this old, the 10 s the collectors take between sends, and no read goes out
+ * with no reader, as sw factory's `StoreUsage.fresh` does. Until 12-06 a 2 s loop read the last minutes for as long as the usage feed had
+ * a listener, and the sidebar's Throughput line listens in every visible tab: 1,800 reads an hour on prod ClickHouse while one was open.
+ */
+export const USAGE_REUSE_MS = LIVE_TICK_MS;
 
 type GrainName = "hour" | "minute" | "tick";
 const GRAIN_MS: Readonly<Record<GrainName, number>> = { hour: 3_600_000, minute: 60_000, tick: LIVE_TICK_MS };
@@ -104,8 +108,9 @@ const CALL_COLUMNS = `call_at, host, client, agent, thread, thread_name, session
  * tail read took 2.6 s with FINAL and 0.24 s this way (~/work/usage-one-source/usage-read-path/report.md). A key's call_at never changes
  * (store.md section 5, point 2), so every copy of a call falls on the same side of `from`.
  */
-function callsFrom(table: string, from: number, full: boolean): string {
-  const since = `call_at >= fromUnixTimestamp64Milli(toInt64(${from}))`;
+function callsFrom(table: string, from: number, full: boolean, spans?: readonly (readonly [number, number])[]): string {
+  const at = (ms: number) => `fromUnixTimestamp64Milli(toInt64(${ms}))`;
+  const since = `call_at >= ${at(from)}${spans ? ` AND (${spans.map(([start, end]) => `(call_at >= ${at(start)} AND call_at < ${at(end)})`).join(" OR ")})` : ""}`;
   return full
     ? `(SELECT ${CALL_COLUMNS} FROM ${table} FINAL WHERE ${since})`
     : `(SELECT ${CALL_COLUMNS} FROM ${table} WHERE ${since} ORDER BY collected_at DESC LIMIT 1 BY row_id)`;
@@ -115,15 +120,16 @@ function callsFrom(table: string, from: number, full: boolean): string {
  * The store's sums of every grain from that grain's `from` on, in buckets of the grain's length, from one scan of the calls: three scans, one
  * per grain, took 3.0 to 7.3 s for a full read on the rig, and one took 1.8 to 2.8 s. A client with no threads names its session as the thread.
  */
-export function pullSql(table: string, from: Readonly<Record<GrainName, number>>, full: boolean): string {
-  const grains = GRAIN_NAMES.map(grain => `('${grain}', ${GRAIN_MS[grain]}, ${from[grain]})`).join(", ");
+export function pullSql(table: string, from: Readonly<Record<GrainName, number>>, full: boolean, spans?: readonly (readonly [number, number])[],
+  names: readonly GrainName[] = GRAIN_NAMES): string {
+  const grains = names.map(grain => `('${grain}', ${GRAIN_MS[grain]}, ${from[grain]})`).join(", ");
   return `SELECT g.1 AS grain, toFloat64(intDiv(toUnixTimestamp64Milli(call_at), g.2) * g.2) AS bucket, host, client, agent,
   if(thread = '', session, thread) AS thread_or_session, argMax(thread_name, call_at) AS thread_name, model, toFloat64(count()) AS turns,
   toFloat64(sum(input_tokens)) AS input, toFloat64(sum(output_tokens)) AS output, toFloat64(sum(cache_read_tokens)) AS cache_read,
   toFloat64(sum(cache_write_tokens)) AS cache_write, toFloat64(sum(cost_input_usd)) AS cost_input, toFloat64(sum(cost_output_usd)) AS cost_output,
   toFloat64(sum(cost_cache_read_usd)) AS cost_cache_read, toFloat64(sum(cost_cache_write_usd)) AS cost_cache_write,
   toFloat64(countIf(startsWith(cost_source, 'unpriced'))) AS unpriced
-FROM ${callsFrom(table, Math.min(...Object.values(from)), full)} ARRAY JOIN [${grains}] AS g
+FROM ${callsFrom(table, Math.min(...names.map(grain => from[grain])), full, spans)} ARRAY JOIN [${grains}] AS g
 WHERE toUnixTimestamp64Milli(call_at) >= g.3
 GROUP BY grain, bucket, host, client, agent, thread_or_session, model`;
 }
@@ -162,9 +168,9 @@ export const STORE_FULL_PULL_MS = 600_000;
 /**
  * Every host's and client's model calls, summed by hour (90 days), minute (24 h) and 10 s (11 min) in memory from the store. A read of the
  * store replaces every bucket it covers, so a row a collector resends or reprices never counts twice: the store keeps one row per call
- * (ReplacingMergeTree read with FINAL), and each bucket here is that bucket's sum in the last read. The first pull, and one every
- * `STORE_FULL_PULL_MS`, reads every grain over its whole kept span; every other pull reads only the buckets since the hour, minute and 10 s
- * tick that held now minus 11 min.
+ * (ReplacingMergeTree read with FINAL), and each bucket here is that bucket's sum in the last read. A read goes out only for a reader
+ * (`fresh`). The first read, and one after `STORE_FULL_PULL_MS`, reads every grain over its whole kept span; every other read reads only
+ * the buckets since the hour, minute and 10 s tick that held now minus 11 min, which covers the time since the last read.
  */
 export class StoreUsage {
   private readonly grains: Record<GrainName, Grain> = { hour: { sums: new Map(), covered: Infinity }, minute: { sums: new Map(), covered: Infinity }, tick: { sums: new Map(), covered: Infinity } };
@@ -173,7 +179,8 @@ export class StoreUsage {
   private read = false;
   private lastError: string | undefined;
   private goodAt: number | undefined;
-  private timer: NodeJS.Timeout | undefined;
+  /** When a reader last started a read (`fresh`). */
+  private askedAt = -Infinity;
 
   private readonly reader: StoreReader;
   private readonly table: string;
@@ -189,13 +196,18 @@ export class StoreUsage {
     this.fullEvery = fullEvery;
   }
 
-  start(ms = USAGE_PULL_MS): void {
-    void this.pull();
-    this.timer = setInterval(() => void this.pull(), ms);
-  }
-
-  stop(): void {
-    clearInterval(this.timer);
+  /**
+   * Brings the sums up to date for a reader: a call within `USAGE_REUSE_MS` of the last read takes the kept sums, a later one starts a read.
+   * Sums older than two such spans, as after a time with no reader, need that read, so a page that opens shows the store as it is now, and
+   * the read to wait for is returned; younger ones answer at once while the read runs, so the feed's readings never wait for one.
+   */
+  fresh(): Promise<void> | undefined {
+    const now = this.now();
+    if (now - this.askedAt >= USAGE_REUSE_MS) {
+      this.askedAt = now;
+      void this.pull();
+    }
+    return this.read && now - this.goodAt! < 2 * USAGE_REUSE_MS ? undefined : this.pulling;
   }
 
   /** Reads the store; a pull while one runs waits for that one. */
@@ -216,7 +228,7 @@ export class StoreUsage {
     try {
       rows = rowsOf(await this.reader.query(pullSql(this.table, from, full)));
     } catch (error) {
-      // Logged once as the store stops answering, not at each 2 s pull. The kept sums stay, and a reading says how old they are.
+      // Logged once as the store stops answering, not at each read. The kept sums stay, and a reading says how old they are.
       const message = error instanceof Error ? error.message : String(error);
       if (this.lastError === undefined) {
         this.log(this.read ? `usage: the store stopped answering, so readings carry the sums of ${new Date(this.goodAt!).toISOString()}: ${message}` : `usage: the store is not reachable: ${message}`);
