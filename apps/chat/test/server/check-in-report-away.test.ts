@@ -75,11 +75,15 @@ test("a held check-in report waits for the link that comes up after its failed t
   const report = boards.reportCheckIn(agent.id, { id: job.id, submission });
   await until(async () => lines.filter(line => WAITS.test(line)).length, n => n === 1);
 
-  let last = performance.now();
+  // A hold is this thread's CPU time between two 10 ms pulses. The wall gap also counts time the kernel ran other work: at box loads of 745
+  // to 1,090 on 12-05 the gaps reached 256 ms of wall time on 2 ms of CPU, and no gap of the fixed code used more than 20 ms of CPU
+  // (~/work/p604/check-in-report-away/report.md). The old loop's 200 waits fail the wait count below.
+  const cpuMs = (): number => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1000; };
+  let last = cpuMs();
   let held = 0;
   const pulse = setInterval(() => {
-    const now = performance.now();
-    held = Math.max(held, now - last - 10);
+    const now = cpuMs();
+    held = Math.max(held, now - last);
     last = now;
   }, 10);
   relay.closeAfterHello = true;
@@ -89,7 +93,7 @@ test("a held check-in report waits for the link that comes up after its failed t
 
   const waits = lines.filter(line => WAITS.test(line)).length;
   assert.ok(waits <= 3, `the report waited ${waits} times; each wait ends only on a link that came up after the failed try`);
-  assert.ok(held < 100, `the event loop was held ${Math.round(held)} ms`);
+  assert.ok(held < 100, `the event loop was held for ${Math.round(held)} ms of CPU`);
   assert.equal(boards.waiting.has(job.id), false, "the report went once the link was back");
   assert.ok(relay.calls.filter(call => call.op === "durable_wait" && (call.args as { thread: string }).thread === job.id).length >= 1, "the wait reached the box");
 });
