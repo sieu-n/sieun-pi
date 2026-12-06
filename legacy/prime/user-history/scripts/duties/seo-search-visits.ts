@@ -21,7 +21,8 @@ import { type DsQuery, SOURCE_DEADLINE_MS, grafanaClient, readGrafanaAuth, sqlRo
  *
  * The lights, in card order:
  * 1. "page loads from search yesterday", the headline: yesterday's (Seoul day) browser page loads on virev.ai with a Google or other search
- *    engine referer, from prod ClickHouse otel.vercel_requests_hourly. Its target is half the usual day, the highest 14-day median of the
+ *    engine referer, from prod ClickHouse otel.vercel_requests_hourly, less those on noindex result pages (search_loads_noindex, see
+ *    noindexLoadsSql). Its target is half the usual day, the highest 14-day median of the
  *    last SEARCH_LEVEL_DAYS days (see SEARCH_LEVEL_DAYS).
  * 2. "pages that lost their Google impressions", at most 0: pages whose Search Console impressions a day in the last 3 final days fell under
  *    20% of their level, the lower of their averages over the 14 days before and the 14 days before those, at 5 or more a day, counting a
@@ -114,8 +115,11 @@ export const SEARCH_BASE_DAYS = 14;
 export const SEARCH_LEVEL_DAYS = 90;
 export const SEARCH_REFS = ["Google", "other search"] as const;
 export interface SearchDay { day: string; search: number; google: number }
-/** `day` is the Seoul day read; `days` holds every Seoul day from SEARCH_LEVEL_DAYS before it through it that had a load. */
-export interface SearchLoadsRead { day: string; days: SearchDay[] }
+/**
+ * `day` is the Seoul day read; `days` holds every Seoul day from SEARCH_LEVEL_DAYS before it through it that had a load; `noindexLoads` holds
+ * the day's search-referred loads on noindex result pages (see noindexLoadsSql), which the headline leaves out.
+ */
+export interface SearchLoadsRead { day: string; days: SearchDay[]; noindexLoads: { search: number; google: number } }
 
 /** The Seoul calendar day before the one `now` falls in. */
 export const seoulYesterday = (now: number): string => addDays(new Date(now + 9 * 3_600_000).toISOString().slice(0, 10), -1);
@@ -127,11 +131,48 @@ WHERE env = 'production' AND page = 1 AND ua_class = 'browser UA' AND waf NOT IN
  AND hour >= toDateTime('${addDays(day, -SEARCH_LEVEL_DAYS)} 00:00:00', 'Asia/Seoul') AND hour < toDateTime('${addDays(day, 1)} 00:00:00', 'Asia/Seoul')
 GROUP BY day ORDER BY day SETTINGS max_threads = 2, log_comment = 'duty:seo-d1:search-loads'`;
 
-/** Reads yesterday's and the SEARCH_LEVEL_DAYS days before's search-referred page loads from prod ClickHouse. */
+/**
+ * The search-referred loads of one Seoul day on noindex result pages: /profile/<handle> (ProfileSEO.svelte, noindex for everyone) and
+ * /tools/<tool>/<handle or video id> (ToolPage.svelte, noindex since auto-sns-agent ffe31ac290 on 11-29), but not the indexable
+ * /tools/instagram-follower-ranking/<country> lists or /tools/instagram-fake-follower-checker/method. Google shows no noindex page, so a load
+ * there with a search referer is a forged referer: on 12-05 one scraper (Chrome/158 from 50 T-Mobile 172.56 and 172.58 addresses) sent 82 such
+ * loads in the 06Z hour, and d1 read 130 search loads (Google 95) where people sent 48 (Google 13).
+ * measured, 11-06..12-05 from otel.otel_logs: 1,644 of 7,219 search-referred loads hit these pages, in bursts of up to 108 an hour from
+ * datacenter and rotating addresses (11-13, 11-20, 11-21, 12-05); 28 of the 1,644 had a phone UA, the most that may be people. The other
+ * candidate rules did worse: a "Chrome newer than released" rule would drop 591 loads on indexable pages, since Chrome 158 is the stable most
+ * Google visitors run since 11-25, and an hour 10 times the day's median hour would drop 430 loads on indexable pages and keep the 11-13 burst.
+ * The table is the rollup's source, read for the one day (5 s on 12-05); its filters copy otel.vercel_requests_hourly_mv's page, ua_class
+ * and ref_class (auto-sns-agent ops/schema/vercel-requests.sql), since the rollup's 'other tools' family holds the indexable tool pages too.
+ * The usual day stays on the rollup: its 90 days outlive otel_logs, and leaving these loads out of 11-06..12-04 moved it from 279 to 273.
+ */
+export const noindexLoadsSql = (day: string): string => String.raw`WITH replaceRegexpOne(LogAttributes['vercel.proxy.path'], '^/(ko|ja|en)(/|$)', '/') AS p,
+ LogAttributes['vercel.proxy.userAgent'] AS ua_raw, domain(LogAttributes['vercel.proxy.referer']) AS ref_host,
+ multiIf(match(ua_raw, '(?i)googlebot|google-inspectiontool|bingbot|applebot|yandexbot|duckduckbot|baiduspider|yeti/|petalbot|seznambot'), 'search bot',
+  match(ua_raw, '(?i)gptbot|oai-searchbot|chatgpt-user|perplexity|claudebot|claude-user|claude-searchbot|anthropic|ccbot|bytespider|amazonbot|exasearchbot|meta-externalagent|meta-webindexer|agent\.meta\.ai|google-extended|cohere|mistralai|duckassistbot|youbot|diffbot|timpibot|omgili|ai2bot|elevenlabs'), 'AI bot',
+  match(ua_raw, '(?i)bot|crawl|spider|slurp|preview|externalhit|headless|python|curl|wget|^\["node|go-http|java/|okhttp|axios|scrapy|httpx|libwww|virev-|lighthouse|monitor|uptime'), 'declared bot',
+  ua_raw IN ('', '[]'), 'no UA', 'browser UA') AS ua_class,
+ multiIf(ref_host = '', 'direct',
+  match(ref_host, '(^|\.)(chatgpt\.com|openai\.com|perplexity\.ai|claude\.ai|gemini\.google\.com|copilot\.microsoft\.com|meta\.ai|vertexaisearch\.cloud\.google\.com|you\.com|phind\.com)$'), 'AI',
+  match(ref_host, '^(www\.)?google\.'), 'Google',
+  match(ref_host, '(^|\.)(bing|yahoo|duckduckgo|yandex|baidu|naver|ecosia|daum|seznam|qwant|brave)\.'), 'other search', 'other') AS ref_class,
+ toUInt16OrZero(LogAttributes['vercel.proxy.statusCode']) AS status
+SELECT uniqExactIf(cityHash64(LogAttributes['vercel.requestId']), ref_class IN (${SEARCH_REFS.map(ref => `'${ref}'`).join(", ")})) AS search,
+ uniqExactIf(cityHash64(LogAttributes['vercel.requestId']), ref_class = 'Google') AS google
+FROM otel.otel_logs
+WHERE ServiceName = 'search' AND ${"`"}__hdx_materialized_deployment.environment.name${"`"} = 'production'
+ AND Timestamp >= toDateTime('${day} 00:00:00', 'Asia/Seoul') AND Timestamp < toDateTime('${addDays(day, 1)} 00:00:00', 'Asia/Seoul')
+ AND LogAttributes['vercel.requestId'] != '' AND LogAttributes['vercel.proxy.statusCode'] != ''
+ AND LogAttributes['vercel.proxy.method'] IN ('GET', 'HEAD') AND NOT match(p, '^/(_app|_relay|_vercel|_blog|api/)|__data\.json|\.[A-Za-z0-9]{2,5}(\?|$)')
+ AND LogAttributes['vercel.proxy.wafAction'] NOT IN ('deny', 'challenge') AND status NOT IN (403, 429) AND ua_class = 'browser UA'
+ AND (match(path(p), '^/profile/[^/]+') OR (match(path(p), '^/tools/[^/]+/[^/]+') AND NOT match(path(p), '^/tools/(instagram-follower-ranking/|[^/]+/method/?$)')))
+SETTINGS max_threads = 2, log_comment = 'duty:seo-d1:noindex-loads'`;
+
+/** Reads yesterday's and the SEARCH_LEVEL_DAYS days before's search-referred page loads, and yesterday's on noindex result pages, from prod ClickHouse. */
 export async function readSearchLoads(query: DsQuery, now: number): Promise<SearchLoadsRead> {
   const day = seoulYesterday(now);
-  const rows = await sqlRows(query, "estate_ch_prod", searchLoadsSql(day));
-  return { day, days: rows.map(row => ({ day: String(row.day), search: Number(row.search), google: Number(row.google) })) };
+  const [rows, [noindex]] = await Promise.all([sqlRows(query, "estate_ch_prod", searchLoadsSql(day)), sqlRows(query, "estate_ch_prod", noindexLoadsSql(day))]);
+  return { day, days: rows.map(row => ({ day: String(row.day), search: Number(row.search), google: Number(row.google) })),
+    noindexLoads: { search: Number(noindex?.search ?? 0), google: Number(noindex?.google ?? 0) } };
 }
 
 const median = (values: readonly number[]): number => {
@@ -140,10 +181,10 @@ const median = (values: readonly number[]): number => {
 };
 
 /**
- * Yesterday's loads, the usual day with the SEARCH_BASE_DAYS days it is the median of (a day with no row counts 0; of two equal medians
- * the later days), and their ratio.
+ * Yesterday's loads without those on noindex result pages, the usual day with the SEARCH_BASE_DAYS days it is the median of (a day with no
+ * row counts 0; of two equal medians the later days), and their ratio.
  */
-export function searchLoads(read: SearchLoadsRead): { loads: number; google: number; usual: number; share: number | null; from: string; to: string; total: number } {
+export function searchLoads(read: SearchLoadsRead): { loads: number; google: number; noindex: number; usual: number; share: number | null; from: string; to: string; total: number } {
   const byDay = new Map(read.days.map(row => [row.day, row]));
   let usual = 0, to = addDays(read.day, -1);
   for (let back = 1; back + SEARCH_BASE_DAYS - 1 <= SEARCH_LEVEL_DAYS; back++) {
@@ -152,8 +193,8 @@ export function searchLoads(read: SearchLoadsRead): { loads: number; google: num
     if (level > usual) { usual = level; to = end; }
   }
   const today = byDay.get(read.day);
-  const loads = today?.search ?? 0;
-  return { loads, google: today?.google ?? 0, usual, share: usual > 0 ? round(loads / usual) : null, from: addDays(to, 1 - SEARCH_BASE_DAYS), to,
+  const loads = (today?.search ?? 0) - read.noindexLoads.search;
+  return { loads, google: (today?.google ?? 0) - read.noindexLoads.google, noindex: read.noindexLoads.search, usual, share: usual > 0 ? round(loads / usual) : null, from: addDays(to, 1 - SEARCH_BASE_DAYS), to,
     total: read.days.reduce((sum, row) => sum + row.search, 0) };
 }
 
@@ -305,7 +346,7 @@ export function visitsOutput(read: VisitsRead, at: number): VisitsOutput {
   const sources = [read.traffic, read.gsc, read.signups, read.window, read.ship, read.searchLoads].filter(source => source !== undefined).length;
   const n: Record<string, number> = { search_loads_share: 0, dropped_pages: 0, blog_hygiene: 0, source_errors: sources };
   const metrics: Record<string, number> = { search_loads_share: -UNMEASURED, dropped_pages: UNMEASURED, blog_hygiene: UNMEASURED, source_errors: 0,
-    goal_visits_d7: -UNMEASURED, google_clicks_d7: -UNMEASURED, signups_goal_d28: -UNMEASURED };
+    search_loads_noindex: UNMEASURED, goal_visits_d7: -UNMEASURED, google_clicks_d7: -UNMEASURED, signups_goal_d28: -UNMEASURED };
   const rollsAt: Record<string, number> = {};
   const fail = (source: string, why: string, keys: string[]): void => {
     metrics.source_errors! += 1;
@@ -313,16 +354,17 @@ export function visitsOutput(read: VisitsRead, at: number): VisitsOutput {
   };
   const loads = read.searchLoads;
   let searchLight: Light = { label: "page loads from search yesterday", value: "not measured", target: "at least half the usual day", color: "amber" };
-  if (!loads || isErr(loads)) fail("Search-referred page loads (prod ClickHouse otel.vercel_requests_hourly via Grafana)", loads?.error ?? "no answer", ["search_loads_share"]);
+  if (!loads || isErr(loads)) fail("Search-referred page loads (prod ClickHouse otel.vercel_requests_hourly via Grafana)", loads?.error ?? "no answer", ["search_loads_share", "search_loads_noindex"]);
   else {
     const day = searchLoads(loads);
-    if (day.share === null) fail("Search-referred page loads (prod ClickHouse otel.vercel_requests_hourly)", `no ${SEARCH_BASE_DAYS} days in the ${SEARCH_LEVEL_DAYS} before ${loads.day} have a median above 0 search-referred page loads, so the Vercel drain or its rollup stopped`, ["search_loads_share"]);
+    if (day.share === null) fail("Search-referred page loads (prod ClickHouse otel.vercel_requests_hourly)", `no ${SEARCH_BASE_DAYS} days in the ${SEARCH_LEVEL_DAYS} before ${loads.day} have a median above 0 search-referred page loads, so the Vercel drain or its rollup stopped`, ["search_loads_share", "search_loads_noindex"]);
     else {
       metrics.search_loads_share = day.share;
+      metrics.search_loads_noindex = day.noindex;
       n.search_loads_share = day.total;
       rollsAt.search_loads_share = Date.parse(`${addDays(loads.day, 2)}T00:00:00+09:00`);
       searchLight = light(searchLight.label, day.loads, ">=", Math.ceil(day.usual / 2), " loads");
-      flagged.push({ at, kind: "search_loads", excerpt: `Search-referred page loads on virev.ai on ${loads.day} (Seoul): ${day.loads} (Google ${day.google}, other engines ${day.loads - day.google}), ${day.share} of the usual day ${day.usual}, the highest ${SEARCH_BASE_DAYS}-day median of the ${SEARCH_LEVEL_DAYS} days before (${day.from}..${day.to}).` });
+      flagged.push({ at, kind: "search_loads", excerpt: `Search-referred page loads on virev.ai on ${loads.day} (Seoul): ${day.loads} (Google ${day.google}, other engines ${day.loads - day.google}), ${day.share} of the usual day ${day.usual}, the highest ${SEARCH_BASE_DAYS}-day median of the ${SEARCH_LEVEL_DAYS} days before (${day.from}..${day.to}). Left out: ${day.noindex} loads with a search referer on noindex result pages (search_loads_noindex), which Google does not show.` });
     }
   }
   const traffic = read.traffic;
