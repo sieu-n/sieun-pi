@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { performance } from "node:perf_hooks";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
-import { majorFaults, noteCpuTick, noteWork, takeLatency, timeRead } from "../src/chat-latency.ts";
+import { kernelNs, majorFaults, noteCpuTick, noteWork, takeLatency, timeRead } from "../src/chat-latency.ts";
 import { harnessSlow, slowChat } from "../src/harness-slow.ts";
 
 const box = { box: "us-metal02", own: true, from: 0, to: 1, misses: [], faults: [] };
@@ -82,4 +82,23 @@ test("the major fault count is the 10th field after the command, also when the c
 
 test("this thread's own stat gives a major fault count", { skip: !existsSync("/proc/thread-self/stat") }, () => {
   assert.ok(Number.isInteger(majorFaults(readFileSync("/proc/thread-self/stat", "utf8"))));
+});
+
+// 01:03Z on 12-06: the main thread ran 1.3 s of a 1.25 s gap with no CPU profile sample while the box had 41 GB in swap, and the line could
+// not say whether the chat's code ran or the kernel reclaimed pages for its faults.
+test("the longest gap splits the main thread's run time into its kernel part, and the flag says it", () => {
+  timeRead({ method: "POST" } as IncomingMessage, {} as ServerResponse, "/");
+  const t0 = performance.now() + 30_000;
+  noteCpuTick(t0, { run: 0, wait: 0, kernel: 0 });
+  takeLatency();
+  noteCpuTick(t0 + 50, { run: 40e6, wait: 0, kernel: 10e6 });
+  noteCpuTick(t0 + 1300, { run: 1290e6, wait: 2e6, kernel: 1180e6 });
+  const taken = takeLatency();
+  assert.deepEqual([taken?.gapMs, taken?.gapRunMs, taken?.gapKernelMs], [1250, 1250, 1170]);
+  assert.deepEqual(harnessSlow({ ...box, latency: { ...taken, loopMs: 1300 } }),
+    ["the chat's event loop stalled 1.3 s, its main thread running 1.3 s (1.2 s of it in the kernel), waiting 0 s for a CPU and blocked 0 s"]);
+});
+
+test("the system time is the 13th field after the command, in ns", () => {
+  assert.equal(kernelNs("1612588 (node (main) x) S 8987 2154811 2154811 0 -1 4194304 2048908 571 7299 0 21381 9119 0 0 20"), 9119e7);
 });
