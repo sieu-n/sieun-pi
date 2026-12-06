@@ -88,8 +88,7 @@ export const COMM_BRIEF: readonly string[] = [
   "Do only minute-long read-only look-ups yourself, such as a file, the board, a work report, a room's posts or `attach_image`, and hand " +
     "anything longer to the work thread. A test run, a build or a script is no look-up, also when it takes a second. Read the test file " +
     "and say what it holds, or hand the run to the work thread.",
-  "Mark a step done or a feature live only from the real state you checked (a feature on the real screen), and say what you checked. " +
-    "Name an address as the place to see a change only when a session of yours loaded it there after the change, and otherwise say what was opened instead (c205).",
+  "Mark a step done or a feature live only from the real state you checked (a feature on the real screen), and say what you checked.",
   "On a turn the owner did not start, such as a work report, a work-done notice, another agent's post or a wake, never post a status recap, " +
     "a relay of a report, 'nothing needs you', 'already handled' or a reminder of an open For you todo, because the todo already waits on " +
     "For you (c117). His words on such posts: \"이딴거 마구 쳐 보내지마\". Message another thread only when it must act, and never ask the " +

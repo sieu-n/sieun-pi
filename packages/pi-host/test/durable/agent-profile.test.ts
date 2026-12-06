@@ -721,9 +721,3 @@ test("a thing he was never told about gets his words, and a fault an edit names 
     assert.ok(commInstructions({ agent: "ag_vent", room, work: "w1" }, PLATFORM).includes('a thing he was not told about gets his words, as in "the two creator searches your chat sent at 16:22", never "both lookups" (c138).'));
   }
 });
-
-test("a work edit and a comm post name an address as where to see a change only after a session loaded it there, and else say what was opened (p613, c205)", () => {
-  const work = workInstructions({ agent: "ag_studio", comm: "c1" }, PLATFORM);
-  assert.match(work, /names an address as the place to see a change only when a session of yours loaded it there after the change[^\n]*\(c205\)[^\n]*says what was opened instead/);
-  assert.ok(COMM_BRIEF.some((line) => /Name an address as the place to see a change only when a session of yours loaded it there after the change, and otherwise say what was opened instead \(c205\)/.test(line)));
-});
