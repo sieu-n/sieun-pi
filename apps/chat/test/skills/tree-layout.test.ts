@@ -14,7 +14,7 @@ const copy = (path: string, over: Partial<SkillCopy> = {}): SkillCopy => ({
 
 const skill = (name: string, copies: SkillCopy[], uses: number, verdicts: SkillVerdictRow[] = []): SkillEntry => {
   const entry = {
-    id: `git:x/${name}`, name, description: "", owner: { kind: "owner" } as const, source: { kind: "git", repo: "x", path: `skills/${name}` } as const, installs: [], copies,
+    id: `git:x/${name}`, name, description: "", owner: { kind: "owner" } as const, source: { kind: "git", repo: "x", path: `skills/${name}` } as const, rules: [], installs: [], copies,
     size: { lines: 10, bytes: 1000, ratio: 0.25 }, verdicts, extraCopies: [], use: { uses, sessions: uses, lastUse: null, nameUses: uses, byKind: {} }, preimported: false, sees: [],
   };
   return { ...entry, useful: usefulOf(entry) };

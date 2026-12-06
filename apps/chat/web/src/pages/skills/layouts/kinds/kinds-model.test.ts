@@ -10,7 +10,7 @@ const copy = (over: Partial<SkillCopy>): SkillCopy => ({
 
 const entry = (over: Partial<SkillEntry>): SkillEntry => withUseful({
   id: "git:sieun-pi/skills/board", name: "board", description: "Read a chat's board", owner: { kind: "owner" },
-  source: { kind: "git", repo: "sieun-pi", path: "skills/board" }, installs: [], copies: [copy({})], size: { lines: 70, bytes: 4000, ratio: 1 },
+  source: { kind: "git", repo: "sieun-pi", path: "skills/board" }, rules: [], installs: [], copies: [copy({})], size: { lines: 70, bytes: 4000, ratio: 1 },
   verdicts: [], use: { uses: 0, sessions: 0, lastUse: null, nameUses: 0, byKind: {} }, preimported: false, sees: [], extraCopies: [], ...over,
 });
 

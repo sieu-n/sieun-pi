@@ -14,7 +14,7 @@ const verdict = (over: Partial<SkillVerdictRow>): SkillVerdictRow => ({ rule: "d
 
 const skill = (name: string, over: Partial<SkillEntry> = {}): SkillEntry => withUseful({
   id: `git:sieun-pi/skills/${name}`, name, description: `${name} skill`, owner: { kind: "owner" }, source: { kind: "git", repo: "sieun-pi", path: `skills/${name}` },
-  installs: [], copies: [copy({ id: `m:/${name}`, path: `/${name}` })], size: { lines: 10, bytes: 400, ratio: 0.1 }, verdicts: [],
+  rules: [], installs: [], copies: [copy({ id: `m:/${name}`, path: `/${name}` })], size: { lines: 10, bytes: 400, ratio: 0.1 }, verdicts: [],
   use: { uses: 0, sessions: 0, lastUse: null, nameUses: 0, byKind: {} }, preimported: false, sees: [], extraCopies: [], ...over,
 });
 

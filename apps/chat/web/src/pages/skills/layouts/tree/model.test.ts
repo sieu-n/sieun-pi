@@ -11,7 +11,7 @@ const copy = (over: Partial<SkillCopy>): SkillCopy => ({
 function skill(over: Partial<SkillEntry>): SkillEntry {
   const e = {
     id: "git:app/.agents/skills/deploy", name: "deploy", description: "", owner: { kind: "owner" as const }, source: { kind: "git" as const, repo: "app", path: ".agents/skills/deploy" },
-    installs: [], copies: [], size: { lines: 10, bytes: 400, ratio: 0.1 }, verdicts: [], use: { uses: 0, sessions: 0, lastUse: null, nameUses: 0, byKind: {} },
+    rules: [], installs: [], copies: [], size: { lines: 10, bytes: 400, ratio: 0.1 }, verdicts: [], use: { uses: 0, sessions: 0, lastUse: null, nameUses: 0, byKind: {} },
     preimported: false, sees: [], extraCopies: [], ...over,
   };
   return { ...e, useful: usefulOf(e) };
