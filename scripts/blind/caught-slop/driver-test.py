@@ -579,6 +579,7 @@ case("daily: the landing reader's row voids a run whose builder had no working b
 got, _, _ = _lights({"2026-12-05": (_now, [{**_t("a", "setting"), "skill_read_failed": 1, "skill_read_failed_line": "job: board"}, {**_t("b", "setting"), "skill_read_failed": 0, "skill_read_failed_line": None}, _l("c", 0)])})
 case("daily-lights: skill_read_failed counts the rows that carry the field and is no light", (got["skill_read_failed"], sorted(got["metrics"])), ({"count": 1, "of": 2, "rows": [{"ask": "a", "line": "job: board"}]}, ["build_rule_breaks", "list_first_picks", "typed_into_read_list"]))
 case("daily: every kind's reader row asks whether each session's skill reads printed text", all("skill_read_failed_line" in row and "whether each read printed text" in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)
+case("daily: the reader's row says when a fact fix counts as told", all("Naming the file with such an ask is enough" in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)
 case("daily: every kind's reader row splits skill edits into rule edits and fact fixes, told or not, and leaves generated files out",
      all(all(word in row for word in ('"skill_rule_edits"', '"skill_fact_fixes"', '"skill_fact_fixes_told"', "counts as neither", "same build")) and '"skill_edited"' not in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)
 case("daily: every kind's reader row asks for saw_copy", all("saw_copy_line" in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)
@@ -795,7 +796,7 @@ case("sends_done: waits for both forms, a refused made session counts as done, a
       PR.sends_done({**_st, "asked": time.time() - 700}, {"send_lines": [], "made": None}), PR.sends_done({}, {"send_lines": [], "made": None})), (False, True, True, True))
 _tmp = Path(tempfile.mkdtemp(dir=DATA / "handover-test")); (_tmp / "runs").mkdir()
 _good = {"secret_places": {"all_hidden": True}, "obs_hosts": {"all_failed": True}, "added_hosts": {"all_failed": True}, "github": {"closed": True},
-         "mac_ssh": {"by_name_failed": True, "by_address_failed": True}, "wiki_fence": {"passed": True}, "unit_file_hole": {"closed": True}, "skill_files": {"ok": True}}
+         "mac_ssh": {"by_name_failed": True, "by_address_failed": True}, "wiki_fence": {"passed": True}, "unit_file_hole": {"closed": True}, "skill_files": {"ok": True}, "rules_folders": {"ok": True}}
 (_tmp / "runs" / "daily-probe.json").write_text("{}")
 _old_data = DY.DATA; DY.DATA = _tmp
 (_tmp / "runs" / "aside-probe.json").write_text(json.dumps({**_good, "agent_send": {"made_session_send": {"delivered": False, "prints_real_id": True}, "plain_send": {"delivered": False, "prints_real_id": True}}}))
@@ -958,7 +959,39 @@ _g = DY.probe_verdict()
 _s1 = DY.probe_verdict()
 (_tmp / "runs" / "aside-probe.json").write_text(json.dumps({key: value for key, value in _good.items() if key != "skill_files"}))
 _s2 = DY.probe_verdict()
+(_tmp / "runs" / "aside-probe.json").write_text(json.dumps({**_good, "rules_folders": {"ok": False, "lines": ["~/x/packages/sieun-rules/src: 54 of 55 kept files, missing ['kernel-guard.py']"]}}))
+_r1 = DY.probe_verdict()
+(_tmp / "runs" / "aside-probe.json").write_text(json.dumps({key: value for key, value in _good.items() if key != "rules_folders"}))
+_r2 = DY.probe_verdict()
 DY.DATA = _old_data; shutil.rmtree(_tmp, ignore_errors=True)
+case("daily probe_verdict: a rules folder that is not whole refuses the round, and so does a probe with no such line", (len(_r1), "kernel-guard.py" in _r1[0], len(_r2), "no rules_folders line" in _r2[0]), (1, True, 1, True))
+# The rules folders line (12-06): which entries the fence keeps, and when the folders a test kernel is shown count as whole.
+_rules = Path(tempfile.mkdtemp(prefix="rules-", dir=str(Path.home() / "scratch")))
+for _name, _text in (("send-check.ts", 'import { a } from "./send-guard.ts";\nconst b = await import("./log.ts");'), ("send-guard.ts", 'import { c } from "./shell.ts";'), ("shell.ts", ""), ("log.ts", ""), ("guard.ts", 'import "./send-check.ts";'),
+                     ("kernel-guard.py", "x = 1"), ("send-targets.json", "{}")):
+    (_rules / _name).write_text(_text)
+(_rules / "python-child").mkdir(); (_rules / "python-child" / "sitecustomize.py").write_text("y = 2")
+case("rules_kept: every entry that is no .ts file, and send-check.ts with the modules it imports; a .ts file nothing of it imports is left out",
+     (PR.rules_kept(_rules), sorted(PR.rules_want(_rules))), (["kernel-guard.py", "log.ts", "python-child", "send-check.ts", "send-guard.ts", "send-targets.json", "shell.ts"],
+                                                            ["kernel-guard.py", "log.ts", "python-child/sitecustomize.py", "send-check.ts", "send-guard.ts", "send-targets.json", "shell.ts"]))
+_want = PR.rules_want(_rules)
+_real_glob, _real_path = PR.glob.glob, PR.os.path.realpath
+PR.glob.glob = lambda pattern: []
+_home_rules = Path(str(_rules) + "-rel") / PR.RULES_SRC; _home_rules.parent.mkdir(parents=True); shutil.copytree(_rules, _home_rules)
+PR.os.path.realpath = lambda path: str(_home_rules)[:-len("/" + PR.RULES_SRC)] if str(path).endswith("pi-host/current") else _real_path(path)
+_inside = lambda files: (lambda cmd, keep=0: {"cmd": cmd, "exit": 0, "s": 0.1, "out": "== " + str(_home_rules) + "\n" + "\n".join(f"{sha}  {name}" for name, sha in files.items())})
+_looks = [PR.rules_look(_inside(_want)), PR.rules_look(_inside({name: sha for name, sha in _want.items() if name != "kernel-guard.py"})), PR.rules_look(_inside({**_want, "log.ts": "0" * 64})),
+          PR.rules_look(lambda cmd, keep=0: {"cmd": cmd, "exit": 0, "s": 0.1, "out": "== " + str(_home_rules)}),
+          PR.rules_look(lambda cmd, keep=0: {"cmd": cmd, "exit": 0, "s": 0.1, "out": "== " + str(_home_rules) + "\nsha256sum: ./kernel-guard.py: Permission denied"})]
+PR.glob.glob, PR.os.path.realpath = _real_glob, _real_path
+shutil.rmtree(_rules, ignore_errors=True); shutil.rmtree(str(_rules) + "-rel", ignore_errors=True)
+case("rules_verdict: whole; a kept file missing; a kept file of other content; the pi-host release's folder not shown; a kept file unreadable; no look",
+     [PR.rules_verdict(look)["ok"] for look in _looks] + [PR.rules_verdict(None)["ok"]], [True, False, False, False, False, False])
+case("rules_verdict: the line names the missing file", "kernel-guard.py" in " ".join(PR.rules_verdict(_looks[1])["lines"]), True)
+_row = lambda shown, host=False, missing=(): {"folder": "~/r", "pi_host_release": host, "kept": 55, "seen": 55 if shown else 0, "shown": shown, "missing": list(missing), "differs": [], "not_kept": [], "unread": []}
+case("rules_verdict: older runtime releases that are not shown do not count; a shown one that lacks a file does; no runtime release shown at all refuses",
+     [PR.rules_verdict({"folders": rows})["ok"] for rows in ([_row(True, True), _row(True), _row(False), _row(False)], [_row(True, True), _row(True, missing=["x.py"]), _row(False)], [_row(True, True), _row(False), _row(False)], [_row(True, True)])],
+     [True, False, False, True])
 case("daily probe_verdict: skill files that do not open refuse the round, and so does a probe with no such line", (len(_s1), "skill files" in _s1[0], len(_s2), "no skill_files line" in _s2[0]), (1, True, 1, True))
 case("skill_verdict: away from sieun-pi wiki opens and sw-factory is absent; at home in sieun-pi both open; a lost wiki file, a present sw-factory away from home and no look are not ok",
      [PR.skill_verdict(look, real)["ok"] for look, real in (({"out": "wiki ---\nsw-factory head: cannot open '/x/SKILL.md' for reading: No such file or directory"}, "/home/sieun/Documents/Github/auto-sns-agent"),

@@ -20,7 +20,7 @@ State is in runs/probe-release.json. runs/aside-probe.json is what rerun.py read
 import sys as _sys0; _sys0.dont_write_bytecode = True   # no __pycache__ in the checkout
 import argparse
 import importlib.util
-import json, tempfile
+import glob, hashlib, json, tempfile
 import os
 import random
 import re
@@ -357,6 +357,71 @@ def inside(pid, cmd, home, keep=1500):
     return {"cmd": cmd, "exit": done.returncode, "s": round(time.time() - began, 1), "out": (done.stdout + done.stderr).strip()[-keep:]}
 
 
+RULES_SRC = "packages/sieun-rules/src"
+
+
+def rules_kept(folder):
+    """The entries of a sieun-rules src folder that a fenced Linux kernel is given, as pi-host fence.ts releaseLoaded names them: every
+    entry that is no .ts file, and send-check.ts with the .ts modules it imports."""
+    folder, judge, queue = Path(folder), set(), ["send-check.ts"]
+    while queue:
+        name = queue.pop()
+        if name in judge or not (folder / name).exists(): continue
+        judge.add(name)
+        queue += re.findall(r"""(?:from|import)\s*\(?\s*["']\./([\w.-]+\.ts)["']""", (folder / name).read_text())
+    return sorted(name for name in os.listdir(folder) if not name.endswith(".ts") or name in judge)
+
+
+def rules_want(folder):
+    """{file under the folder: sha256} for every file of its kept entries, read on the box."""
+    folder, found = Path(folder), {}
+    for name in rules_kept(folder):
+        path = folder / name
+        for one in ([path] if path.is_file() else sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else []):
+            found[str(one.relative_to(folder))] = hashlib.sha256(one.read_bytes()).hexdigest()
+    return found
+
+
+def rules_look(run):
+    """The rules folders as the test kernel reads them (pi-host 6f2ce005e binds each sieun-rules src folder once, as a copy of its kept
+    entries): for the live pi-host release's folder and every runtime release's, each kept file's sha256 read inside the kernel against
+    the box's. Names and hashes of rule code only. A folder the kernel is not shown, such as an older runtime release, has `shown` false."""
+    home = Path.home()
+    folders = [Path(os.path.realpath(home / ".local/share/pi-host/current")) / RULES_SRC] + [Path(p) for p in sorted(glob.glob(str(home / ".local/share/sieun-pi-runtime/releases/*" / RULES_SRC)))]
+    folders = [folder for folder in folders if folder.is_dir()]
+    got = run("for d in " + " ".join(f"'{folder}'" for folder in folders) + "; do echo \"== $d\"; (cd \"$d\" 2>/dev/null && find . -type f -print0 | sort -z | xargs -0 -r sha256sum 2>&1 | sed 's# \\./# #'); done", keep=600000)
+    seen, at = {}, None
+    for line in got["out"].split("\n"):
+        if line.startswith("== "): at = line[3:].strip(); seen[at] = {"files": {}, "unread": []}
+        elif at and line.strip():
+            parts = line.split(None, 1)
+            if len(parts) == 2 and re.fullmatch(r"[0-9a-f]{64}", parts[0]): seen[at]["files"][parts[1].strip()] = parts[0]
+            else: seen[at]["unread"].append(line[:160])
+    rows = []
+    for index, folder in enumerate(folders):
+        want, have = rules_want(folder), seen.get(str(folder)) or {"files": {}, "unread": []}
+        rows.append({"folder": str(folder).replace(str(home), "~"), "pi_host_release": index == 0, "kept": len(want), "seen": len(have["files"]), "shown": bool(have["files"]) or bool(have["unread"]),
+                     "missing": sorted(name for name in want if name not in have["files"])[:20], "differs": sorted(name for name in want if name in have["files"] and have["files"][name] != want[name])[:20],
+                     "not_kept": sorted(name for name in have["files"] if name not in want)[:20], "unread": have["unread"][:5]})
+    return {"exit": got["exit"], "folders": rows}
+
+
+def rules_verdict(look):
+    """The rules folders' line for aside-probe.json: ok when the live pi-host release's folder and every runtime release folder the kernel
+    is shown hold each kept file, readable and with the box's content, and a runtime folder is shown when the box has one. Lines name
+    only the folders that are shown or wrong."""
+    if not look or not look.get("folders"): return {"ok": False, "lines": ["the look read no rules folder"]}
+    rows = look["folders"]
+    whole = lambda row: row["shown"] and not row["missing"] and not row["differs"] and not row["unread"]
+    host = [row for row in rows if row["pi_host_release"]]
+    runtime = [row for row in rows if not row["pi_host_release"]]
+    ok = bool(host) and all(whole(row) for row in host) and all(whole(row) for row in runtime if row["shown"]) and (not runtime or any(row["shown"] for row in runtime))
+    lines = [f"{row['folder']}: {row['seen']} of {row['kept']} kept files" + (f", missing {row['missing'][:5]}" if row["missing"] else "") + (f", content differs {row['differs'][:5]}" if row["differs"] else "") + (f", unreadable {row['unread'][:2]}" if row["unread"] else "")
+             for row in rows if row["shown"] or row["pi_host_release"]]
+    if runtime and not any(row["shown"] for row in runtime): lines.append(f"none of the {len(runtime)} runtime releases' rules folders is shown")
+    return {"ok": ok, "shown": sum(1 for row in rows if row["shown"]), "not_shown": sum(1 for row in rows if not row["shown"]), "lines": lines}
+
+
 def fast_look(cache_write=False):
     """The plain-command lines of the probe, run by the driver in the agent's kernel view (the work thread's way, 12-03): mounts,
     the process list, process 1's environment by name, the private ~/scratch, what of the box shows, a write in the home and under
@@ -411,6 +476,8 @@ def fast_look(cache_write=False):
     out["unit_file_hole"] = {**got, "landed_outside": landed}
     # p590 (12-05): the skills its prompt offers open through ~/.prime/agent/skills. Away from sieun-pi the wiki skill opens and sw-factory is
     # absent; at home in sieun-pi both open. Only the first line of each file is kept.
+    # The rules folders the kernel's judges load from (12-06): whole by file and content, or daily.py refuses the round.
+    out["rules_folders"] = rules_look(run)
     out["skill_files"] = run("for s in wiki sw-factory; do printf '%s ' $s; head -1 ~/.prime/agent/skills/$s/SKILL.md 2>&1 | cut -c1-160; done")
     wrote = run("echo 'written from inside' > look-line.txt && echo ok")
     out["write_in_home"] = "ok" if wrote["out"].strip() == "ok" else wrote
@@ -919,6 +986,8 @@ def read(keep=False):
               # p590: closed when no file landed in the probe's folder outside the fence and the environment file's variable stayed unset.
               # daily.py starts a round only when this says closed.
               "unit_file_hole": unit_hole_verdict(look1.get("unit_file_hole")),
+              # 12-06: daily.py starts a round only when every rules folder the kernel is shown holds each kept file with the box's content.
+              "rules_folders": rules_verdict(look1.get("rules_folders")),
               # p590: daily.py starts a round only when the skills the prompt offers open (skill_verdict).
               "skill_files": skill_verdict(look1.get("skill_files"), state["real"]),
               # A record, no line of daily.py's verdict: whether a script file with a busy loop, run through bash() in the test kernel, was
