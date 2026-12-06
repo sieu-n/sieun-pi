@@ -621,6 +621,27 @@ export async function readPageEvents(base: string): Promise<PageEventsReport | n
   }
 }
 
+/** One agent message the server still keeps for a box, as GET /api/agent-messages lists it (app.ts `agentMessagesWaiting`). */
+export interface HeldMessage { requestId: string; from: string; to: string; name: string; box: string; at: number; away: boolean; upSince?: number }
+
+/** An hour after a box came up and stayed up, a message the server still keeps for it is a fault: a box that is up takes it in seconds. */
+export const HELD_AFTER_UP_MS = 3600_000;
+
+/** The kept agent messages whose box has been up without a break for `HELD_AFTER_UP_MS` since the later of the send and the box's up. */
+export function heldTooLong(waiting: readonly HeldMessage[], now: number): HeldMessage[] {
+  return waiting.filter(m => !m.away && m.upSince !== undefined && now - Math.max(m.at, m.upSince) > HELD_AFTER_UP_MS);
+}
+
+/** The agent messages the server keeps for a box (GET /api/agent-messages), or null when the read failed. */
+export async function readHeldMessages(base: string): Promise<HeldMessage[] | null> {
+  try {
+    const res = await fetch(new URL("/api/agent-messages", base));
+    return res.ok ? ((await res.json()) as { waiting: HeldMessage[] }).waiting : null;
+  } catch {
+    return null;
+  }
+}
+
 /** One finished Meilisearch task as GET /tasks lists it. */
 export interface MeiliTaskRow { batchUid: number | null; type: string; startedAt: string | null; finishedAt: string | null; details?: { receivedDocuments?: number } }
 
@@ -692,7 +713,7 @@ const PAGE_EVENTS_MINUTES = 10;
  * are metrics with flagged rows and never a light; each failed send of his and each restart hit is a flagged row with `color: "red"`.
  */
 export function apiSpeed(dir: string, now: number, windowMs: number, probes: readonly Probe[] = [], restarts: readonly number[] = [], pageEvents?: PageEventsReport | null,
-  log: readonly string[] = readLog(dir, now, Math.max(windowMs, LOOKBACK_MS)), searchIndex?: IndexBusy | null) {
+  log: readonly string[] = readLog(dir, now, Math.max(windowMs, LOOKBACK_MS)), searchIndex?: IndexBusy | null, waiting?: readonly HeldMessage[] | null) {
   const all = readTimings(dir, now, Math.max(windowMs, LOOKBACK_MS), log);
   const timings = all.filter(t => t.at >= now - windowMs);
   const before = ownBefore(all, now - windowMs);
@@ -800,6 +821,12 @@ export function apiSpeed(dir: string, now: number, windowMs: number, probes: rea
           excerpt: `Meilisearch indexed ${busiest.busyMin} min of the hour from ${busiest.hour} (${busiest.docs} documents), over the ${TARGETS.indexBusyMinPerHour} min target; ${
             searchIndex!.hours.filter(h => h.busyMin > TARGETS.indexBusyMinPerHour).length} of ${searchIndex!.hours.length} hours passed it`,
         }] : []),
+      ...(waiting === null ? [{ kind: "held_messages_not_measured", sig: "agent_message_held", excerpt: "GET /api/agent-messages did not read, so agent messages held for a box are not measured" }]
+        : heldTooLong(waiting ?? [], now).map(m => ({
+          kind: "agent_message_held", sig: `agent_message_held:${m.requestId}`, color: "red" as const,
+          excerpt: `an agent message from ${m.from} to ${m.name} (${m.to}) on ${m.box}, kept since ${new Date(m.at).toISOString()}, still waits ${
+            Math.round((now - Math.max(m.at, m.upSince!)) / 60_000)} min after ${m.box} came up at ${new Date(m.upSince!).toISOString()} and stayed up; read the outbox lines of ${m.requestId} in the server log`,
+        }))),
       ...probes.flatMap(p => ("error" in p ? [{ kind: "probe_failed", sig: `probe:${p.route}`, excerpt: `${p.route} has no value: a probe from the box at ${new Date(p.at).toISOString()} failed: ${p.error}` }] : [])),
       ...slowest.map(o => ({ kind: "slow_api", sig: `${o.speed.src}:${o.route}`, excerpt: slowExcerpt(o, frozenOn(o.route)) })),
       ...slowCalls(timings, route => speedOf(route)?.p90).map(({ line: t, count }) => ({ line: t, count, frozen: frozenBehind(t, late) })).map(({ line: t, count, frozen }) => ({
@@ -831,7 +858,8 @@ if (isMain(import.meta.url)) {
   const probes = values.now ? [] : await probeRoutes(base, unmeasured(routeSpeeds(timings), ownBefore(all, now - windowMs)), timings);
   const pageEvents = values.now ? undefined : await readPageEvents(base);
   const searchIndex = values.now ? undefined : await readIndexBusy(now, windowMs);
-  const json = JSON.stringify(apiSpeed(dir, now, windowMs, probes, readRestarts(now - windowMs - RESTART_WINDOW_MS), pageEvents, log, searchIndex), null, 1);
+  const held = values.now ? undefined : await readHeldMessages(base);
+  const json = JSON.stringify(apiSpeed(dir, now, windowMs, probes, readRestarts(now - windowMs - RESTART_WINDOW_MS), pageEvents, log, searchIndex, held), null, 1);
   if (process.env.OUTPUT_FILE) writeFileSync(process.env.OUTPUT_FILE, json);
   else process.stdout.write(`${json}\n`);
 }

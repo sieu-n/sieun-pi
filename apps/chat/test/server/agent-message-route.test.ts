@@ -1,6 +1,7 @@
 /**
  * POST /api/threads/:id/agent-message (app.ts `agentMessageAsAgent`) submits a pi-host root's sibling send to a thread on another box through
- * that box's relay, against a fake Mac relay: by the thread's id or exact name, 404 for a name no box runs, 503 while the Mac is away.
+ * that box's relay, against a fake Mac relay: by the thread's id or exact name, 404 for a name no box runs. A send the Mac has not taken, as
+ * while it is away, answers `queued`, waits in the outbox and goes once the Mac is back, once, in send order per thread (p615).
  * Run: cd apps/chat && node --import tsx --test --test-force-exit --test-isolation=none test/server/agent-message-route.test.ts
  */
 import assert from "node:assert/strict";
@@ -80,12 +81,85 @@ test("a sibling send reaches a Mac thread by id or name through its relay; an un
   assert.equal(nobody.status, 404);
   assert.equal(nobody.body.error, 'No thread on any box has the id or name "nobody".');
 
-  relay.drop(true);
-  const away = await until(() => send(sender.id, { to: designer.id, text: "x" }), answer => answer.status === 503);
-  assert.match(String(away.body.error), new RegExp(`5180 designer \\(${designer.id}\\) on mac is away now, so the message was not sent`));
-
-  // One line per try, which a count of 12-03 groups by requestId (~/work/mac-link-drops).
+  // One line per send, which a count of 12-03 groups by requestId (~/work/mac-link-drops).
   const tries = lines.filter(line => line.startsWith("agent-message: "));
   assert.match(tries[0]!, new RegExp(`^agent-message: agentmsg:m1 from ${sender.id} to ${designer.id} on mac: submission \\d+$`));
-  assert.match(tries.at(-1)!, new RegExp(`^agent-message: \\(no requestId\\) from ${sender.id} to ${designer.id} on mac: failed: 5180 designer .* is away now`));
+  assert.match(tries.at(-1)!, new RegExp(`^agent-message: agentmsg:[0-9a-f-]{36} from ${sender.id} to ${designer.id} on mac: submission \\d+$`));
+});
+
+const waiting = async (from?: string) => {
+  const response = await fetch(`${base}/api/${from ? `threads/${from}/agent-messages` : "agent-messages"}`);
+  return ((await response.json()) as { waiting: Record<string, unknown>[] }).waiting;
+};
+
+/** The agent messages the Mac's pi-host holds in the thread, oldest first. */
+const arrived = async (thread: string) =>
+  (await relay.host.entries(thread, { conversation: 1, limit: 500 })).entries.filter(e => e.kind === "agent.message").sort((a, b) => a.id - b.id).map(e => {
+    const content = e.model?.[0]?.content;
+    return typeof content === "string" ? content : Array.isArray(content) ? content.flatMap(b => (b.type === "text" ? [b.text] : [])).join("") : "";
+  });
+
+test("a send while the Mac is away answers queued, is listed, and goes once when the Mac is back; three keep their order", async () => {
+  const designer = await relay.host.create({ name: "designer away" });
+  const sender = await app.host.create({ name: "fable auditor" });
+  await until(async () => { await app.threads.refresh(); return app.threads.thread(designer.id); }, row => row?.box === "mac");
+
+  relay.drop(true);
+  await until(async () => app.boards.boxLink?.("mac"), link => link?.state === "away");
+  const answers = [];
+  for (const [i, whenBusy] of (["steer", "followUp", "steer"] as const).entries()) answers.push(await send(sender.id, { to: designer.id, text: `note ${i + 1}`, requestId: `agentmsg:q${i + 1}`, whenBusy }));
+  for (const answer of answers) {
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+    assert.deepEqual(answer.body, { thread: designer.id, name: "designer away", box: "mac", queued: "queued: mac is away; it goes out when the box is back." });
+  }
+  const listed = await waiting(sender.id);
+  assert.deepEqual(listed.map(row => [row.requestId, row.to, row.name, row.box, row.away, row.text]), [1, 2, 3].map(i => [`agentmsg:q${i}`, designer.id, "designer away", "mac", true, `note ${i}`]));
+  assert.deepEqual((await waiting()).map(row => row.from), [sender.id, sender.id, sender.id]);
+  assert.deepEqual(await waiting(designer.id), []);
+  // A second try of a queued send, as pi-host makes when its call got no answer, keeps the one copy.
+  const again = await send(sender.id, { to: designer.id, text: "note 1", requestId: "agentmsg:q1" });
+  assert.equal(again.body.queued, "queued: mac is away; it goes out when the box is back.");
+  assert.equal((await waiting(sender.id)).length, 3);
+
+  relay.drop(false);
+  await until(() => arrived(designer.id), texts => texts.length >= 3, 20_000);
+  assert.deepEqual(await arrived(designer.id), ["note 1", "note 2", "note 3"]);
+  await until(() => waiting(sender.id), rows => rows.length === 0);
+  const submits = relay.calls.filter(call => call.op === "durable_submit" && call.args.thread === designer.id);
+  assert.deepEqual(submits.map(call => [call.args.requestId, call.args.whenBusy]), [["agentmsg:q1", "steer"], ["agentmsg:q2", "followUp"], ["agentmsg:q3", "steer"]]);
+  // The repeated id after delivery answers as sent and adds nothing.
+  const late = await send(sender.id, { to: designer.id, text: "note 1", requestId: "agentmsg:q1" });
+  assert.deepEqual(late.body, { thread: designer.id, name: "designer away", box: "mac" });
+  assert.equal((await arrived(designer.id)).length, 3);
+});
+
+test("a Mac that comes back and drops the link under the first submit loses nothing and doubles nothing", async () => {
+  const designer = await relay.host.create({ name: "designer flaps" });
+  const sender = await app.host.create({ name: "flap sender" });
+  await until(async () => { await app.threads.refresh(); return app.threads.thread(designer.id); }, row => row?.box === "mac");
+
+  relay.drop(true);
+  await until(async () => app.boards.boxLink?.("mac"), link => link?.state === "away");
+  for (const i of [1, 2, 3]) assert.equal((await send(sender.id, { to: designer.id, text: `flap ${i}`, requestId: `agentmsg:f${i}` })).status, 200);
+  // The first submit after the Mac is back lands on the Mac, and the link drops before its answer, as a Mac going back to sleep.
+  let dropped = false;
+  relay.onCall = call => {
+    if (dropped || call.op !== "durable_submit" || call.args.thread !== designer.id) return undefined;
+    dropped = true;
+    relay.down = true;
+    return "drop";
+  };
+  relay.drop(false);
+  await until(async () => dropped, value => value, 20_000);
+  // While the Mac is away again, the three still wait, the first included, since its answer never came.
+  const held = await waiting(sender.id);
+  assert.deepEqual(held.map(row => row.requestId), ["agentmsg:f1", "agentmsg:f2", "agentmsg:f3"]);
+  relay.onCall = undefined;
+  relay.drop(false);
+  await until(() => waiting(sender.id), rows => rows.length === 0, 60_000);
+  assert.deepEqual(await arrived(designer.id), ["flap 1", "flap 2", "flap 3"]);
+  const ids = relay.calls.filter(call => call.op === "durable_submit" && call.args.thread === designer.id).map(call => call.args.requestId);
+  assert.equal(ids[0], "agentmsg:f1");
+  assert.ok(ids.filter(id => id === "agentmsg:f1").length >= 2, `the first send went again under its id: ${ids.join(", ")}`);
+  assert.deepEqual([...new Set(ids)], ["agentmsg:f1", "agentmsg:f2", "agentmsg:f3"]);
 });

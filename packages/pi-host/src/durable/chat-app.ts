@@ -31,6 +31,9 @@ export type SpeakAnswer = { kind: "posted"; room: string; id: string } | { kind:
  */
 export const AGENT_MESSAGE_WAIT_MS = 180_000;
 
+/** apps/chat's answer to an agent message: `submission` once the target's pi-host took it, `queued` with a plain line while apps/chat keeps it. */
+export interface AgentMessageAnswer { thread: string; name: string; box: string; submission?: number; queued?: string }
+
 /** A cross-box agent message whose tries all ended with no answer or a down link, and at least one of them may have arrived. */
 export class AgentMessageUnconfirmed extends Error {}
 
@@ -161,6 +164,7 @@ export class ChatApp {
   /**
    * A root's agent message to a thread on another box (`POST /api/threads/:id/agent-message`), which apps/chat submits on that box through
    * its relay: the target thread, its box and the submission, or `{ missing }` with apps/chat's 404 text when no thread has that id or name.
+   * Since p615 apps/chat keeps a message the box has not taken, as while the box is away, and answers `queued` with a line that says so.
    *
    * A try that gets no answer, or finds a box's link to apps/chat down, goes again with the same requestId until an answer comes or
    * `waitMs` passes. pi-host answers a repeated requestId with the first submission, so a try that did arrive is not doubled. On 12-03 a
@@ -168,13 +172,13 @@ export class ChatApp {
    * server closed" and was lost: the Mac's link dropped 19 times in 1.8 awake hours that day, and was back within 91 s each time.
    */
   async agentMessage(thread: string, input: { to: string; text: string; requestId: string; whenBusy: "steer" | "followUp"; test?: true }, signal?: AbortSignal, waitMs = AGENT_MESSAGE_WAIT_MS):
-    Promise<{ thread: string; name: string; box: string; submission: number } | { missing: string }> {
+    Promise<AgentMessageAnswer | { missing: string }> {
     const began = Date.now();
     let tries = 0, unknown = 0, pause = 1_000;
     for (;;) {
       tries += 1;
       try {
-        return await this.call<{ thread: string; name: string; box: string; submission: number }>("POST", this.thread(thread, "agent-message"), input, signal);
+        return await this.call<AgentMessageAnswer>("POST", this.thread(thread, "agent-message"), input, signal);
       } catch (error) {
         const status = (error as { status?: unknown }).status;
         if (status === 404) return { missing: (error as Error).message };
@@ -191,6 +195,12 @@ export class ChatApp {
         pause = Math.min(pause * 2, 10_000);
       }
     }
+  }
+
+  /** The agent messages from this thread that apps/chat still keeps for a box that has not taken them (`GET /api/threads/:id/agent-messages`). */
+  async agentMessagesWaiting(thread: string, signal?: AbortSignal): Promise<unknown[]> {
+    const body = await this.call<{ waiting?: unknown }>("GET", this.thread(thread, "agent-messages"), undefined, signal);
+    return Array.isArray(body?.waiting) ? body.waiting : [];
   }
 
   /** Puts this thread's agent's reaction on a room post or takes it off; the answer's `text` is one line that names the post and its reactions. */

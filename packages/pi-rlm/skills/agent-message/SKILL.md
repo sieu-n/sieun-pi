@@ -48,6 +48,13 @@ if child is not None:
   context; `"queued"` means a steering message was accepted and will deliver when
   the target's current work allows (`send` does not block waiting for that).
   Delivered receipts carry `deliveredAt`, queued receipts carry `queuedAt`.
+  A send from a pi-host thread to a thread on another box whose box is away,
+  or has not taken it yet, is also `"queued"`: the chat server keeps it and
+  sends it once, in send order, when that box is back. Its receipt has a
+  `waiting` line that says so.
+- `await agent_message.waiting()` lists the messages from this thread that the
+  chat server still keeps for another box, oldest first, each with `to`,
+  `name`, `box`, `at`, `away` and the start of its `text`.
 
 ## Safety
 

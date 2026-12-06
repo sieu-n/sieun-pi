@@ -603,6 +603,9 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
     route("POST", "/api/threads/:id/agent-message", async (_r, p, _q, body) => {
       return app.agentMessageAsAgent(p.id!, ((await body()) ?? {}) as { to?: unknown; text?: unknown; requestId?: unknown; whenBusy?: unknown });
     }),
+    // The agent messages from a thread, or from every thread, that the outbox still keeps for a box that has not taken them.
+    route("GET", "/api/threads/:id/agent-messages", async (_r, p) => app.agentMessagesWaiting(p.id!)),
+    route("GET", "/api/agent-messages", async () => app.agentMessagesWaiting()),
     // The owner posts with images that a hand-over or a job brief names, with their files' paths, for pi-host's line (post-images.ts).
     route("POST", "/api/threads/:id/post-images", async (_r, p, _q, body) => app.postImagesAsAgent(p.id!, ((await body()) ?? {}) as { text?: unknown; ids?: unknown })),
     // One such file's bytes as base64, which pi-host on another box copies to its own disk before its line names the copy.

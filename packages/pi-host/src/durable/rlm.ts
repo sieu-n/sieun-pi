@@ -774,6 +774,10 @@ export class DurableRlm {
         return this.createSession(slot, payload);
       case "agent_message.send":
         return this.send(slot, payload);
+      case "agent_message.waiting": {
+        const chat = new ChatApp(this.options.chatUrl ?? process.env[CHAT_URL_ENV] ?? DEFAULT_CHAT_URL);
+        return { waiting: await chat.agentMessagesWaiting(slot.thread.id) };
+      }
       case "agent_observe.list":
         return this.listAgents(slot);
       case "agent_observe.get": {
@@ -1317,6 +1321,9 @@ export class DurableRlm {
    *
    * A thread whose own ref names a test agent says so (`test`), so apps/chat keeps its send to test agents' threads before it files the
    * thread: a root that a test agent's rlm.create_session starts holds that ref from its creation, and apps/chat files it at its next poll.
+   *
+   * When the target's box has not taken the message, as while it is away, apps/chat keeps it and answers `queued`; the receipt then reads
+   * `deliveryStatus: "queued"` with a `waiting` line, and `agent_message.waiting()` lists the messages of this thread that still wait.
    */
   private async sendAcross(slot: Slot, self: Member, wanted: string, text: string, mode: ReturnType<typeof parseMode>) {
     const id = newMessageId();
@@ -1337,7 +1344,10 @@ export class DurableRlm {
     if ("missing" in sent) return sent;
     const from = endpoint(self.id, self.name, self.role, "agent");
     const to = endpoint(sent.thread, sent.name, "root");
-    return { ...receipt({ id, from: { id: self.id, name: self.name, role: self.role }, text, mode, sentAt: Date.now() }, from, to, "started", []), host: sent.box, crossHost: true };
+    const bus = { id, from: { id: self.id, name: self.name, role: self.role }, text, mode, sentAt: Date.now() };
+    // apps/chat keeps a message the target's box has not taken, as while the box is away, and sends it once the box is back.
+    if (sent.queued) return { ...receipt(bus, from, to, "queued", []), host: sent.box, crossHost: true, waiting: `${sent.queued} agent_message.waiting() lists what still waits.` };
+    return { ...receipt(bus, from, to, "started", []), host: sent.box, crossHost: true };
   }
 
   /**

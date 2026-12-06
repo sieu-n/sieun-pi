@@ -2,7 +2,9 @@
  * A thread's root reaches a thread root on another box with agent_message.send (rlm.ts `sendAcross`), driven through a real kernel cell:
  * 1. A sibling name or id this pi-host does not run goes to apps/chat's `POST /api/threads/:id/agent-message`, with the shared wire header
  *    that names the sender's full id, and the receipt names the target thread, its box and `crossHost`.
- * 2. A thread on a box that is away gives apps/chat's 503 text as the send's error.
+ * 2. A thread on a box that is away comes back queued, as apps/chat keeps it until the box is back (p615): the receipt reads
+ *    `deliveryStatus: "queued"` with a `waiting` line, and `agent_message.waiting()` lists it from GET /api/threads/:id/agent-messages.
+ *    An apps/chat from before p615 still answers 503, which stays the send's error.
  * 3. A name no box runs gives "No sibling matches" with apps/chat's 404 text.
  * 4. A local thread's name never reaches apps/chat.
  * 5. A try with no answer, the relay's 502 for a link that closed under it, or its 503 with no live link goes again with the same requestId
@@ -36,6 +38,8 @@ process.env.PI_TELEMETRY = "0";
 
 const MAC_WORK = "4f9dad47-ee36-446b-a689-7611335e0354";
 const AWAY = "4f9dad47-0000-4000-8000-000000000002";
+/** A thread on a box that is away, as an apps/chat from before p615 answers it. */
+const AWAY_OLD = "4f9dad47-0000-4000-8000-000000000007";
 /** Targets whose first try fails as the 12-03 sends did, then answer: no answer at all, the relay's 502 and its 503. */
 const FLAKY = { "no answer": "4f9dad47-0000-4000-8000-000000000003", "link closed": "4f9dad47-0000-4000-8000-000000000004", "no live link": "4f9dad47-0000-4000-8000-000000000005" };
 /** A target whose tries never get an answer. */
@@ -49,6 +53,11 @@ before(async () => {
   await testPython();
   chat = createServer((req, res) => {
     const reply = (status: number, body: unknown) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(body)); };
+    const listed = /^\/api\/threads\/([^/]+)\/agent-messages$/.exec(req.url ?? "");
+    if (req.method === "GET" && listed) {
+      const from = decodeURIComponent(listed[1]!);
+      return reply(200, { waiting: posts.filter(p => p.thread === from && p.body.to === AWAY).map(p => ({ requestId: p.body.requestId, to: AWAY, name: "vent", box: "mac", away: true })) });
+    }
     const route = /^\/api\/threads\/([^/]+)\/agent-message$/.exec(req.url ?? "");
     if (req.method !== "POST" || !route) return reply(404, { error: `No endpoint ${req.method} ${req.url}.` });
     let raw = "";
@@ -63,7 +72,8 @@ before(async () => {
       }
       if (flaky) return reply(200, { thread: flaky[1], name: flaky[0], box: "mac", submission: 9 });
       if (body.to === MAC_WORK || body.to === "5180 designer") return reply(200, { thread: MAC_WORK, name: "5180 designer", box: "mac", submission: 7 });
-      if (body.to === AWAY) return reply(503, { error: `vent (${AWAY}) on mac is away now, so the message was not sent; send it again once mac is back.` });
+      if (body.to === AWAY) return reply(200, { thread: AWAY, name: "vent", box: "mac", queued: "queued: mac is away; it goes out when the box is back." });
+      if (body.to === AWAY_OLD) return reply(503, { error: `vent (${AWAY_OLD}) on mac is away now, so the message was not sent; send it again once mac is back.` });
       reply(404, { error: `No thread on any box has the id or name ${JSON.stringify(body.to)}.` });
     });
   });
@@ -82,12 +92,17 @@ import json
 async def attempt(name):
     try:
         r = await agent_message.send("hello from metal", receiver_role="sibling", receiver_name=name)
-        return {"ok": r["target"]["sessionId"], "name": r["target"]["sessionName"], "host": r.get("host"), "crossHost": r.get("crossHost")}
+        out = {"ok": r["target"]["sessionId"], "name": r["target"]["sessionName"], "host": r.get("host"), "crossHost": r.get("crossHost")}
+        if r.get("waiting"):
+            out["status"] = r["deliveryStatus"]
+            out["waiting"] = r["waiting"]
+        return out
     except Exception as e:
         return {"error": str(e)}
 out = {}
-for name in ["${MAC_WORK}", "5180 designer", "${AWAY}", "nobody", "local", ${Object.values(FLAKY).map(id => `"${id}"`).join(", ")}, "${LOST}"]:
+for name in ["${MAC_WORK}", "5180 designer", "${AWAY}", "${AWAY_OLD}", "nobody", "local", ${Object.values(FLAKY).map(id => `"${id}"`).join(", ")}, "${LOST}"]:
     out[name] = await attempt(name)
+out["listed"] = [row["requestId"] for row in await agent_message.waiting()]
 print(json.dumps(out))
 `;
 
@@ -114,11 +129,18 @@ test("a sibling send to a thread on another box goes through apps/chat to that b
   await threads.shutdown();
   const cellOut = results(entries).find(r => r.name === "ipython");
   assert.ok(cellOut && !cellOut.isError, cellOut?.text);
-  const out = JSON.parse(cellOut.text.trim().split("\n").at(-1)!) as Record<string, { ok?: string; name?: string; host?: string; crossHost?: boolean; error?: string }>;
+  const { listed, ...out } = JSON.parse(cellOut.text.trim().split("\n").at(-1)!) as
+    { listed: string[] } & Record<string, { ok?: string; name?: string; host?: string; crossHost?: boolean; status?: string; waiting?: string; error?: string }>;
 
   assert.deepEqual(out[MAC_WORK], { ok: MAC_WORK, name: "5180 designer", host: "mac", crossHost: true });
   assert.deepEqual(out["5180 designer"], { ok: MAC_WORK, name: "5180 designer", host: "mac", crossHost: true });
-  assert.match(out[AWAY]!.error!, /on mac is away now, so the message was not sent/);
+  assert.deepEqual(out[AWAY], {
+    ok: AWAY, name: "vent", host: "mac", crossHost: true, status: "queued",
+    waiting: "queued: mac is away; it goes out when the box is back. agent_message.waiting() lists what still waits.",
+  });
+  assert.deepEqual(listed, posts.filter(p => p.body.to === AWAY).map(p => p.body.requestId));
+  assert.equal(listed.length, 1);
+  assert.match(out[AWAY_OLD]!.error!, /on mac is away now, so the message was not sent/);
   assert.match(out.nobody!.error!, /No sibling matches "nobody" \(No thread on any box has the id or name "nobody"\.\)/);
   assert.equal(out.local!.ok, local.id);
   assert.equal(out.local!.crossHost, null);
@@ -132,12 +154,13 @@ test("a sibling send to a thread on another box goes through apps/chat to that b
   }
   assert.match(out[LOST]!.error!, /^The message to "4f9dad47-0000-4000-8000-000000000006" is not confirmed: 2 tries over \d+ s got no answer .* It may have arrived/);
   assert.equal(new Set(posts.filter(p => p.body.to === LOST).map(p => p.body.requestId)).size, 1);
-  assert.equal(posts.filter(p => p.body.to === AWAY).length, 2);
+  assert.equal(posts.filter(p => p.body.to === AWAY_OLD).length, 2);
 
-  assert.deepEqual(posts.filter(p => p.body.to !== AWAY || p === posts.find(q => q.body.to === AWAY)).slice(0, 4).map(p => [p.thread, p.body.to, p.body.text, p.body.whenBusy]), [
+  assert.deepEqual(posts.filter(p => p.body.to !== AWAY_OLD || p === posts.find(q => q.body.to === AWAY_OLD)).slice(0, 5).map(p => [p.thread, p.body.to, p.body.text, p.body.whenBusy]), [
     [sender.id, MAC_WORK, `${header}\n\nhello from metal`, "steer"],
     [sender.id, "5180 designer", `${header}\n\nhello from metal`, "steer"],
     [sender.id, AWAY, `${header}\n\nhello from metal`, "steer"],
+    [sender.id, AWAY_OLD, `${header}\n\nhello from metal`, "steer"],
     [sender.id, "nobody", `${header}\n\nhello from metal`, "steer"],
   ]);
   for (const post of posts) assert.match(String(post.body.requestId), /^agentmsg:/);

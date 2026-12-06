@@ -44,7 +44,7 @@ import type { ConversationPrefs, PrefsPatch } from "../web/src/lib/api/types.ts"
 import type { SavedLayout } from "../web/src/lib/api/types.ts";
 import { DEFAULT_MODEL, DEFAULT_THINKING, type Config } from "./config.ts";
 import { MultiHost } from "./host/multi-host.ts";
-import { isHostAway, type DurableThread, type Host } from "./host/types.ts";
+import { type DurableThread, type Host, type Submitted } from "./host/types.ts";
 import { Outbox, type OutboxRow } from "./outbox.ts";
 import { DbOutboxLog, JsonOutboxLog, OUTBOX } from "./outbox-db.ts";
 import { boxCwd, projectCwd, projectList, usualProject } from "./projects.ts";
@@ -186,6 +186,26 @@ type Client = {
  * in the wake walk on 11-22 (~/work/p209-wake/after4) the panels' HTTP reads at the open took 4.7 s behind a read the cut had caught.
  */
 export type SocketRead = (path: string, req: IncomingMessage | undefined) => Promise<{ status: number; value?: unknown; error?: string }>;
+
+/**
+ * How long an agent message's answer waits for the target box's pi-host to take it before it answers `queued` (`agentMessageAsAgent`).
+ * pi-host's call to this server gives up after 15 s (chat-app.ts), and a submit through a link that closes under it can wait 30 s for the
+ * link to come back (relay-host.ts `RECONNECT_WAIT_MS`).
+ */
+const AGENT_MESSAGE_ANSWER_MS = 10_000;
+
+/** One agent message the outbox still keeps for a thread on another box (`App.agentMessagesWaiting`). */
+export interface WaitingAgentMessage {
+  requestId: string;
+  from: string;
+  to: string;
+  name: string;
+  box: string;
+  at: number;
+  away: boolean;
+  upSince?: number;
+  text: string;
+}
 
 /** The usage store `APPS_CHAT_USAGE_STORE` names, keeping its snapshot in the data dir; undefined when it names none. */
 export function storeUsageOf(config: Config, log: (line: string) => void): StoreUsage | undefined {
@@ -604,6 +624,7 @@ export class App {
       changed: (conversation, items, removed) => this.toWatchers(conversation, { type: "items", conversation, items, ...(removed.length ? { removed } : {}) }),
       image: ref => this.readUpload(ref),
       fileNotes,
+      ...(routing ? { whenBoxUp: (box: string, after: number) => routing.relay(box)?.upAfter(after) ?? Promise.resolve() } : {}),
       log,
     });
     this.boards.sends = this.outbox;
@@ -1445,13 +1466,17 @@ export class App {
   /**
    * A pi-host root's agent_message.send to a thread its own pi-host does not run (pi-host rlm.ts `sendAcross`): `to` is the thread's id or
    * its exact name, and the submit goes to the box that runs it, through that box's relay as a room post does. NotFound when no thread has
-   * that id or name, so pi-host answers "No sibling matches"; HostAway (503) when the box is away, and nothing is queued then. A walk's test
+   * that id or name, so pi-host answers "No sibling matches". The message goes through the outbox (`Outbox.submit`), which keeps it on disk
+   * until the box's pi-host takes it: a box that is away, or a try that gets no answer within `AGENT_MESSAGE_ANSWER_MS`, answers `queued`
+   * with a plain line, and the message goes once the box's link is back, in send order per thread, under its one request id, which pi-host
+   * answers once. On 12-06 fable auditor's 11 sends to the designer on a Mac that stayed up under two minutes at a time all failed. A walk's test
    * agent's thread reaches only a test agent's thread (test-reach.ts), and reads any other thread as one no thread matches: on 12-03 a
    * refusal that named "agent factory · DM" with its id and box told a test agent that the real thread exists. pi-host sends `test` for a
    * thread whose own ref names a test agent, which a root that a test agent's rlm.create_session started holds before this server files it;
    * the field only narrows what a send reaches, so taking pi-host's word gives no thread more reach.
    */
-  async agentMessageAsAgent(from: string, input: { to?: unknown; text?: unknown; requestId?: unknown; whenBusy?: unknown; test?: unknown }): Promise<{ thread: string; name: string; box: string; submission: number }> {
+  async agentMessageAsAgent(from: string, input: { to?: unknown; text?: unknown; requestId?: unknown; whenBusy?: unknown; test?: unknown }):
+    Promise<{ thread: string; name: string; box: string; submission?: number; queued?: string }> {
     const to = typeof input.to === "string" ? input.to.trim() : "";
     if (!to || typeof input.text !== "string" || !input.text.trim()) throw new ReactionError(400, "An agent message is { to: <thread id or name>, text }.");
     const rows = this.threads.threadsList().filter(row => !row.archived && row.id !== from);
@@ -1463,20 +1488,56 @@ export class App {
     if (found.length > 1) throw new ReactionError(400, `${JSON.stringify(to)} names ${found.length} threads: ${found.map(where).join(", ")}; send to one full id.`);
     const target = found[0]!;
     const box = target.box ?? this.config.box;
-    // One line per try, so a count can group a send's tries by its requestId: pi-host answers a repeated one with the first submission.
-    const said = `agent-message: ${typeof input.requestId === "string" && input.requestId ? input.requestId : "(no requestId)"} from ${from} to ${target.id} on ${box}`;
+    const requestId = typeof input.requestId === "string" && input.requestId ? input.requestId : `agentmsg:${randomUUID()}`;
+    // One line per send and one per try the outbox logs, so a count can group a send's tries by its requestId.
+    const said = `agent-message: ${requestId} from ${from} to ${target.id} on ${box}`;
+    const tried = this.outbox.submit(target.id, {
+      text: input.text, whenBusy: input.whenBusy === "followUp" ? "followUp" : "steer", requestId, entry: { kind: "agent.message", data: { from, via: "agent_message" } },
+    });
+    tried.catch(() => undefined);
+    let timer: NodeJS.Timeout | undefined;
+    const slow = new Promise<"slow">(resolve => { timer = setTimeout(() => resolve("slow"), AGENT_MESSAGE_ANSWER_MS); });
+    let sent: Submitted | undefined | "slow";
     try {
-      const { submission } = await this.host.submit(target.id, {
-        text: input.text, whenBusy: input.whenBusy === "followUp" ? "followUp" : "steer", ...(typeof input.requestId === "string" && input.requestId ? { requestId: input.requestId } : {}),
-        entry: { kind: "agent.message", data: { from, via: "agent_message" } },
-      });
-      this.log(`${said}: submission ${submission}`);
-      return { thread: target.id, name: target.name, box, submission };
+      sent = await Promise.race([tried, slow]);
     } catch (error) {
-      if (isHostAway(error)) error.message = `${where(target)} is away now, so the message was not sent; send it again once ${box} is back.`;
       this.log(`${said}: failed: ${error instanceof Error ? error.message : String(error)}`);
       throw error;
+    } finally {
+      clearTimeout(timer);
     }
+    if (sent && sent !== "slow") {
+      this.log(`${said}: submission ${sent.submission}`);
+      return { thread: target.id, name: target.name, box, submission: sent.submission };
+    }
+    const waits = this.outbox.keptSends(send => send.input.requestId === requestId)[0];
+    // A repeated request id whose first send already went.
+    if (!waits && this.outbox.finished(requestId)) return { thread: target.id, name: target.name, box };
+    const away = waits?.away !== undefined || this.boards.boxLink?.(box)?.state === "away";
+    const queued = away ? `queued: ${box} is away; it goes out when the box is back.` : `queued: ${box} has not taken it yet; this server keeps it and sends it again until it does.`;
+    this.log(`${said}: ${queued}`);
+    return { thread: target.id, name: target.name, box, queued };
+  }
+
+  /**
+   * The agent messages the outbox still keeps (`agentMessageAsAgent`), oldest first: from thread `from`, or from every thread when it is
+   * undefined. `upSince` is when the target box's link came up, while it is up; `away` says the box is away now.
+   */
+  agentMessagesWaiting(from?: string): { waiting: WaitingAgentMessage[] } {
+    const kept = this.outbox.keptSends(send => send.input.entry?.data.via === "agent_message" && (from === undefined || send.input.entry.data.from === from));
+    if (!kept.length) return { waiting: [] };
+    const rows = new Map(this.threads.threadsList().map(row => [row.id, row]));
+    return {
+      waiting: kept.map(send => {
+        const row = rows.get(send.thread);
+        const box = row?.box ?? this.config.box;
+        const link = this.boards.boxLink?.(box);
+        return {
+          requestId: send.input.requestId, from: send.input.entry!.data.from, to: send.thread, name: row?.name ?? send.thread, box, at: send.at,
+          away: send.away !== undefined || link?.state === "away", ...(link?.state === "up" ? { upSince: link.since } : {}), text: (send.input.text ?? "").slice(0, 300),
+        };
+      }),
+    };
   }
 
   /** An agent's save_message or remind_me (later-agents.ts `set`); the answer's `text` is the tool's result. */

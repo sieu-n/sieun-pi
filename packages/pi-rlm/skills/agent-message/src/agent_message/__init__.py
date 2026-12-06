@@ -68,6 +68,13 @@ async def send(
     return receipt
 
 
+async def waiting() -> list[dict[str, Any]]:
+    """The messages from this thread that the chat server still keeps for a box that has not taken them, oldest first."""
+    answer = await host_request("agent_message.waiting", {})
+    rows = answer.get("waiting") if isinstance(answer, dict) else None
+    return rows if isinstance(rows, list) else []
+
+
 def _emit_sent_message(receipt: dict[str, Any], receiver_role: str | None = None) -> None:
     try:
         from rlm import emit

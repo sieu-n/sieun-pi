@@ -9,7 +9,7 @@
  * and it stays until the owner retries or discards it.
  */
 import type { AgentId, ConversationId, Delivery, ImageRef, Item, SendState } from "../web/src/lib/api/types.ts";
-import type { EntryRecord, Host, SubmitInput, Submitted } from "./host/types.ts";
+import { isHostAway, type EntryRecord, type Host, type SubmitInput, type Submitted } from "./host/types.ts";
 import { withFileCards } from "./files.ts";
 import { patchRow, type OutboxLog, type Patch } from "./outbox-db.ts";
 import { isInput } from "./timeline.ts";
@@ -33,9 +33,11 @@ export interface OutboxRow {
 }
 
 /**
- * A send to pi-host that no page shows as the owner's pending row: an @mention, the owner's `[board]` line, an edit or delete notice. It
- * stays in the outbox file until pi-host takes it, and tries again after `retryWait`, after a restart of this server too, under its one
- * request id, so a try that landed while its answer was lost lands once (`Outbox.submit`).
+ * A send to pi-host that no page shows as the owner's pending row: an @mention, the owner's `[board]` line, an edit or delete notice, or an
+ * agent's message to a thread on another box (app.ts `agentMessageAsAgent`). It stays in the outbox file until pi-host takes it, and tries
+ * again after `retryWait`, after a restart of this server too, under its one request id, so a try that landed while its answer was lost
+ * lands once (`Outbox.submit`). A send to a box that is away waits for the box's link to come back instead (`OutboxDeps.whenBoxUp`), and
+ * the sends to one thread go one at a time in the order they came.
  */
 export interface KeptSubmit { thread: string; input: SubmitInput & { requestId: string }; at: number }
 
@@ -72,6 +74,11 @@ export interface OutboxDeps {
   image(ref: ImageRef): { data: string; mimeType: string } | undefined;
   /** A send's text with a line for each attached file that is not an image, naming its path (server/files.ts). */
   fileNotes(text: string, refs: readonly ImageRef[]): string;
+  /**
+   * Settles once `box`'s link is up from a time later than `after`, the `since` of the HostAway a try got (RelayHost `upAfter`, as
+   * Boards.whenBoxUp). A kept send to an away box waits on it instead of a try each 30 s; unset, it tries again after `retryWait`.
+   */
+  whenBoxUp?: (box: string, after: number) => Promise<void>;
   log(line: string): void;
 }
 
@@ -81,6 +88,8 @@ export class Outbox {
   private readonly done: Map<string, number>;
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly inflight = new Set<string>();
+  /** The kept sends that wait for an away box's link, by request id, with the box. */
+  private readonly awaiting = new Map<string, string>();
   /** Input entries each conversation already matched to a row, so two sends of one text land as two. */
   private readonly matched = new Map<ConversationId, Set<string>>();
   /** The newest entry the sweep read per conversation. */
@@ -239,10 +248,25 @@ export class Outbox {
     return this.submitKept(send, 0);
   }
 
+  /** Whether `requestId` went to pi-host, or was refused for good, in the last day. */
+  finished(requestId: string): boolean {
+    return this.done.has(requestId);
+  }
+
+  /** The kept sends that `pick` keeps, oldest first, each with the box it waits for when it found that box away. */
+  keptSends(pick: (send: KeptSubmit) => boolean): (KeptSubmit & { away?: string })[] {
+    return [...this.kept.values()].filter(pick).map(send => {
+      const away = this.awaiting.get(send.input.requestId);
+      return away ? { ...send, away } : send;
+    });
+  }
+
   private async submitKept(send: KeptSubmit, attempts: number): Promise<Submitted | undefined> {
     const id = send.input.requestId;
     this.timers.delete(id);
     if (this.stopped || !this.kept.has(id) || this.inflight.has(id)) return undefined;
+    // An older kept send to the same thread goes first; its end starts this one (`endKept`).
+    if (this.firstTo(send.thread) !== send) return undefined;
     this.inflight.add(id);
     try {
       const result = await this.deps.host.submit(send.thread, send.input);
@@ -255,6 +279,14 @@ export class Outbox {
         this.endKept(id);
         throw error;
       }
+      if (isHostAway(error) && this.deps.whenBoxUp) {
+        // On 12-06 a Mac that stayed up under two minutes at a time lost 11 agent messages that each had one try's chance.
+        if (!this.awaiting.has(id)) this.deps.log(`outbox: ${id} to ${send.thread} waits for ${error.box}, offline since ${new Date(error.since).toISOString()}`);
+        this.awaiting.set(id, error.box);
+        void this.deps.whenBoxUp(error.box, error.since).then(() => this.submitKept(send, attempts + 1)).catch(() => undefined);
+        return undefined;
+      }
+      this.awaiting.delete(id);
       const wait = retryWait(attempts + 1);
       this.deps.log(`outbox: ${id} to ${send.thread} attempt ${attempts + 1} failed, retry in ${wait} ms: ${message}`);
       if (!this.stopped) this.timers.set(id, setTimeout(() => void this.submitKept(send, attempts + 1).catch(() => undefined), wait));
@@ -264,11 +296,24 @@ export class Outbox {
     }
   }
 
+  /** The oldest kept send to `thread`. */
+  private firstTo(thread: string): KeptSubmit | undefined {
+    for (const send of this.kept.values()) if (send.thread === thread) return send;
+    return undefined;
+  }
+
   private endKept(requestId: string): void {
+    const thread = this.kept.get(requestId)?.thread;
     this.kept.delete(requestId);
+    this.awaiting.delete(requestId);
     const at = Date.now();
     this.done.set(requestId, at);
     this.log.done(requestId, at);
+    const next = thread === undefined ? undefined : this.firstTo(thread);
+    if (!next || this.stopped) return;
+    const id = next.input.requestId;
+    clearTimeout(this.timers.get(id));
+    this.timers.set(id, setTimeout(() => void this.submitKept(next, 0).catch(() => undefined), 0));
   }
 
   private schedule(row: OutboxRow, delay: number): void {
