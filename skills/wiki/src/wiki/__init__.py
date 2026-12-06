@@ -2,6 +2,7 @@
 
 The core wiki (apps/, domains/, projects/, experiments/) holds only how a system works now, a decision, a runbook or an index.
 A one-off study, survey, answer to one question, job report or plan stays in your job folder or agents/<you>/notes/ (SKILL.md rule 3).
+A count read from live data at one time goes with its time in agents/<you>/notes/, also when an ask names a core page, which keeps the command that reads it.
 
 The wiki engine is sieun-pi apps/wiki (the container box-sieun-pi-wiki-1 on us-metal02), and the apps/chat server on :5184 fronts it at /wiki. In a
 pi-host thread's kernel (PI_HOST_THREAD set, or RLM_SESSION_DIR named <thread>-<n>) every call names the conversation in x-pi-conversation,
@@ -33,7 +34,8 @@ HOME = "index.html"
 ROOTS = (*SPACES, "@code")
 CORE = ("apps", "domains", "projects", "experiments")
 CORE_RULE = ("The core wiki (apps/, domains/, projects/, experiments/) holds only how a system works now, a decision, a runbook or an index.\n"
-             "A one-off study, survey, answer to one question, job report or plan stays in your job folder or agents/<you>/notes/ (SKILL.md rule 3).")
+             "A one-off study, survey, answer to one question, job report or plan stays in your job folder or agents/<you>/notes/ (SKILL.md rule 3).\n"
+             "A count read from live data at one time goes with its time in agents/<you>/notes/, also when an ask names a core page, which keeps the command that reads it.")
 """Printed once per process with the first write into the core wiki, because in the 7 days to 2026-12-04 103 of 152 page writers wrote
 with no read of SKILL.md, most after only dir(wiki) or a docstring, and the core wiki gathered one-off pages (owner, c283)."""
 CORE_MOVE = "If the page you just wrote is such a one-off, move it with wiki.move(path, \"agents/<you>/notes/<name>.html\"); its old path redirects."
@@ -341,6 +343,7 @@ def write(name: str, content: str, *, summary: str | None = None, markdown: bool
           author: str | None = None, again: str | None = None) -> dict:
     """The core wiki (apps/, domains/, projects/, experiments/) holds only how a system works now, a decision, a runbook or an index.
     A one-off study, survey, answer to one question, job report or plan stays in your job folder or agents/<you>/notes/ (SKILL.md rule 3).
+    A count read from live data at one time goes with its time in agents/<you>/notes/, also when an ask names a core page, which keeps the command that reads it.
 
     Create or replace a page in the workspace (`plan.html`), or at a full wiki path; the gates' 422 comes back as WikiError.
     A page this process read goes back with the version that read saw as its base, so a change saved since answers 409; pass
@@ -363,6 +366,7 @@ def edit(name: str, edits, *, summary: str | None = None, base_version: int | No
          again: str | None = None) -> dict:
     """The core wiki (apps/, domains/, projects/, experiments/) holds only how a system works now, a decision, a runbook or an index.
     A one-off study, survey, answer to one question, job report or plan stays in your job folder or agents/<you>/notes/ (SKILL.md rule 3).
+    A count read from live data at one time goes with its time in agents/<you>/notes/, also when an ask names a core page, which keeps the command that reads it.
 
     Exact-string edits to a page: [(old, new), ...] or [{old_string, new_string, replace_all?}]; base_version and again work as in write.
     """
@@ -391,6 +395,7 @@ def edit(name: str, edits, *, summary: str | None = None, base_version: int | No
 def put(name: str, file: str | os.PathLike) -> dict:
     """The core wiki (apps/, domains/, projects/, experiments/) holds only how a system works now, a decision, a runbook or an index.
     A one-off study, survey, answer to one question, job report or plan stays in your job folder or agents/<you>/notes/ (SKILL.md rule 3).
+    A count read from live data at one time goes with its time in agents/<you>/notes/, also when an ask names a core page, which keeps the command that reads it.
 
     Upload a file that is not a page (a screenshot, data, a script, a log) into the workspace or at a full path. A core folder holds
     only a file a current page shows or reads.
@@ -441,6 +446,7 @@ def publish(path: str, html: str, *, summary: str | None = None, base_version: i
             again: str | None = None) -> dict:
     """The core wiki (apps/, domains/, projects/, experiments/) holds only how a system works now, a decision, a runbook or an index.
     A one-off study, survey, answer to one question, job report or plan stays in your job folder or agents/<you>/notes/ (SKILL.md rule 3).
+    A count read from live data at one time goes with its time in agents/<you>/notes/, also when an ask names a core page, which keeps the command that reads it.
 
     Write a curated page there and run the verify gate; close() lists it in graduated_to.
     """

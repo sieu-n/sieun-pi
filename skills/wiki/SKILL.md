@@ -18,14 +18,14 @@ The API leaves each curated page read-only, so a direct write such as Python's `
 1. At the start of every substantive session, open your workspace with `wiki.workspace()`.
 2. Put drafts, plans, analysis, reviews, scripts, data dumps, probe output and screenshots in that folder with `wiki.write` and `wiki.put`, never in `/tmp`, which other agents cannot see and a reboot deletes.
 3. The core wiki is `apps/`, `domains/`, `projects/` and `experiments/`, and a page there says how an app or system works now, records a decision, is a runbook or is an index, and under `experiments/` a page may also be the record of a named experiment.
-   Anything else is an agent leftover, such as a one-off study, a survey of competitors, an answer to one question such as "is X safe", a job report, a plan, or a data file such as a dump, probe output or transcript that no current page reads. An experiment page's own run data may sit under it.
-   A leftover stays in your job or session folder, or in `agents/<you>/notes/` when you keep it or a core page links it (rule 17), and you never write or move one into the core wiki, finished or not.
+   Anything else is an agent leftover, such as a one-off study, a survey of competitors, an answer to one question such as "is X safe", a job report, a plan, a count read at one time, or a data file such as a dump, probe output or transcript that no current page reads. An experiment page's own run data may sit under it.
+   A leftover stays in your job or session folder, or in `agents/<you>/notes/` when you keep it or a core page links it (rule 17), and you never write or move one into the core wiki, finished or not, also when an ask names a core page.
    Before you move a leftover out, put each fact on it that is still true and that no core page holds on the current page that should hold it.
    Gathering "all docs of an app in one folder" means its current pages only, and a study stays out of that folder.
-   Under `apps/` and `domains/`, name a new page for its subject with no date in its path, which the page API refuses, and put the date inside the page. A dated record goes under `experiments/` or your own folder.
+   Under `apps/` and `domains/`, name a new page for its subject with no date in its path. A dated record goes under `experiments/` or your own folder.
 4. Append every user request, verbatim, to `requests.html` in your folder as it arrives.
 5. Present a plan, review, findings or comparison as a page in your folder (`plan.html`, `findings.html`) and link its URL, so the chat message stays a summary.
-6. When you find a stale page, fix it now. When work changes how an app works, put the new facts on that app's current page, and keep the job's report in your folder.
+6. When you find a stale page, fix it now. When work changes how an app works, put the new facts on that app's current page, and keep the job's report in your folder. A land goes only in the write's `summary=`, never in the page, even as "since land <sha>".
 7. A fact about a subject an existing core page covers goes on that page, as a new section if the page lacks it, even when the page is past 800 words or your brief names a new page or says to link the old one; a page on billing owns how a refund is booked. Tell your parent which page. Place a page on a new subject by topic, with its type in `kind:`.
 8. End every wiki update with a tree sweep: search the topic, merge or retire each overlapping page (`status: superseded`, or `archive/` with `archived_reason`), and keep one hub page per topic.
    Repoint or drop every hub link to a page before you give it a retired status, and change its meta title and first `<h1>` together, because the page API refuses either half-done write.
@@ -37,7 +37,7 @@ The API leaves each curated page read-only, so a direct write such as Python's `
 14. Every wiki path starts at the content root, such as `sessions/...`, `agents/...` or `apps/...`, and the API answers 400 to a path with a disk prefix such as `content/`.
 15. Mask a raw `ps` capture or any command output before you save it, because app command lines carry keys, and the page API refuses a page that betterleaks flags.
 16. Close with `wiki.close(outcome, ...)`, which needs `graduated_to`, `gaps_created` or `no_durable_knowledge`, and a closed folder answers 403 to every write except `supersede`.
-17. A curated page links a workspace log (`index.html`), a page it graduated or a page in `agents/<agent>/notes/`, never another file in a folder, so move a fact you need into the page and link the log. The prose lint rule `session-link` refuses such a link into `sessions/`, and `job-folder-link` warns on one into a job folder and names its log.
+17. A curated page links a workspace log (`index.html`), a page it graduated or a page in `agents/<agent>/notes/`, never another file in a folder, so move a fact you need into the page and link the log. Lint rule `session-link` refuses such a link into `sessions/`, and `job-folder-link` warns on one into a job folder and names its log.
 
 ## The kernel module
 
@@ -45,7 +45,7 @@ Call the pre-imported `wiki` module in the Python REPL with no `await`, because 
 
 ```python
 ws = wiki.workspace("what this job does")    # opens the folder once
-open(f"{ws}/run.log", "w").write(log)        # as a path, ws is that folder on us-metal02's disk, for a non-page file
+open(f"{ws}/run.log", "w").write(log)        # ws is also that folder's path on us-metal02, for a non-page file
 wiki.write("plan.html", html)                # a page in the workspace, or at a full path such as apps/x/index.html
 wiki.write("notes.html", md, markdown=True)  # markdown in, stored as HTML (pi-host threads)
 wiki.edit("plan.html", [(old, new)])         # exact-string edits against the stored HTML
@@ -76,8 +76,8 @@ Open `references/module.md` when a call answers something this list does not exp
 
 ## The page format
 
-1. Every page reads as an onboarding doc for a new teammate, with its diagrams and tables first, paragraphs of one or two short sentences under sentence-case headings, file paths and commit ids in a refs table at the end, and a numbered list only for steps in order (c235, c247, c248). On a core page a refs row names a code spot, and a list of commits or staging lands goes on the session page.
-2. A curated page under `apps/` or `domains/` holds only the layers a reader can check, in about 800 words, and the long write-up stays on a page in the writer's session folder (c243, section "Pages under apps/ and domains/" of `references/writing.md`).
+1. Every page reads as an onboarding doc for a new teammate, with its diagrams and tables first, paragraphs of one or two short sentences under sentence-case headings, file paths and commit ids in a refs table at the end, and a numbered list only for steps in order (c235, c247, c248). On a core page a refs row names a code spot, never only a commit or land.
+2. A curated page under `apps/` or `domains/` holds only the layers a reader can check, in about 800 words, and the long write-up stays in the writer's session folder (c243, section "Pages under apps/ and domains/" of `references/writing.md`).
 3. A page sets `"doc_kind"` in its header, and the five documentation kinds `start`, `tutorial`, `how-to`, `reference` and `explanation` add the section rules of "Documentation pages" in `references/writing.md` (p174).
 4. A subagent writes every page, one page per subagent, and the parent reviews it.
 5. Before you write a page, read `references/writing.md` and the format section of `references/page-authoring.md`. A plan, spec, design or status page also follows the "Plan, spec and status pages" section of `references/writing.md`.
@@ -86,8 +86,8 @@ Open `references/module.md` when a call answers something this list does not exp
 ## Query
 
 `wiki.search(q, agent=None, sessions=False, app=, kind=, status=)` and `wiki.read(path, section=, lines=)` cover most lookups.
-Every result row carries `description`, `created`, `updated`, `views`, `edits`, `kind` and `status`, so triage from the row before you open the page.
-Open `references/http-api.md` for grep, find, tree, context-pack and the freshness calls, for a count over the curated pages, for a file or folder delete and restore, and for every call from a script or another tool.
+Every result row carries `description`, `created`, `updated`, `views`, `edits`, `kind` and `status`, so triage from the row first.
+Open `references/http-api.md` for grep, find, tree, context-pack, the freshness calls, a count over the curated pages, a file or folder delete and restore, and every call from a script or another tool.
 
 ## Reference map
 

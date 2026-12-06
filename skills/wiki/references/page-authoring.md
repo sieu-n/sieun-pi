@@ -9,7 +9,7 @@ Every page reads as an onboarding doc for a new teammate, with its diagram or ta
 `writing.md` holds the rules for paragraphs, diagrams and words, and its section "Pages under apps/ and domains/" says what a curated page keeps. This section is the HTML shape.
 
 1. A paragraph is one or two short sentences in one `<p>`, and it states facts ("PG is the source of truth.") rather than describing the page ("This page documents...").
-2. Evidence such as the count or the date sits in the sentence, never in "see above", and a file path, commit id or message id goes in the refs table at the end.
+2. A number sits in the sentence it supports, never in "see above", and a file path, commit id or message id goes in the refs table at the end. On a core page that number is a value the code, a config or a vendor sets, such as a limit, a timeout or a price. A count read from live data goes on your notes page, as item 4 of "Current state only" says.
 3. An `<ol>` holds only steps in order, such as a call stack, and a `<table>` holds fields and short facts.
 4. A real request, a real row or a before and after goes in a `<pre><code>` block as an example.
 
@@ -132,7 +132,7 @@ A curated page describes the system as it is now, and a one-off study, survey, a
 1. Replace an execution ledger of finished work ("step 1 done, step 2 done") with one line and a link to the curated page that graduated from that work.
 2. Never link a curated page to a session artifact, because only the `index.html` log of a folder is the durable record, and the backup keeps no file over 1 MB, and `GET /api/agent/lint` lists such links under `sessionLinks`.
 3. Delete a page of dead content or move it to `archive/` with `archived_reason`, instead of putting a SUPERSEDED banner over it.
-4. Keep a point-in-time census, such as one day's counts, on a page in your `agents/<agent>/notes/`, and keep on the owning core page only the command that reproduces it and what that command measures, because a dated count on a core page is a leftover part.
+4. Keep a count read from live data at one time, such as a table's size or one day's total, on a page in your `agents/<agent>/notes/` with its time, also when an ask names a core page, and keep on the owning core page only the command that reproduces it and what that command measures, because a dated count on a core page is a leftover part. A "Check it" section shows the command and what each output field means, and holds no output from one run.
 5. Delete or archive a plan that was carried out differently, because the code and the project page are the record.
 6. A dated part inside a current page, such as one day's review or a study section, is a leftover part, so move it to the writer's `agents/<agent>/notes/` and keep the page.
 7. When a page nears the 64 KiB read cap, move its dated parts out first, and split the rest only into child pages named for their subject, never into a new dated core page.
@@ -235,7 +235,7 @@ Every number on a page that a reader may question carries its source on hover, b
 ```
 
 1. `src` is a page-relative file, a wiki page or a vendor URL, and the tip links it with a short label, or with `label="..."` when you set one.
-2. `note` says what the number is and how it was read, such as the run, the date or the vendor quote.
+2. `note` says what the number is and where it comes from, such as the code, the config or the vendor quote, and on an experiment or notes page the run and its date.
 3. A cite with a `note` and no `src` renders dashed and muted, which marks an assumption or an unknown, so write the assumption in the note.
 4. `expandCites` in `apps/wiki/src/lib/server/wiki-components.ts` renders it, and the page script places the tip, which works in a scrolling table too.
 
