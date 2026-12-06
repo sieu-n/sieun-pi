@@ -172,7 +172,8 @@ function stepOf(row: LeftoverRow, slug: string, live: LiveCore | undefined): str
 export const FILE_LINE =
   ` Move each file a wiki_leftover_files item names to its move_to with the same call: it keeps its bytes and repoints every current page that names it, ` +
   `and a 409 names a page that shows it in a form the move cannot repoint, such as a CSS url(), so fix that page and move again. ` +
-  `An item that says its target holds the same bytes asks for a delete instead, since the move answers 409 when its target exists.`;
+  `An item that says its target holds the same bytes, or a file with nothing in it to keep, asks for that delete instead of a move, since the move answers 409 when its target exists. ` +
+  `A delete that answers 409 lists in \`pages\` each current page that still names the file, so point each at the kept copy first and delete again.`;
 
 /** The two lines on the tidy, which the review's area_review item carries only when the agent has a leftover. */
 export const TIDY_LINES = (slug: string): string =>
@@ -181,7 +182,10 @@ export const TIDY_LINES = (slug: string): string =>
   `For a page you wrote, find the line in your brief, memory or skill that made you write it in the core wiki and fix it, so your next job puts such a page in your own folder. ` +
   `A page another session wrote in a folder you own has no such line of yours: move it and say so in your report. ` +
   `When an item names facts to keep, put on the page it names each fact a reader of that page would miss, drop the rest with one line why, then move the rest of the page; ` +
-  `the item stays on your list until that page changes, or until your report answers it "none kept" with the reason.`;
+  `the item stays on your list until that page changes, or until your report answers it "none kept" with the reason. ` +
+  // On 12-06 API portal parked 16 images its notes already held in notes/dupes/, since the delete then refused binary files.
+  `Remove a file only with DELETE /wiki/api/agent/page?path=<path>&author=${slug}&summary=<one line why>, or wiki.delete(path, summary) in Python, ` +
+  `which keeps its bytes in the trash with a revision; never remove it on disk and never park it in a notes folder.`;
 
 /** Whether the agent moves the row: its mover, or for a row from before the mover field, its writer. */
 export const movedBy = (row: LeftoverRow, agent: { id: string; slug: string }): boolean => [agent.slug, agent.id].includes(row.mover ?? row.writer);
@@ -238,7 +242,8 @@ export function leftoverReview(agent: { id: string; slug: string }, rows: readon
         return del ? {
           kind: "wiki_leftover_files", sig: `${agent.id}:leftover_files:${from}:delete`,
           excerpt: `${head}${to}/ already holds each under the same name with the same bytes, so do not move them: point each current page that names one at its copy, ` +
-            `then delete it with DELETE /wiki/api/agent/page?path=<path>&author=${agent.slug}; the files list of ${leftoversFile()} has each path and its copy as move_to.`,
+            `then delete it with DELETE /wiki/api/agent/page?path=<path>&author=${agent.slug}&summary=<one line why>, or wiki.delete(path, summary); ` +
+            `a 409 lists in \`pages\` each page that still names it. The files list of ${leftoversFile()} has each path and its copy as move_to.`,
         } : {
           kind: "wiki_leftover_files", sig: `${agent.id}:leftover_files:${from}`,
           excerpt: `${head}Move each to ${to}/ under the same name with POST /wiki/api/agent/move {path, to, author: "${agent.slug}"}; the files list of ${leftoversFile()} has each path and its move_to.`,

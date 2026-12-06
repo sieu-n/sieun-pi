@@ -507,6 +507,15 @@ def move(old: str, new: str, *, author: str | None = None) -> dict:
     return {**got, "path": _path(new), "url": _url(_path(new))} if isinstance(got, dict) else got
 
 
+def delete(path: str, summary: str, *, author: str | None = None) -> dict:
+    """Remove a page or any other file (an image, .csv, .jsonl), the one way to remove one: the server moves its bytes to the trash and logs
+    a revision with `summary`, and POST /wiki/api/agent/restore {path, author} brings them back. A non-HTML file that a current page still
+    names raises WikiError 409 with `pages`, so point each of them at the kept copy first. Never remove a file on disk or park it in a folder.
+    """
+    who = _author(author) if not conversation() else author or f"conversation {conversation()}"
+    return _call("DELETE", f"/wiki/api/agent/page?{urllib.parse.urlencode({'path': _path(path), 'author': who, 'summary': summary})}")
+
+
 def supersede(old: str, new: str, *, summary: str | None = None, author: str | None = None) -> dict:
     """Mark old (even in a closed folder) as replaced by new."""
     who = _author(author) if not conversation() else author or f"conversation {conversation()}"
@@ -545,5 +554,5 @@ def _awaitable(call):
     return wrapped
 
 
-for _name in ("workspace", "write", "edit", "put", "log", "close", "publish", "search", "read", "supersede"):
+for _name in ("workspace", "write", "edit", "put", "log", "close", "publish", "search", "read", "supersede", "delete"):
     globals()[_name] = _awaitable(globals()[_name])

@@ -66,7 +66,7 @@ class FakeChat(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    do_GET = do_POST = do_PUT = do_PATCH = _answer
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _answer
 
 
 class WikiSkillTests(unittest.TestCase):
@@ -181,6 +181,22 @@ class WikiSkillTests(unittest.TestCase):
         self.assertEqual((FakeChat.calls[-1]["path"], json.loads(FakeChat.calls[-1]["body"])),
                          ("/wiki/api/agent/move", {"path": "apps/x/a.html", "to": "agents/vent/notes/a.html", "author": "prime job check"}))
         self.assertEqual(moved["path"], "agents/vent/notes/a.html")
+
+    def test_delete_sends_the_path_author_and_summary_and_is_safe_to_await(self):
+        # 12-06, API portal: its tidy parked 16 images in notes/dupes/ because no call removed a file; the wiki's delete now takes any file.
+        with self.env(RLM_SESSION_DIR=self.tmp.name, WIKI_AUTHOR="prime job check"):
+            wiki = load_wiki()
+            got = asyncio.run(self._await(wiki.delete("apps/x/a.png", "same bytes as agents/vent/notes/a.png")))
+        self.assertEqual(got, {"ok": True})
+        call = FakeChat.calls[-1]
+        self.assertEqual(call["method"], "DELETE")
+        url = urllib.parse.urlsplit(call["path"])
+        self.assertEqual(url.path, "/wiki/api/agent/page")
+        self.assertEqual(urllib.parse.parse_qs(url.query), {"path": ["apps/x/a.png"], "author": ["prime job check"], "summary": ["same bytes as agents/vent/notes/a.png"]})
+
+    @staticmethod
+    async def _await(answer):
+        return await answer
 
     def test_a_disk_prefixed_path_is_refused(self):
         with self.env(RLM_SESSION_DIR=self.tmp.name):

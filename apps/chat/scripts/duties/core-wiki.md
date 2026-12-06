@@ -52,6 +52,8 @@ The rows go to the ledger's `files` list and the leftover ones to the `files` li
 
 Each agent's Area review hands its leftover files to it, one item per folder inside the red tidy item. This job moves the files whose mover is empty, with the same move call as a page.
 
+A file whose `move_to` says its target holds the same bytes, or a file with nothing in it to keep, is deleted, never moved. Delete it with `DELETE http://127.0.0.1:5184/wiki/api/agent/page?path=<path>&author=<who>&summary=<one line why>`, or `wiki.delete(path, summary)` in Python, which keeps its bytes in the trash with a revision. A 409 lists in `pages` each current page that still names the file, so point each at the kept copy first and delete again. Never remove a file on disk or park it in a notes folder, as API portal's tidy parked 16 images in `notes/dupes/` on 12-06.
+
 Claims come from `owners/<agent>.json` in the duty folder, one per agent, as `{agent, claims}`. Read each live agent's brief at `http://127.0.0.1:5184/wiki/raw/agents/<slug>/brief.md`, and write one `{"folder": "<path>"}` for each wiki folder it says it owns and one `{"page": "<path>.html"}` for each single core page it says it keeps, with the brief's line as `brief_line`. Update the file when a brief claims or drops a folder or a page.
 
 A page claim wins over every folder claim and over the writer, so a page one agent keeps inside another agent's folder goes to the agent that keeps it. A file takes the claim on its own path first, then the longest claimed folder holding it.

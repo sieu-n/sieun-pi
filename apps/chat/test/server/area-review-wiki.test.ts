@@ -205,7 +205,10 @@ test("a leftover file whose target holds the same bytes gets its own item that s
   assert.equal(items.length, 2);
   assert.match(items.find(one => /such as a\.png/.test(one))!, /already holds each under the same name with the same bytes, so do not move them: .*DELETE \/wiki\/api\/agent\/page\?path=<path>&author=agent-factory/);
   assert.match(items.find(one => /such as b\.png/.test(one))!, /Move each to agents\/agent-factory\/notes\/assets\/ under the same name/);
-  assert.match(out.tidyLines, /asks for a delete instead/);
+  // 12-06, API portal: the delete names its summary and its 409, and the tidy says never to park a file in a notes folder.
+  assert.match(items.find(one => /such as a\.png/.test(one))!, /&author=agent-factory&summary=<one line why>, or wiki\.delete\(path, summary\); a 409 lists in `pages` each page that still names it\./);
+  assert.match(out.tidyLines, /Remove a file only with DELETE \/wiki\/api\/agent\/page\?path=<path>&author=agent-factory&summary=<one line why>, or wiki\.delete\(path, summary\) in Python, .*never park it in a notes folder\./);
+  assert.match(out.tidyLines, /asks for that delete instead of a move, .*point each at the kept copy first and delete again\./);
 });
 
 test("a page the agent wrote that moved out since its last review, in any job, comes back once as a cause-only item (c283)", async () => {
