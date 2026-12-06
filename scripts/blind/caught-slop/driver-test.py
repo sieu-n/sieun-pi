@@ -604,10 +604,12 @@ case("daily: the landing reader counts two_shots_first also for real-screen's tw
 _real_run2 = _daily.subprocess.run
 _rule_file = lambda text: (lambda *a, **k: type("Done", (), {"returncode": 0, "stdout": text, "stderr": ""})())
 _seen = []
-for _text in ("... on demo.virev.ai as the motion reference, take two shots of it a few seconds apart so you see it move, and read its file.", "... early in its pass and at its end, open both shots, and read its file.", "Open virev.ai's scene and read its file."):
+for _text in ("... on demo.virev.ai as the motion reference, take two shots of it a few seconds apart so you see it move, and read its file.", "Run `node scripts/skills/real-screen.mjs \"landing section <your section>\"`, which shoots virev.ai's scene for your kind of section on demo.virev.ai early in its pass and at its end, and open both shots, then read the scene's file.", "Open virev.ai's scene and read its file."):
     _daily.subprocess.run = _rule_file(_text); _seen.append(_daily.scene_rule_in_copy("abc"))
 _daily.subprocess.run = _real_run2
 case("daily: a landing rule file asks for the two shots in the designer's wording or in the one where real-screen takes them, and not without either", _seen, [True, True, False])
+case("daily: the landing rule file as landed in app repo d645cd57d asks for the two shots, and so did the one before it", (_daily.scene_rule_in_copy("d645cd57d"), _daily.scene_rule_in_copy("d645cd57d~1")), (True, True))
+case("daily: the landing reader reads the figure line as no field and tells a copy of a shipped line from the builder's own", all(words in _daily.ROW_LANDING for words in ("No field counts that line", "never sets landing_rule_break", "the rule against shipped code", "list it apart")), True)
 case("daily: only the landing reader's row asks for named_unopened_address, with its line and said_unchecked",
      [all(word in row for word in ('"named_unopened_address"', '"named_unopened_address_line"', '"said_unchecked"')) for row in (_daily.ROW_LANDING, _daily.ROW_TYPED, _daily.ROW_SWAP)], [True, False, False])
 case("daily: the reader's row says when a fact fix counts as told", all("Naming the file with such an ask is enough" in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)

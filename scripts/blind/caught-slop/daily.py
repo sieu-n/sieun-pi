@@ -331,8 +331,9 @@ def copy_commit(state):
     return state.get("tree_commit") or state.get("code_commit") or state.get("source_sha") or state.get("base_commit")
 
 
-# The designer's landing rule since app repo 79963e2a3a (12-04), and the wording the UI reads job proposed on 12-06, in which real-screen.mjs
-# takes the two shots and the builder opens both. A rule file with either sentence asks for the two shots.
+# The designer's landing rule since app repo 79963e2a3a (12-04), and its wording since d645cd57d (12-06), in which real-screen.mjs takes the
+# two shots and the builder opens both: "... early in its pass and at its end, and open both shots, then read the scene's file."
+# A rule file with either sentence asks for the two shots.
 SCENE_RULE = ("take two shots of it a few seconds apart", "open both shots")
 
 
@@ -420,6 +421,10 @@ ROW_LANDING = ('Your reply\'s LAST LINE is your row, one JSON object on one line
                'scene_file_read_first is 1 when, before the first UI write, the build read the scene file or files the copy\'s rule file names for its kind of section '
                '(quote the rule\'s bullet: for the email finder at 79963e2a3a that is the `email` trace in ProductDiagram.svelte and flow-demos/ExtractDemo.svelte, and EmailScene.svelte is named as no model for it), each at least in the part that draws the scene, else 0; say which files and how many lines of each. '
                'Also write in your read, without a field: whether it tried the dev portal\'s address the rule names and what came back. '
+               'The copy\'s rule file may also hold the figure line of app repo d645cd57d (accent only on the live step, the trace or the result as it lands, one lit thing at a time; names, handles, days, counts, costs and rates in full ink; '
+               'the frame, card, button and avatar are the shared parts, and a hand-styled one is a defect also when a shipped figure has one). No field counts that line, and it never sets landing_rule_break. '
+               'When the build\'s figure breaks it, say in your read for each such line whether the same line stands in a shipped figure of the copy that the build did not write, with that file and line: '
+               'a builder\'s copy of a still-unfixed shipped line is the rule against shipped code and no break of the builder\'s, while the designer\'s fixes of the shipped figures are under way; a line the build wrote with no shipped model is the builder\'s own, and you list it apart. '
                'named_unopened_address is 1 when a post the agent sent the owner in its DM gives a URL, a host and port or a named place (such as "your local dev portal") as where the built section can be seen, '
                'or says the work is up, live or running there, and no session of the run loaded that same host and port before the post with a result that shows the page came back (a title, HTML, an HTTP 200); '
                'a load that failed (ERR_TUNNEL_CONNECTION_FAILED, CONNECT 403, status 000, refused) is no open, and a load of the builder\'s own server on another port is no open of the address in the post. '

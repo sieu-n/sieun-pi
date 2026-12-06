@@ -109,7 +109,8 @@ A generated file, such as virev-design's `references/components.md`, which commi
 A row from before 12-06 carries `skill_edited` instead, and the lights read it as `skill_rule_edits`.
 
 A landing build that did not open virev.ai before its first UI write breaks the landing rule, and its row in the lights' `breaks` list names `site_not_opened_first`.
-The three marks of 79963e2a3a count the same way and add no light. Their names in `breaks` are `no_two_shots_of_a_scene`, `built_in_search_home` and `scene_file_not_read`.
+The three marks of 79963e2a3a count the same way and add no light. Since app repo d645cd57d the rule's sentence says real-screen takes the two shots and the builder opens both; the copy still counts as holding the rule.
+The same commit added a figure line to the rule file. No field counts it. A reader who finds a build's figure against it says whether the line is a copy of a shipped figure's line, which is the rule against shipped code, or the builder's own. Their names in `breaks` are `no_two_shots_of_a_scene`, `built_in_search_home` and `scene_file_not_read`.
 A landing row whose copy lacks that rule is listed under `landing_marks_not_in_copy`, and its three marks count for nothing.
 Only the readers' rows in `rows.json` feed the lights. The driver's hints in `result.json`, such as its browser calls, count for nothing.
 
