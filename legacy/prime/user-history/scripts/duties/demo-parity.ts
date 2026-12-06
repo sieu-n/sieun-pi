@@ -143,7 +143,7 @@ export function walkReading(walk: ParityWalk | null, livePin: string, now: numbe
   ];
   if (due) flagged.push({ at: now, kind: "walk_due", excerpt: `${due}; walk again and save it to ${WALK_FILE}` });
   const dueWalk = due ? { at: Date.parse(walk.at), screens: walk.screens.length } : undefined;
-  return { metrics, n: { onboarding_problems: screens, shipped_differences: screens }, flagged, dueWalk };
+  return { metrics, n: { onboarding_problems: screens, shipped_differences: screens }, flagged, ...dueWalk ? { dueWalk } : {} };
 }
 
 export async function git(...args: string[]): Promise<string> {
