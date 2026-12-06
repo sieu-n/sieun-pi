@@ -19,6 +19,7 @@ import type { AllowedModel } from "../../../config/allowed-models.ts";
 import type { FeedRow } from "../../../components/prime-relay/agents/protocol.ts";
 import { AgentFolders, agentFolderDir, diskFiles, type BoxFiles } from "./agent-folder.ts";
 import { ownFolder, ownLedgerPath } from "../../../packages/pi-host/src/durable/own-ledger.ts";
+import { piThreadHeader } from "../../../packages/pi-rlm/src/core/bus/header.ts";
 import { COPY_STATE_FILE, FolderCopies } from "./folder-copy.ts";
 import { BoxPrivateTools } from "./box-private-tools.ts";
 import { AgentStore, type AgentRecord, type MemberChange, type RoomDelivery, type RoomId, type RoomPost, type WakeOn } from "./agent-store.ts";
@@ -1488,18 +1489,22 @@ export class App {
     if (found.length > 1) throw new ReactionError(400, `${JSON.stringify(to)} names ${found.length} threads: ${found.map(where).join(", ")}; send to one full id.`);
     const target = found[0]!;
     const box = target.box ?? this.config.box;
+    // A script's POST, such as a job's curl, carries no header, so the receiver's model could not tell who sent it: the route adds the one
+    // pi-host's sendAcross writes, from the path's thread (p617).
+    const sender = this.threads.threadsList().find(row => row.id === from);
+    const text = input.text.trimStart().startsWith("[agent-message from") ? input.text : `${piThreadHeader(sender?.name ?? from, from)}\n\n${input.text}`;
     // A message with the same sender, target and text as one the outbox still keeps is that message: it is not kept twice, and the answer
     // names the first one's requestId. On 12-06 the apply.sh of three finished designer jobs POSTed their report every 5 min with no
     // requestId while the Mac was away; each POST was kept under a new id, and at the Mac's return 81, 82 and 10 copies each started a
     // turn of the designer (p617). A text that already went is a new message when it comes again.
     const twin = this.outbox.keptSends(send => send.thread === target.id && send.input.entry?.data.via === "agent_message"
-      && send.input.entry.data.from === from && send.input.text === input.text)[0];
+      && send.input.entry.data.from === from && send.input.text === text)[0];
     const requestId = twin?.input.requestId ?? (typeof input.requestId === "string" && input.requestId ? input.requestId : `agentmsg:${randomUUID()}`);
     // One line per send and one per try the outbox logs, so a count can group a send's tries by its requestId.
     const said = `agent-message: ${requestId} from ${from} to ${target.id} on ${box}`;
     if (twin) return this.keptAnswer(target, box, requestId, `${said}: same text as the message it keeps`);
     const tried = this.outbox.submit(target.id, {
-      text: input.text, whenBusy: input.whenBusy === "followUp" ? "followUp" : "steer", requestId, entry: { kind: "agent.message", data: { from, via: "agent_message" } },
+      text, whenBusy: input.whenBusy === "followUp" ? "followUp" : "steer", requestId, entry: { kind: "agent.message", data: { from, via: "agent_message" } },
     });
     tried.catch(() => undefined);
     let timer: NodeJS.Timeout | undefined;

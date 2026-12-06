@@ -6,6 +6,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentRole, BusMessage, Delivery, DeliveryMode } from "@sieun-pi/pi-family/registry";
 import type { Relationship } from "./family.ts";
+import { header } from "./header.ts";
 
 export const CUSTOM_TYPE = "agent_message";
 export const SOURCE = "agent_message";
@@ -59,10 +60,8 @@ export function endpoint(id: string, name: string, role: AgentRole | "host" | "o
   return { activeSessionId: id, sessionId: id, sessionName: name, runtimeKind: role === "child" ? "subagent" : "top-level", ...(clientId ? { clientId } : {}) };
 }
 
-export function header(fromName: string, rel: Relationship | undefined): string {
-  const name = fromName.replace(/[\]\n]/g, " ").trim() || "unknown";
-  return `[agent-message from ${rel ? `${rel}:${name}` : name}]`;
-}
+// The header lives in header.ts, which imports nothing, so apps/chat's route builds the same line (p617).
+export { header };
 
 /** The custom message Prime's host built (`_Un`): a labeled header, a blank line and the text, with the ids in details. */
 export function customMessage(bus: BusMessage, rel: Relationship | undefined, target: Endpoint) {

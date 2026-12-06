@@ -19,6 +19,8 @@ import { RelayHost } from "../../server/host/relay-host.ts";
 import { serve } from "../../server/http.ts";
 import { FakeRelay } from "./fake-relay.ts";
 import { partsWithNoScan, until } from "./helpers.ts";
+// The header pi-host's sendAcross writes: rlm.ts takes it from prime-roots.ts, which re-exports this function.
+import { piThreadHeader } from "../../../../packages/pi-rlm/src/core/bus/header.ts";
 
 const TOKEN = "test-token";
 let dataDir: string;
@@ -69,7 +71,7 @@ test("a sibling send reaches a Mac thread by id or name through its relay; an un
   const submits = relay.calls.filter(call => call.op === "durable_submit");
   assert.equal(submits.length, 1);
   assert.deepEqual(submits[0]!.args, {
-    thread: designer.id, text: "hello from metal", whenBusy: "steer", requestId: "agentmsg:m1",
+    thread: designer.id, text: `${piThreadHeader("agent factory", sender.id)}\n\nhello from metal`, whenBusy: "steer", requestId: "agentmsg:m1",
     entry: { kind: "agent.message", data: { from: sender.id, via: "agent_message" } },
   });
 
@@ -97,7 +99,8 @@ const waiting = async (from?: string) => {
 const arrived = async (thread: string) =>
   (await relay.host.entries(thread, { conversation: 1, limit: 500 })).entries.filter(e => e.kind === "agent.message").sort((a, b) => a.id - b.id).map(e => {
     const content = e.model?.[0]?.content;
-    return typeof content === "string" ? content : Array.isArray(content) ? content.flatMap(b => (b.type === "text" ? [b.text] : [])).join("") : "";
+    const text = typeof content === "string" ? content : Array.isArray(content) ? content.flatMap(b => (b.type === "text" ? [b.text] : [])).join("") : "";
+    return text.replace(/^\[agent-message from [^\n]*\]\n\n/, "");
   });
 
 test("a send while the Mac is away answers queued, is listed, and goes once when the Mac is back; three keep their order", async () => {
@@ -114,7 +117,7 @@ test("a send while the Mac is away answers queued, is listed, and goes once when
     assert.deepEqual(answer.body, { thread: designer.id, name: "designer away", box: "mac", queued: "queued: mac is away; it goes out when the box is back.", kept: true, requestId: `agentmsg:q${i + 1}` });
   }
   const listed = await waiting(sender.id);
-  assert.deepEqual(listed.map(row => [row.requestId, row.to, row.name, row.box, row.away, row.text]), [1, 2, 3].map(i => [`agentmsg:q${i}`, designer.id, "designer away", "mac", true, `note ${i}`]));
+  assert.deepEqual(listed.map(row => [row.requestId, row.to, row.name, row.box, row.away, row.text]), [1, 2, 3].map(i => [`agentmsg:q${i}`, designer.id, "designer away", "mac", true, `${piThreadHeader("fable auditor", sender.id)}\n\nnote ${i}`]));
   assert.deepEqual((await waiting()).map(row => row.from), [sender.id, sender.id, sender.id]);
   assert.deepEqual(await waiting(designer.id), []);
   // A second try of a queued send, as pi-host makes when its call got no answer, keeps the one copy.
@@ -199,4 +202,18 @@ test("identical sends to an away Mac with no requestId keep one message and deli
   assert.equal(typeof later.body.submission, "number", JSON.stringify(later.body));
   assert.notEqual(later.body.requestId, answers[0]!.body.requestId);
   assert.deepEqual(await arrived(designer.id), ["landing dm figure: done.", "landing dm figure: one more note.", "landing dm figure: done."]);
+});
+
+test("a script's POST with no header gets the header pi-host's sendAcross writes, and a text that has one keeps it", async () => {
+  const designer = await relay.host.create({ name: "designer reads headers" });
+  const job = await app.host.create({ name: "judge sign in labels" });
+  await until(async () => { await app.threads.refresh(); return app.threads.thread(designer.id) && app.threads.thread(job.id); }, row => row?.box === "test-box");
+
+  assert.equal(typeof (await send(job.id, { to: designer.id, text: "p72 re-judge: both apps pass." })).body.submission, "number");
+  const stamped = `[agent-message from sibling:judge sign in labels (${job.id}, a pi-host thread); answer with agent_message.send(text, receiver_role="sibling", receiver_name="${job.id}")]`;
+  assert.equal(piThreadHeader("judge sign in labels", job.id), stamped);
+  const own = `${piThreadHeader("judge sign in labels", job.id)}\n\nsent by pi-host`;
+  await send(job.id, { to: designer.id, text: own });
+  const texts = relay.calls.filter(call => call.op === "durable_submit" && call.args.thread === designer.id).map(call => call.args.text);
+  assert.deepEqual(texts, [`${stamped}\n\np72 re-judge: both apps pass.`, own]);
 });

@@ -19,7 +19,7 @@ import { chatService, serviceCall, throughRestart, type ChatService } from "../.
 import { rootsOf, type RootRow as ChatRootRow } from "../../../../legacy/prime/user-history/src/cross-host-message.ts";
 import { loadHosts, selfHost, type HostsRegistry } from "../../../../legacy/prime/user-history/src/hosts.ts";
 import { lineRequest } from "../../../pi-rlm/src/core/bus/host-socket.ts";
-import { header } from "../../../pi-rlm/src/core/bus/message.ts";
+import { piThreadHeader } from "../../../pi-rlm/src/core/bus/header.ts";
 import type { PrimeRootRow } from "./rlm.ts";
 
 export interface PrimeListing {
@@ -44,10 +44,8 @@ const text = (value: unknown): string | undefined => (typeof value === "string" 
 /** The chat says `working` for a root that runs a turn; the roster says `running` everywhere else. */
 const statusWord = (status: string): string => (status === "working" ? "running" : status);
 
-/** The first line of a send to a Prime root, so the receiver answers by the thread's full id (the shared wire format). */
-export function piThreadHeader(name: string, id: string): string {
-  return `${header(name, "sibling").slice(0, -1)} (${id}, a pi-host thread); answer with agent_message.send(text, receiver_role="sibling", receiver_name=${JSON.stringify(id)})]`;
-}
+/** The first line of a send to a Prime root, so the receiver answers by the thread's full id (the shared wire format, in pi-rlm's header.ts). */
+export { piThreadHeader };
 
 /** Every listing is read fresh: one took 1.03 s on us-metal02 on 10-29 with 1,072 roots (836 of them saved), at a load average near 300. */
 export class PrimeRoots {

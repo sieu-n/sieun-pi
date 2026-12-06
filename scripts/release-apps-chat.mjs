@@ -254,6 +254,10 @@ export function archivePaths(repo, sha) {
   // scripts/duties/wiki-leftovers.ts and core-wiki.ts map a wiki path to disk with the engine's own mountRootOf (12-06, agent factory's c283 tidy job).
   const mountRoot = "apps/wiki/src/lib/server/mount-root.ts";
   const wikiMountRoot = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${mountRoot}`], { env: gitEnv }).status === 0 ? [mountRoot] : [];
+  // server/app.ts stamps a script's agent message with the header pi-host's sends carry (pi-rlm header.ts, p617); pi-rlm's package.json
+  // makes it an ES module.
+  const busHeader = ["packages/pi-rlm/src/core/bus/header.ts", "packages/pi-rlm/package.json"];
+  const busHeaderFiles = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${busHeader[0]}`], { env: gitEnv }).status === 0 ? busHeader : [];
   const paths = ["apps/chat", "config/allowed-models.ts", "packages/pi-host/src/durable/index-db.ts", "deploy/linux/sieun-pi-apps-chat.service", ...socket, ...skillLists, ...cacheShape,
     // scripts/duties/relay-posts.ts counts room posts with pi-host's relay words, the ones its comm guard refuses.
     "packages/pi-host/src/durable/relay-line.ts",
@@ -265,6 +269,7 @@ export function archivePaths(repo, sha) {
     ...fenceFiles, ...egressFiles, ...ownLedgerFiles, ...unitBindFiles,
     // server/app.ts holds an agent's long or table edit with the room's word cap and note that tell_owner uses (long-edit.ts).
     "packages/pi-host/src/durable/long-edit.ts",
+    ...busHeaderFiles,
     // server/http.ts and server/request-log.ts name the code that held a stalled loop with pi-host's stall profiler.
     "packages/pi-host/src/stall-profile.ts",
     // server/skills-review.ts deletes and restores harness notes through pi-harness's store, under the lock every harness writer takes.
