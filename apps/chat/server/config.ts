@@ -139,8 +139,8 @@ export function readAgentHosts(file: string, box: string, log: (line: string) =>
 
 /**
  * The fixture's home folder, projects, agent folders, skills inventory and skills review folder, under its data dir, as `seedFixture` creates
- * them. The test servers spread these over a live `readConfig([])`, which read the live 36 MB skills inventory on 11-23: its parse held their
- * event loop 4.9 s at a box load of 750.
+ * them. A test server takes them through `fixtureConfig`. Spread over a live `readConfig([])`, a test read the live 36 MB skills inventory on
+ * 11-23, and its parse held its event loop 4.9 s at a box load of 750.
  */
 export function fixtureFolders(dataDir: string): Pick<Config, "home" | "projects" | "projectDefault" | "agentsDir" | "skills" | "skillsReview"> {
   return {

@@ -15,7 +15,7 @@ import type { HarnessEntry } from "../../../../packages/pi-harness/src/core/stor
 import { AGENT_REF_DOC, diskFiles, type BoxFiles } from "../../server/agent-folder.ts";
 import type { AgentRecord } from "../../server/agent-store.ts";
 import { App } from "../../server/app.ts";
-import { fixtureFolders, readConfig } from "../../server/config.ts";
+import { fixtureConfig } from "../../server/config.ts";
 import { COPY_CONFLICTS_FILE, COPY_STATE_FILE, decide, FolderCopies, type CopyRound, type CopyState, type CopyStatus } from "../../server/folder-copy.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { MultiHost } from "../../server/host/multi-host.ts";
@@ -286,7 +286,7 @@ describe("an agent on another box and its jobs on this one", () => {
 
   before(async () => {
     dataDir = mkdtempSync(join(tmpdir(), "apps-chat-folder-copy-app-"));
-    const config = { ...readConfig([]), dataDir, port: 0, fixture: true, box: "test-box", ...fixtureFolders(dataDir), hostsFile: join(dataDir, "hosts.json") };
+    const config = fixtureConfig(dataDir);
     local = new FixtureHost();
     local.wordMs = 0;
     seedFixture(local, dataDir);

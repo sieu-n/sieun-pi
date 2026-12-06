@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { HostsReport, HostView } from "../../web/src/lib/api/types.ts";
 import { App } from "../../server/app.ts";
-import { fixtureFolders, readConfig } from "../../server/config.ts";
+import { fixtureConfig } from "../../server/config.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { MultiHost } from "../../server/host/multi-host.ts";
 import { RelayHost } from "../../server/host/relay-host.ts";
@@ -36,7 +36,7 @@ const mac = async (): Promise<HostView> => {
 before(async () => {
   dataDir = mkdtempSync(join(tmpdir(), "apps-chat-hosts-link-"));
   // No registry file, so the report reads no machine relay and the boxes come from the routing alone.
-  const config = { ...readConfig([]), dataDir, port: 0, fixture: true, box: "test-box", ...fixtureFolders(dataDir), hostsFile: join(dataDir, "hosts.json") };
+  const config = fixtureConfig(dataDir);
   const local = new FixtureHost();
   local.wordMs = 0;
   seedFixture(local, dataDir);

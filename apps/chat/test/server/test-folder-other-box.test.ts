@@ -15,7 +15,7 @@ import type { AgentSummary } from "../../web/src/lib/api/types.ts";
 import { folderRemove } from "../../../../components/prime-relay/agents/ops.ts";
 import { closeMemoryStores } from "../../../../packages/pi-harness/src/core/memory-store.ts";
 import { App } from "../../server/app.ts";
-import { fixtureFolders, readConfig, type Config } from "../../server/config.ts";
+import { fixtureConfig, type Config } from "../../server/config.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { MultiHost } from "../../server/host/multi-host.ts";
 import { RelayHost } from "../../server/host/relay-host.ts";
@@ -82,7 +82,7 @@ async function archive(agent: AgentSummary): Promise<void> {
 
 before(async () => {
   dataDir = mkdtempSync(join(tmpdir(), "apps-chat-test-folder-other-box-"));
-  config = { ...readConfig([]), dataDir, port: 0, fixture: true, box: "test-box", ...fixtureFolders(dataDir), hostsFile: join(dataDir, "hosts.json") };
+  config = fixtureConfig(dataDir);
   local = new FixtureHost();
   local.wordMs = 0;
   seedFixture(local, dataDir);

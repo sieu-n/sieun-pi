@@ -14,7 +14,7 @@ import { after, before, test } from "node:test";
 import type { AgentSummary } from "../../web/src/lib/api/types.ts";
 import { closeMemoryStores } from "../../../../packages/pi-harness/src/core/memory-store.ts";
 import { App } from "../../server/app.ts";
-import { fixtureFolders, readConfig, type Config } from "../../server/config.ts";
+import { fixtureConfig, type Config } from "../../server/config.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { MultiHost } from "../../server/host/multi-host.ts";
 import { RelayHost } from "../../server/host/relay-host.ts";
@@ -62,7 +62,7 @@ const macRow = async (thread: string) => (await relay.host.threads()).find(row =
 
 before(async () => {
   dataDir = mkdtempSync(join(tmpdir(), "apps-chat-archive-away-"));
-  config = { ...readConfig([]), dataDir, port: 0, fixture: true, box: "test-box", ...fixtureFolders(dataDir), hostsFile: join(dataDir, "hosts.json") };
+  config = fixtureConfig(dataDir);
   local = new FixtureHost();
   local.wordMs = 0;
   seedFixture(local, dataDir);

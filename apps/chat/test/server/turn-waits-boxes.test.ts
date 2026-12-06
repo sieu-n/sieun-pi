@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationHeader, WaitingAgent } from "../../web/src/lib/api/types.ts";
 import { App } from "../../server/app.ts";
-import { fixtureFolders, readConfig } from "../../server/config.ts";
+import { fixtureConfig } from "../../server/config.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { MultiHost } from "../../server/host/multi-host.ts";
 import { RelayHost } from "../../server/host/relay-host.ts";
@@ -36,7 +36,7 @@ const waitsOf = async (room: string): Promise<WaitingAgent[]> => (await call<Con
 
 before(async () => {
   dataDir = mkdtempSync(join(tmpdir(), "apps-chat-waits-boxes-"));
-  const config = { ...readConfig([]), dataDir, port: 0, fixture: true, box: "test-box", ...fixtureFolders(dataDir), hostsFile: join(dataDir, "hosts.json") };
+  const config = fixtureConfig(dataDir);
   mkdirSync(config.projects[0]!, { recursive: true });
   const local = new FixtureHost();
   local.wordMs = 5;

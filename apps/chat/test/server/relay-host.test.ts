@@ -12,7 +12,7 @@ import { after, before, describe, mock, test } from "node:test";
 import type { AgentHostList, AgentSummary, ConversationHeader, HostsReport, Item, Room, SearchResult, TimelinePage } from "../../web/src/lib/api/types.ts";
 import { App } from "../../server/app.ts";
 import { drained } from "../../server/disk.ts";
-import { fixtureFolders, readConfig } from "../../server/config.ts";
+import { fixtureConfig } from "../../server/config.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { MultiHost } from "../../server/host/multi-host.ts";
 import { LIVENESS_MS, RelayHost } from "../../server/host/relay-host.ts";
@@ -256,7 +256,7 @@ describe("RelayHost", () => {
 /** The chat server on a fixture box of its own and a fake relay for the box "mac". */
 async function startTwoBoxes(name: string) {
   const dataDir = tmp(name);
-  const config = { ...readConfig([]), dataDir, port: 0, fixture: true, box: "test-box", ...fixtureFolders(dataDir), hostsFile: join(dataDir, "hosts.json") };
+  const config = fixtureConfig(dataDir);
   const local = new FixtureHost();
   local.wordMs = 0;
   seedFixture(local, dataDir);

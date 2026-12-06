@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import type { AgentSummary } from "../../web/src/lib/api/types.ts";
 import { App } from "../../server/app.ts";
-import { fixtureFolders, readConfig } from "../../server/config.ts";
+import { fixtureConfig } from "../../server/config.ts";
 import { FENCE_AGENT_HEADER } from "../../server/fence-guard.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { MultiHost } from "../../server/host/multi-host.ts";
@@ -39,7 +39,7 @@ describe("a test agent on another box reads its own corrections copy", () => {
   let made: AgentSummary;
 
   before(async () => {
-    const config = { ...readConfig([]), dataDir, port: 0, fixture: true, box: "test-box", ...fixtureFolders(dataDir), hostsFile: join(dataDir, "hosts.json"), sharedDir: shared };
+    const config = fixtureConfig(dataDir, { sharedDir: shared });
     const local = new FixtureHost();
     local.wordMs = 0;
     seedFixture(local, dataDir);

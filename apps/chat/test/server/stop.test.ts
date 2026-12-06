@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { App } from "../../server/app.ts";
-import { readConfig } from "../../server/config.ts";
+import { fixtureConfig } from "../../server/config.ts";
 import { PiHost } from "../../server/host/pi-host.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "apps-chat-stop-"));
@@ -38,7 +38,7 @@ test("the chat stops in under 2 s when pi-host goes away during its unwatch", as
     });
   });
   await new Promise<void>(resolve => server.listen(socketPath, resolve));
-  const app = new App({ ...readConfig([]), dataDir: join(dir, "data"), port: 0, fixture: false, box: "test-box", socket: socketPath }, new PiHost(socketPath), () => {});
+  const app = new App(fixtureConfig(join(dir, "data"), { fixture: false, socket: socketPath }), new PiHost(socketPath), () => {});
   await app.start();
   await app.threads.watch("0f1e0000-0000-4000-8000-00000000000a");
   const started = performance.now();

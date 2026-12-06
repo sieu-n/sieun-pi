@@ -15,7 +15,7 @@ import { after, before, test } from "node:test";
 import type { AgentSummary } from "../../web/src/lib/api/types.ts";
 import { App } from "../../server/app.ts";
 import { writeCommand } from "../../server/box-private-tools.ts";
-import { fixtureFolders, readConfig, type Config } from "../../server/config.ts";
+import { fixtureConfig, type Config } from "../../server/config.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { MultiHost } from "../../server/host/multi-host.ts";
 import { RelayHost } from "../../server/host/relay-host.ts";
@@ -52,7 +52,7 @@ before(async () => {
   dataDir = mkdtempSync(join(tmpdir(), "apps-chat-private-tools-box-"));
   macHome = join(dataDir, "mac-home");
   mkdirSync(macHome);
-  config = { ...readConfig([]), dataDir, port: 0, fixture: true, box: "test-box", ...fixtureFolders(dataDir), hostsFile: join(dataDir, "hosts.json") };
+  config = fixtureConfig(dataDir);
   const local = new FixtureHost();
   local.wordMs = 0;
   seedFixture(local, dataDir);

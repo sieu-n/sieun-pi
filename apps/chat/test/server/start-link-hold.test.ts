@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { App } from "../../server/app.ts";
-import { fixtureFolders, readConfig } from "../../server/config.ts";
+import { fixtureConfig } from "../../server/config.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { MultiHost } from "../../server/host/multi-host.ts";
 import { RelayHost } from "../../server/host/relay-host.ts";
@@ -32,7 +32,7 @@ async function deadUrl(): Promise<string> {
 async function macLinkAfterStart(lastContactAgoMs: number, away = false): Promise<{ state: string; since: number; contact: number }> {
   const dataDir = mkdtempSync(join(tmpdir(), "apps-chat-start-link-"));
   try {
-    const config = { ...readConfig([]), dataDir, port: 0, fixture: true, box: "test-box", ...fixtureFolders(dataDir), hostsFile: join(dataDir, "hosts.json") };
+    const config = fixtureConfig(dataDir);
     const local = new FixtureHost();
     seedFixture(local, dataDir);
     const remote = new RelayHost({ box: "mac", url: await deadUrl(), token: "t", dataDir, redialWait: () => 50 });

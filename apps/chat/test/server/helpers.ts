@@ -9,7 +9,7 @@ import { join } from "node:path";
 import WebSocket from "ws";
 import type { LiveCommand, LiveEvent } from "../../web/src/lib/api/types.ts";
 import { App } from "../../server/app.ts";
-import { fixtureFolders, readConfig, type WikiEngineConfig } from "../../server/config.ts";
+import { fixtureConfig, fixtureFolders, readConfig, type WikiEngineConfig } from "../../server/config.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { PiHost } from "../../server/host/pi-host.ts";
 import { serve, skillsParts, type SkillsParts } from "../../server/http.ts";
@@ -57,13 +57,14 @@ export async function start(opts: { real?: boolean; wordMs?: number; url?: strin
   if (opts.url) return remote(opts.url);
   const dataDir = opts.dataDir ?? mkdtempSync(join(tmpdir(), "apps-chat-test-"));
   const defaults = readConfig([]);
-  const config = {
-    ...defaults, dataDir, port: 0, fixture: !opts.real, box: "test-box",
-    wikiEngine: opts.wikiEngine ?? { ...defaults.wikiEngine, origin: "http://wiki-engine.invalid" },
-    // A server on a real pi-host socket still keeps the fixture's skills inventory and its own review folder: with the box's live ones its
-    // skills DB, seeded as "test-box", ran the live scan's removals and wrote 18 failed lines into ~/work/skills-review/moves.jsonl by 11-29.
-    ...(opts.real ? { agentsDir: join(dataDir, "agent-folders"), agentRefs: false, skills: fixtureFolders(dataDir).skills, skillsReview: fixtureFolders(dataDir).skillsReview } : fixtureFolders(dataDir)),
-  };
+  const wikiEngine = opts.wikiEngine ?? { ...defaults.wikiEngine, origin: "http://wiki-engine.invalid" };
+  // A server on a real pi-host socket reads the box's socket and durable index, and still keeps the fixture's skills inventory and its own
+  // review folder: with the box's live ones its skills DB, seeded as "test-box", ran the live scan's removals and wrote 18 failed lines into
+  // ~/work/skills-review/moves.jsonl by 11-29. The fixture server keeps the hosts registry it read before (server/config.ts `fixtureConfig`).
+  const config = opts.real
+    ? { ...defaults, dataDir, port: 0, fixture: false, box: "test-box", wikiEngine, agentsDir: join(dataDir, "agent-folders"), agentRefs: false, skills: fixtureFolders(dataDir).skills, skillsReview: fixtureFolders(dataDir).skillsReview }
+    : fixtureConfig(dataDir, { wikiEngine, hostsFile: defaults.hostsFile });
+
   const host = opts.host ?? (opts.real ? new PiHost(config.socket) : new FixtureHost());
   if (host instanceof FixtureHost && !opts.host) {
     host.wordMs = opts.wordMs ?? 0;

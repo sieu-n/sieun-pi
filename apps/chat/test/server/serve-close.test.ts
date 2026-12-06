@@ -12,7 +12,7 @@ import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { App } from "../../server/app.ts";
-import { fixtureFolders, readConfig } from "../../server/config.ts";
+import { fixtureConfig } from "../../server/config.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { serve } from "../../server/http.ts";
 
@@ -37,11 +37,10 @@ test("a server's close kills the skills scan its own parts started", { skip: !ex
   const dataDir = mkdtempSync(join(tmpdir(), "apps-chat-serve-close-"));
   const pidFile = join(dataDir, "scan.pid");
   const scanner = { command: "sh", args: ["-c", `echo $$ > '${pidFile}'; exec sleep 600`, "scan"], cwd: dataDir };
-  const config = {
-    ...readConfig([]), dataDir, port: 0, fixture: true, box: "test-box", ...fixtureFolders(dataDir), hostsFile: join(dataDir, "hosts.json"),
+  const config = fixtureConfig(dataDir, {
     skills: { inventory: join(dataDir, "skills", "inventory.json"), scanner },
     skillsReview: { dir: join(dataDir, "skills-review"), fixture: false, macHost: null },
-  };
+  });
   const lines: string[] = [];
   let scanEnded = () => {};
   const ended = new Promise<void>(resolve => (scanEnded = resolve));
