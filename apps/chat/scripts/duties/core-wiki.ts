@@ -10,6 +10,7 @@
  *   node --import tsx scripts/duties/core-wiki.ts plan            writes today's round folder with its chunk files
  *   node --import tsx scripts/duties/core-wiki.ts merge <round>   folds the round's rows into the ledger and the leftovers file, and judges every non-page file
  *   node --import tsx scripts/duties/core-wiki.ts files           judges only the non-page files again (`judgeFiles`) and writes both files
+ *   node --import tsx scripts/duties/core-wiki.ts answer <path> <drops.json> [--by <mover>]   records the facts a mover's report dropped, with why (`answerFacts`)
  *
  * Options: --dir (default /home/sieun/work/c283-core-wiki), --server (default http://127.0.0.1:5184), --leftovers (the file each agent's
  * Area review reads, default /home/sieun/.pi/agent/chat/agents/ag_agent-factory/wiki-leftovers.json), --content (the wiki's content root, read
@@ -23,7 +24,7 @@ import { dirname, join, posix } from "node:path";
 import { parseArgs } from "node:util";
 import { KEPT_RUNS, type Light } from "../../web/src/lib/api/shared/duty.ts";
 import { light } from "./light.ts";
-import { diskPathIn, type Edit, editsSince, factsOpen, type KeepFacts, newestOf, SAME_BYTES, wikiRoots, withRevisions } from "./wiki-leftovers.ts";
+import { diskPathIn, type Edit, editsSince, type FactAnswer, type FactsAnswered, factsOpen, type KeepFacts, newestOf, openFacts, SAME_BYTES, wikiRoots, withRevisions } from "./wiki-leftovers.ts";
 import type { WikiRoots } from "../../../wiki/src/lib/server/mount-root.ts";
 import { isMain } from "./main-module.ts";
 
@@ -40,7 +41,7 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
 export type Verdict = "current" | "leftover";
-export interface Row {
+export interface Row extends FactsAnswered {
   path: string; title: string | null; writer: string; writer_raw: string | null; last_change: string | null;
   verdict: Verdict; kind: string; why: string; move_to: { where: string; path: string } | null; cause_hint: string | null;
   read_at: string; first_seen_leftover: string | null; told_at: string | null;
@@ -61,9 +62,12 @@ export interface Row {
   created_at?: string | null;
 }
 /** `files` holds the non-page files' rows (`judgeFiles`), apart from `rows`, which a round's readers write and `mergeRound` prunes to indexed pages. */
-export interface Ledger { at: string; pages: number; round?: { at: string; dir: string; planned: number; read: number; missing: string[] }; rows: Row[]; files?: Row[]; files_at?: string }
-/** `edits` holds the page's revisions after the read window's start with their authors (`livePages`), which close a row's facts to keep (`factsOpen`). */
-export interface LivePage { path: string; title: string | null; updated: number | undefined; stub: boolean; created?: string | null; superseded_by?: string | null; edits?: readonly Edit[] }
+export interface Ledger {
+  at: string; pages: number; rows: Row[]; files?: Row[]; files_at?: string;
+  /** `facts_closed` names each row whose last open fact got its answer in this merge, with its answers, since a moved page's row then drops out. */
+  round?: { at: string; dir: string; planned: number; read: number; missing: string[]; facts_closed?: { path: string; page: string; answers: readonly FactAnswer[] }[] };
+}
+export interface LivePage { path: string; title: string | null; updated: number | undefined; stub: boolean; created?: string | null; superseded_by?: string | null }
 /**
  * A page first written this long before a round's plan is new in that round, and its reader names `covered_by`. On 12-05, asked to record
  * how a revoked API key is refused, 3 of 3 fresh agents made a new apps/api-portal page beside platform/auth-keys.html (p596).
@@ -108,7 +112,7 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
   const pages = seen(live!);
   const livePaths = new Set(pages.map(page => page.path));
   const byPath = new Map(ledger!.rows.map(row => [row.path, row]));
-  const leftovers = ledger!.rows.filter(row => row.verdict === "leftover" && keptFor(row, livePaths, updatedMap(live!)));
+  const leftovers = ledger!.rows.filter(row => row.verdict === "leftover" && keptFor(row, livePaths));
   // told_at is when the mover's Area review first handed the row over (`withToldAt`). Null means no review has handed it yet, such as a
   // row with no mover or one the merge wrote after that day's review, so the row is not counted here.
   const old = leftovers.filter(row => row.told_at !== null && now - ms(row.told_at) > TIDY_DAYS * DAY);
@@ -154,7 +158,7 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
     flagged: [
       ...leftovers.map(row => beside.includes(row)
         ? { kind: "beside_owner", item: row.path, excerpt: `${row.mover || "no owner"}: ${row.why} Put its facts on ${row.covered_by} as a section, then supersede it to that page.` }
-        : { kind: factsOnly.includes(row) ? "facts_to_keep" : "leftover", item: row.path, excerpt: `${row.mover || "no owner"}: ${row.kind}, ${row.why}${row.keep_facts ? ` Put ${row.keep_facts.facts.length} facts on ${row.keep_facts.page} first.` : ""} Move to ${row.move_to?.where ?? "?"} ${row.move_to?.path ?? ""}`.trim() }),
+        : { kind: factsOnly.includes(row) ? "facts_to_keep" : "leftover", item: row.path, excerpt: `${row.mover || "no owner"}: ${row.kind}, ${row.why}${factsOpen(row) ? ` Put ${openFacts(row).length} facts on ${row.keep_facts!.page} first.` : ""} Move to ${row.move_to?.where ?? "?"} ${row.move_to?.path ?? ""}`.trim() }),
       ...[...fileGroups].map(([mover, one]) => ({ kind: "leftover_files", item: mover, excerpt: `${one.count} files no current page names, ${Math.round(one.bytes / 1e5) / 10} MB, such as ${one.first}` })),
       ...unread.slice(0, 50).map(page => ({ kind: "no_verdict", item: page.path, excerpt: byPath.has(page.path) ? "changed or older than the full pass since its last read" : "never read" })),
       ...fileUnread.slice(0, 20).map(file => ({ kind: "no_verdict", item: file.path, excerpt: fileRows.has(file.path) ? "a file changed since its last judging" : "a file never judged" })),
@@ -167,13 +171,15 @@ export function coreLights(ledger: Ledger | undefined, live: readonly LivePage[]
 }
 
 /**
- * Today's read list: every live page with no row or changed since its row was read, then the pages read longest ago until the share of
- * one FULL_PASS_DAYS-th of the core wiki is filled, so the oldest verdict is at most FULL_PASS_DAYS old.
+ * Today's read list: every live page with no row or changed since its row was read, and every live page that should hold a row's facts
+ * with no answer (`factsToCheck`), then the pages read longest ago until the share of one FULL_PASS_DAYS-th of the core wiki is filled,
+ * so the oldest verdict is at most FULL_PASS_DAYS old.
  */
 export function planPaths(ledger: Ledger | undefined, live: readonly LivePage[]): string[] {
   const pages = seen(live);
   const byPath = new Map((ledger?.rows ?? []).map(row => [row.path, row]));
-  const due = pages.filter(page => { const row = byPath.get(page.path); return !row || !(ms(row.read_at) >= (page.updated ?? 0)); }).map(page => page.path);
+  const checks = factsToCheck(ledger);
+  const due = pages.filter(page => { const row = byPath.get(page.path); return !row || !(ms(row.read_at) >= (page.updated ?? 0)) || checks.has(page.path); }).map(page => page.path);
   const share = Math.ceil(pages.length / FULL_PASS_DAYS);
   const dueSet = new Set(due);
   const oldest = pages.filter(page => !dueSet.has(page.path)).sort((a, b) => ms(byPath.get(a.path)?.read_at) - ms(byPath.get(b.path)?.read_at) || a.path.localeCompare(b.path));
@@ -202,18 +208,29 @@ export function chunkPaths(paths: readonly string[]): { unit: string; pages: str
   return chunks;
 }
 
-export interface ReadRow { path: string; title?: string | null; writer?: string; verdict?: string; kind?: string; why?: string; move_to?: Row["move_to"]; cause_hint?: string | null; last_change?: string | null; writer_raw?: string | null; mover?: string; leftover_part?: string | null; keep_facts?: KeepFacts | null; covered_by?: string | null }
+/** A reader's answer for one fact its chunk file's `check_facts` named, copied as written (core-wiki-reader.md). */
+export interface FactCheck { for: string; fact: string; found: boolean }
+export interface ReadRow { facts_check?: FactCheck[] | null; path: string; title?: string | null; writer?: string; verdict?: string; kind?: string; why?: string; move_to?: Row["move_to"]; cause_hint?: string | null; last_change?: string | null; writer_raw?: string | null; mover?: string; leftover_part?: string | null; keep_facts?: KeepFacts | null; covered_by?: string | null }
 
-/** The live pages by path with their last change and their revisions with authors, as `factsOpen` reads them. */
-const updatedMap = (live: readonly LivePage[]): Map<string, number | undefined> & { edits: Map<string, readonly Edit[]> } =>
-  Object.assign(new Map(seen(live).map(page => [page.path, page.updated])), { edits: new Map(seen(live).flatMap(page => page.edits?.length ? [[page.path, page.edits] as const] : [])) });
 /**
- * A leftover with facts to keep (`keep_facts`) stays listed after its page left the core wiki, until its mover changes the page named for
- * the facts or d13's job sets them to null on a "none kept" answer (`factsOpen`). On 12-06 a close on any change to that page pruned
- * contact finder's platform-reveal-mechanisms row from the ledger after a wiki-dream edit, with its 4 facts on no core page.
+ * A leftover with facts to keep (`keep_facts`) stays listed after its page left the core wiki while a fact has no answer (`factsOpen`): a
+ * d13 reader found it on its page, or its mover dropped it with a reason. On 12-06 a close on any change to that page pruned contact
+ * finder's platform-reveal-mechanisms row from the ledger after a wiki-dream edit, with its 4 facts on no core page.
  */
-const keptFor = (row: Row, livePaths: ReadonlySet<string>, updated: ReadonlyMap<string, number | undefined>): boolean =>
-  livePaths.has(row.path) || (row.verdict === "leftover" && factsOpen(row, updated));
+const keptFor = (row: Row, livePaths: ReadonlySet<string>): boolean => livePaths.has(row.path) || (row.verdict === "leftover" && factsOpen(row));
+
+/**
+ * The facts each page's reader checks, by page: every row's facts with no answer yet (`openFacts`), with the row's path. On 12-06 no reader
+ * ever read a target page for its facts, so only an edit could close a row, and Crawler guy's edit closed one with its fact on no page.
+ */
+export function factsToCheck(ledger: Ledger | undefined): Map<string, { for: string; facts: string[] }[]> {
+  const out = new Map<string, { for: string; facts: string[] }[]>();
+  for (const row of ledger?.rows ?? []) {
+    const facts = openFacts(row);
+    if (facts.length) out.set(row.keep_facts!.page, [...out.get(row.keep_facts!.page) ?? [], { for: row.path, facts }]);
+  }
+  return out;
+}
 
 const fold = (text: string): string => text.toLowerCase().replace(/[\s"'“”‘’]+/g, " ").trim();
 /**
@@ -262,6 +279,9 @@ export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], pl
     const leftover = one.verdict === "leftover" || !!coveredBy;
     const wasLeftover = before?.verdict === "leftover";
     const writer = writerSlug(one.writer_raw ?? one.writer ?? before?.writer_raw);
+    const keep = (leftover || one.leftover_part?.trim()) && one.keep_facts?.page && one.keep_facts.facts?.length ? one.keep_facts : null;
+    // A fact the reader lists again keeps its answer, a "found" one only while it names the same page.
+    const answers = keep ? (before?.facts_answers ?? []).filter(one => keep.facts.includes(one.fact) && (one.answer === "dropped" || one.page === keep.page)) : [];
     rows.set(one.path, {
       path: one.path, title: one.title ?? before?.title ?? null,
       writer, writer_raw: one.writer_raw ?? one.writer ?? before?.writer_raw ?? null,
@@ -272,15 +292,55 @@ export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], pl
       leftover_part: leftover ? null : one.leftover_part?.trim() || null,
       covered_by: coveredBy, created_at: fresh[one.path] ?? before?.created_at ?? null,
       // A current page's leftover part can hold facts no other page has too, so its row keeps them for the part's item.
-      keep_facts: (leftover || one.leftover_part?.trim()) && one.keep_facts?.page && one.keep_facts.facts?.length ? one.keep_facts : null,
+      keep_facts: keep, facts_answers: answers.length ? answers : null, facts_closed_at: keep && before?.facts_closed_at && !factsOpen({ keep_facts: keep, facts_answers: answers }) ? before.facts_closed_at : null,
       // The writer of a page beside its owner moves its facts, since the guide line it missed is in its own brief or skill.
       mover: coveredBy && agents.has(writer) ? writer : leftover || one.leftover_part?.trim() ? moverOf(writer, one.mover, agents, pageClaimOf(one.path, claims, agents)) : "",
     });
   }
-  const updated = updatedMap(live);
-  const kept = sectionsNotCut([...rows.values()]).filter(row => keptFor(row, livePaths, updated)).sort((a, b) => a.path.localeCompare(b.path));
-  return { at, pages: pages.length, round: { at, dir, planned: planned.length, read: got.size, missing: planned.filter(path => !got.has(path)) }, rows: kept,
+  const closed = foundFacts(rows, read, readAt, at);
+  const kept = sectionsNotCut([...rows.values()]).filter(row => keptFor(row, livePaths)).sort((a, b) => a.path.localeCompare(b.path));
+  return { at, pages: pages.length, round: { at, dir, planned: planned.length, read: got.size, missing: planned.filter(path => !got.has(path)), facts_closed: closed }, rows: kept,
     ...(old?.files ? { files: old.files, files_at: old.files_at } : {}) };
+}
+
+/**
+ * Each "found" a reader of a row's facts page wrote (`FactCheck`) goes onto that row as an answer, read at `readAt`, the round's plan time.
+ * Only the reader of the page the row names counts, and only for a fact the row lists word for word. A row whose last open fact got its
+ * answer, here or by its mover's drop since the last merge (`answerFacts`), takes `facts_closed_at`, and the list names each one.
+ */
+function foundFacts(rows: Map<string, Row>, read: readonly ReadRow[], readAt: string, at: string): NonNullable<NonNullable<Ledger["round"]>["facts_closed"]> {
+  for (const one of read) {
+    for (const check of one?.facts_check ?? []) {
+      const row = rows.get(check?.for);
+      if (!check?.found || !row || row.keep_facts?.page !== one.path || !openFacts(row).includes(check.fact)) continue;
+      rows.set(row.path, { ...row, facts_answers: [...row.facts_answers ?? [], { fact: check.fact, answer: "found", page: one.path, at: readAt }] });
+    }
+  }
+  const closed: NonNullable<NonNullable<Ledger["round"]>["facts_closed"]> = [];
+  for (const row of rows.values()) {
+    if (!row.keep_facts?.facts?.length || factsOpen(row) || row.facts_closed_at) continue;
+    rows.set(row.path, { ...row, facts_closed_at: at });
+    closed.push({ path: row.path, page: row.keep_facts.page, answers: row.facts_answers ?? [] });
+  }
+  return closed;
+}
+
+/**
+ * The ledger with a mover's answer that it dropped facts of the row at `path`, each fact named by its number in `keep_facts` (from 1) or
+ * its text, each with one line why, recorded by d13's job from the mover's report (core-wiki.md). A fact it placed waits for a reader of
+ * its page, so "found" is no answer here. It throws on a row with no such fact or an answer with no reason.
+ */
+export function answerFacts(ledger: Ledger, path: string, drops: readonly { fact: number | string; why: string }[], by: string, at: string): Ledger {
+  const row = ledger.rows.find(one => one.path === path);
+  if (!row?.keep_facts?.facts?.length) throw new Error(`${path} has no facts to keep in the ledger`);
+  const answers = drops.map((drop): FactAnswer => {
+    const fact = typeof drop.fact === "number" ? row.keep_facts!.facts[drop.fact - 1] : row.keep_facts!.facts.find(one => one === drop.fact);
+    if (fact === undefined) throw new Error(`${path} lists no fact ${JSON.stringify(drop.fact)}`);
+    if (!drop.why?.trim()) throw new Error(`the drop of ${path}'s fact ${JSON.stringify(drop.fact)} gives no reason`);
+    return { fact, answer: "dropped", why: drop.why.trim(), by, at };
+  });
+  const next = { ...row, facts_answers: [...(row.facts_answers ?? []).filter(one => !answers.some(drop => drop.fact === one.fact)), ...answers] };
+  return { ...ledger, rows: ledger.rows.map(one => (one === row ? next : one)) };
 }
 
 /**
@@ -576,7 +636,7 @@ export async function livePages(server: string, since?: number): Promise<LivePag
         const head = (await (await fetch(`${server}/wiki/raw/${hit.path}`, { signal: AbortSignal.timeout(60_000) })).text()).slice(0, 2000).split("-->")[0] ?? "";
         stub = head.includes('"moved_to"');
       }
-      out.push({ path: hit.path, title: hit.title ?? null, updated: withRevisions(hit.updated ? Date.parse(hit.updated) || undefined : undefined, revised.get(hit.path)), stub, created: hit.created ?? null, superseded_by: hit.superseded_by ?? null, ...edits.has(hit.path) ? { edits: edits.get(hit.path)! } : {} });
+      out.push({ path: hit.path, title: hit.title ?? null, updated: withRevisions(hit.updated ? Date.parse(hit.updated) || undefined : undefined, revised.get(hit.path)), stub, created: hit.created ?? null, superseded_by: hit.superseded_by ?? null });
     }
   }
   return out;
@@ -625,7 +685,7 @@ async function history(server: string, path: string, created: string | null | un
 }
 
 if (isMain(import.meta.url)) {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { dir: { type: "string" }, server: { type: "string" }, leftovers: { type: "string" }, content: { type: "string" } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { dir: { type: "string" }, server: { type: "string" }, leftovers: { type: "string" }, content: { type: "string" }, by: { type: "string" } } });
   const dir = values.dir ?? "/home/sieun/work/c283-core-wiki";
   const server = values.server ?? "http://127.0.0.1:5184";
   const leftoversFile = values.leftovers ?? "/home/sieun/.pi/agent/chat/agents/ag_agent-factory/wiki-leftovers.json";
@@ -673,6 +733,7 @@ if (isMain(import.meta.url)) {
     const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, "");
     const round = join(dir, "rounds", stamp);
     const metaOf = new Map(live.map(page => [page.path, page]));
+    const checks = factsToCheck(ledger);
     const chunks = chunkPaths(paths);
     const at = new Date().toISOString();
     // A page first written within NEW_HOURS gets `new: true`, and its reader names `covered_by`; plan.json keeps their created times for merge.
@@ -683,7 +744,8 @@ if (isMain(import.meta.url)) {
         const one = { path, title: metaOf.get(path)?.title ?? null, ...(await history(server, path, metaOf.get(path)?.created)) };
         const isNew = isPage(path) && Date.parse(at) - ms(one.created_at) <= NEW_HOURS * HOUR;
         if (isNew) fresh[path] = one.created_at!;
-        return { ...one, new: isNew };
+        // A page that should hold a row's open facts names them, and its reader answers each found or missing (core-wiki-reader.md).
+        return { ...one, new: isNew, ...checks.has(path) ? { check_facts: checks.get(path)! } : {} };
       };
       writeAtomic(join(round, "chunks", `${id}.json`), { chunk: id, unit: chunk.unit, agents, pages: await Promise.all(chunk.pages.map(rowOf)), data_files: await Promise.all(chunk.data.map(rowOf)) });
     }
@@ -707,6 +769,17 @@ if (isMain(import.meta.url)) {
     process.stdout.write(`${next.rows.length} rows, ${next.rows.filter(row => row.verdict === "leftover").length} leftovers, ${next.rows.filter(row => row.covered_by).length} of them new pages beside an older page, ${next.round!.missing.length} planned paths with no row\n`);
     process.stdout.write(`${next.files!.length} files, ${next.files!.filter(row => row.verdict === "leftover").length} leftover files\n`);
     if (next.round!.missing.length) process.stdout.write(`${next.round!.missing.join("\n")}\n`);
+    for (const one of next.round!.facts_closed ?? []) process.stdout.write(`facts closed: ${one.path} (${one.answers.map(answer => answer.answer).join(", ")})\n`);
+  } else if (mode === "answer") {
+    // `answer <path> <drops.json>`: a mover's report dropped facts of a row, each `{fact: <number from 1 or text>, why}`, with --by naming the mover.
+    const dropsFile = positionals[2];
+    if (!ledger || !roundArg || !dropsFile) { process.stderr.write("core-wiki: answer needs the ledger, the row's path and a drops file\n"); process.exit(2); }
+    const row = ledger.rows.find(one => one.path === roundArg);
+    const next = answerFacts(ledger, roundArg, readJson<{ fact: number | string; why: string }[]>(dropsFile) ?? [], values.by ?? row?.mover ?? "", new Date().toISOString());
+    writeAtomic(ledgerFile, next);
+    writeAtomic(leftoversFile, leftoversOf(next));
+    const after = next.rows.find(one => one.path === roundArg)!;
+    process.stdout.write(`${roundArg}: ${openFacts(after).length} of ${after.keep_facts!.facts.length} facts still wait for an answer\n`);
   } else if (mode === "files") {
     if (!ledger) { process.stderr.write(`core-wiki: no ledger at ${ledgerFile}\n`); process.exit(2); }
     const list = await agentList(server);

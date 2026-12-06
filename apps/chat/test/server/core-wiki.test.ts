@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { SAME_BYTES } from "../../scripts/duties/wiki-leftovers.ts";
 import { factsOpen, leftoverReview, livePaths, withRevisions } from "../../scripts/duties/wiki-leftovers.ts";
-import { changesSince, chunkPaths, claimOf, codeReads, coreLights, createdAt, type DiskFile, firstWriter, FULL_PASS_DAYS, judgeFiles, type Ledger, leftoversOf, type LivePage, mergeRound, moverOf, sectionsNotCut, planPaths, readClaims, refsOf, type ReviewRun, type Row, sameBytesIn, type SourcePage, withToldAt, writerSlug } from "../../scripts/duties/core-wiki.ts";
+import { answerFacts, changesSince, chunkPaths, factsToCheck, claimOf, codeReads, coreLights, createdAt, type DiskFile, firstWriter, FULL_PASS_DAYS, judgeFiles, type Ledger, leftoversOf, type LivePage, mergeRound, moverOf, sectionsNotCut, planPaths, readClaims, refsOf, type ReviewRun, type Row, sameBytesIn, type SourcePage, withToldAt, writerSlug } from "../../scripts/duties/core-wiki.ts";
 
 const now = Date.parse("2026-12-06T00:00:00Z");
 const iso = (hoursAgo: number) => new Date(now - hoursAgo * 3_600_000).toISOString();
@@ -155,7 +155,7 @@ test("refs read root paths, wiki links and srcset, and a file's no-verdict and n
   assert.equal(noRound.lights[2]!.color, "amber");
 });
 
-test("a leftover with facts to keep stays in the ledger and the leftovers light after its page left the core wiki, until its mover changes the page named for them (c283)", () => {
+test("a leftover with facts to keep stays in the ledger and the leftovers light after its page left the core wiki, and no edit of the page named for them closes it (c283, 12-06)", () => {
   const facts = { facts: ["crawler-v3 runs on us-metal01"], page: "domains/devops/komodo/containers.html" };
   const read = [{ path: "domains/devops/komodo/docker-map.html", verdict: "leftover", kind: "question answer", why: "answers one question", writer: "devops-guy", mover: "devops-guy",
     move_to: { where: "writer folder", path: "agents/devops-guy/notes/docker-map.html" }, keep_facts: facts }];
@@ -177,10 +177,9 @@ test("a leftover with facts to keep stays in the ledger and the leftovers light 
   const told = withToldAt(left, [{ mover: "devops-guy", at: now - 1_800_000, handed: new Set([read[0]!.path].map(path => `leftover:${path}`)) }]);
   const placed = { ...page("domains/devops/komodo/containers.html", 0), edits: [{ at: now - 3_600_000, by: "devops-guy" }, { at: now, by: "prime" }] };
   assert.equal(mergeRound(told, [], [], [placed], iso(0), "r2", new Set(["devops-guy"])).rows.length, 1, "the mover's change before it was told is no answer");
-  const held = mergeRound(told, [], [], [{ ...placed, edits: [{ at: now, by: "devops-guy" }] }], iso(0), "r2", new Set(["devops-guy"]));
-  assert.deepEqual(held.rows, [], "the mover changed the page named for the facts after the row was told");
-  const d13 = mergeRound({ ...left, rows: left.rows.map(one => ({ ...one, mover: "" })) }, [], [], [{ ...placed, edits: [{ at: now, by: "agent-factory" }] }], iso(0), "r2", new Set(["devops-guy"]));
-  assert.deepEqual(d13.rows, [], "a row with no mover is d13's own job's, which writes as agent-factory");
+  // On 12-06 Crawler guy's cut of a part of identity-quota.html closed its target-10k row with the fact on no page (parent's ruling, 12-06).
+  const held = mergeRound(told, [], [], [{ ...page("domains/devops/komodo/containers.html", 0) }], iso(0), "r2", new Set(["devops-guy"]));
+  assert.equal(held.rows.length, 1, "the mover's change of the page named for the facts after the row was told closes nothing");
   const bare = mergeRound(undefined, [{ ...read[0]!, keep_facts: null }], [read[0]!.path], [], at, "r", new Set(["devops-guy"]));
   assert.deepEqual(bare.rows, [], "a leftover with no facts to keep drops out once it left");
 });
@@ -275,7 +274,7 @@ test("told_at is the first Area review run that handed the row over, never the m
   assert.equal(coreLights(ledger([{ ...page, told_at: null, first_seen_leftover: iso(100) }]), live, now, []).lights[1]!.value, 0, "a leftover no review handed is not counted as left in place");
   const full = Array.from({ length: 20 }, (_, i) => review(i * 24, []));
   assert.equal(withToldAt(ledger([{ ...page, told_at: iso(600) }]), full).rows[0]!.told_at, iso(600), "a handing that fell off the full run list keeps its told_at");
-  assert.equal(factsOpen({ told_at: null, keep_facts: { facts: ["f"], page: "apps/a/x.html" } }, new Map([["apps/a/x.html", now]])), true, "a row no review handed keeps its facts open");
+  assert.equal(factsOpen({ keep_facts: { facts: ["f"], page: "apps/a/x.html" } }), true, "a row no answer reached keeps its facts open");
 });
 
 test("a current page's leftover part keeps the reader's cause_hint, which its mover's item ends with (12-06)", () => {
@@ -372,4 +371,44 @@ test("merge drops a facts section that a leftover part of the target page cuts, 
   const later = mergeRound(mergeRound(undefined, [keep("target-10k", "tables the study wrote")], [], live, iso(0), "r"), [part], [], live, iso(0), "r2");
   assert.equal(later.rows.find(one => one.path === "apps/crawler-v3/target-10k.html")!.keep_facts!.section, null, "a part read in a later round drops the section too");
   assert.deepEqual(sectionsNotCut(next.rows), next.rows, "a second pass changes nothing");
+});
+
+test("plan reads the page of every row's open facts, and a reader that finds each fact there closes the row in the merge (12-06, Crawler guy)", () => {
+  // On 12-06 Crawler guy's edit of identity-quota.html closed its target-10k row, and no reader had ever read that page for the fact.
+  const target = "apps/crawler-v3/identity-quota.html", moved = "apps/crawler-v3/target-10k.html";
+  const keep = { facts: ["fleetlab_surv_probe still exists", "fleetlab_429_probe still exists"], page: target };
+  const before = ledger([row(moved, "leftover", 30, { mover: "crawler-guy", keep_facts: keep }), row(target, "current", 2)]);
+  const live = [page(target, 50), ...Array.from({ length: 20 }, (_, i) => page(`apps/z/p${i}.html`, 400))];
+  assert.ok(planPaths({ ...before, rows: [...before.rows, ...live.slice(1).map(one => row(one.path, "current", 2))] }, live).includes(target), "a page read 2 h ago is read again for the facts");
+  assert.deepEqual([...factsToCheck(before)], [[target, [{ for: moved, facts: keep.facts }]]]);
+  const reread = { path: target, verdict: "current", kind: "current reference", why: "w.", writer: "agent" };
+  const missing = mergeRound(before, [{ ...reread, facts_check: [{ for: moved, fact: keep.facts[0]!, found: true }, { for: moved, fact: keep.facts[1]!, found: false }] }], [target], live, iso(0), "r", new Set(["crawler-guy"]), [], {}, iso(1));
+  const half = missing.rows.find(one => one.path === moved)!;
+  assert.deepEqual(half.facts_answers, [{ fact: keep.facts[0], answer: "found", page: target, at: iso(1) }]);
+  assert.equal(half.facts_closed_at ?? null, null, "one fact still missing keeps the row");
+  assert.deepEqual([...factsToCheck(missing)], [[target, [{ for: moved, facts: [keep.facts[1]] }]]], "the next plan asks only for the missing fact");
+  const elsewhere = mergeRound(missing, [{ ...reread, path: "apps/z/p1.html", facts_check: [{ for: moved, fact: keep.facts[1]!, found: true }] }], [], live, iso(0), "r", new Set(["crawler-guy"]));
+  assert.equal(elsewhere.rows.some(one => one.path === moved), true, "a reader of another page answers nothing");
+  const found = mergeRound(missing, [{ ...reread, facts_check: [{ for: moved, fact: keep.facts[1]!, found: true }] }], [target], live, iso(0), "r2", new Set(["crawler-guy"]));
+  assert.equal(found.rows.some(one => one.path === moved), false, "every fact found: the moved page's row drops out");
+  assert.deepEqual(found.round!.facts_closed, [{ path: moved, page: target, answers: [...half.facts_answers!, { fact: keep.facts[1], answer: "found", page: target, at: iso(0) }] }]);
+});
+
+test("a mover's report that drops facts with a reason closes the row with the facts a reader found, and a drop with no reason is refused (12-06)", () => {
+  const target = "domains/devops/env-and-secrets/index.html", moved = "domains/devops/env-and-secrets/railway-breach.html";
+  const keep = { facts: ["one", "two", "three"], page: target };
+  const base = ledger([row(moved, "leftover", 30, { mover: "agent-factory", keep_facts: keep })]);
+  assert.throws(() => answerFacts(base, moved, [{ fact: 2, why: " " }], "agent-factory", iso(0)), /gives no reason/);
+  assert.throws(() => answerFacts(base, moved, [{ fact: 4, why: "w" }], "agent-factory", iso(0)), /lists no fact 4/);
+  const dropped = answerFacts(base, moved, [{ fact: 2, why: "no longer true" }, { fact: "three", why: "newer lines replace it" }], "agent-factory", iso(0));
+  const one = dropped.rows[0]!;
+  assert.deepEqual(one.facts_answers!.map(answer => [answer.fact, answer.answer]), [["two", "dropped"], ["three", "dropped"]]);
+  assert.equal(coreLights(dropped, [page(target)], now).metrics.facts_to_keep, 1, "fact one waits for a reader");
+  assert.match(coreLights(dropped, [page(target)], now).flagged.find(flag => flag.kind === "facts_to_keep")!.excerpt, /Put 1 facts on /);
+  const closed = mergeRound(dropped, [{ path: target, verdict: "current", kind: "current reference", why: "w.", writer: "agent", facts_check: [{ for: moved, fact: "one", found: true }] }], [target], [page(target)], iso(0), "r");
+  assert.equal(closed.rows.some(row => row.path === moved), false);
+  assert.deepEqual(closed.round!.facts_closed!.map(row => row.answers.map(answer => answer.answer)), [["dropped", "dropped", "found"]]);
+  const none = answerFacts(base, moved, [1, 2, 3].map(fact => ({ fact, why: "none kept: the incident is over" })), "agent-factory", iso(0));
+  assert.equal(coreLights(none, [page(target)], now).metrics.facts_to_keep, 0, "none kept, each with its reason, closes the row");
+  assert.deepEqual(mergeRound(none, [], [], [page(target)], iso(0), "r").rows, []);
 });

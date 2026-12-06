@@ -28,7 +28,15 @@ Run every command from `~/.local/share/sieun-pi-apps-chat/current/apps/chat`.
 
 The merge writes the leftover rows to `~/.pi/agent/chat/agents/ag_agent-factory/wiki-leftovers.json`, each with its `mover`. The mover is the agent whose brief names that one page, else the writer when it is a sw factory agent, else the agent the reader named from the agents' briefs as the folder's owner. Each agent's Area review reads its rows there and moves those pages in its tidy.
 
-This job moves every row whose mover is empty, plus agent factory's own rows, to the row's `move_to`. When a row has `keep_facts`, put those facts on its page first, and start that page when it does not exist, then move the rest. A row with `keep_facts` stays listed after its page left the core wiki, until its mover changes the page named for the facts, which for a row with an empty mover is this job, writing as agent-factory. When a mover's Area review report answers such a row "none kept" with its reason, set the row's `keep_facts` to null in the ledger, and it drops out at the next merge. A page with no owner goes to `archive/<old path>`, because no agent's notes folder takes it, and propose to the work thread which agent's brief should claim its folder.
+This job moves every row whose mover is empty, plus agent factory's own rows, to the row's `move_to`. When a row has `keep_facts`, put those facts on its page first, and start that page when it does not exist, then move the rest. A row with `keep_facts` stays listed after its page left the core wiki until each fact has an answer. No edit of the facts' page closes it, by its mover or anyone else.
+
+1. `plan` puts the facts' page of every open row into the round, and its reader answers each fact found or missing, as `core-wiki-reader.md` says.
+2. `merge` records each found fact on the row and closes the row once no fact is left. It prints each closed row, and the round's `facts_closed` keeps its answers.
+3. When a mover's Area review report drops facts, with one line why for each, record them with `node --import tsx scripts/duties/core-wiki.ts answer <row path> <drops.json>`. The file holds `[{"fact": <number from 1 or the fact's text>, "why": "<line>"}]`, and `--by` names who dropped them, the row's mover by default.
+
+A "none kept" answer is a drop of every fact with its reason. A fact the mover says it placed waits for the next reader of its page. Never set `keep_facts` to null by hand.
+
+A page with no owner goes to `archive/<old path>`, because no agent's notes folder takes it, and propose to the work thread which agent's brief should claim its folder.
 
 The file's `parts` list holds current pages with a `leftover_part`, such as a dated review in the top half. Its mover cuts that part in place.
 

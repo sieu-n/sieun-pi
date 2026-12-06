@@ -149,7 +149,7 @@ test("d7 counts an agent whose review left a leftover in place a review later, a
   assert.equal(reading.counts.agents_off_pattern, 1, "it counts inside the light agents not keeping their duties");
 });
 
-test("a leftover with facts to keep says to put them on their page first, and stays open after a move until its mover changes that page (c283)", () => {
+test("a leftover with facts to keep says to put them on their page first, and stays open after a move until each fact is found by a reader or dropped with a reason (c283, 12-06)", () => {
   const told = "2026-12-05T06:00:00Z";
   const row: LeftoverRow = { path: "domains/devops/komodo/docker-map.html", writer: "devops-guy", why: "answers one question", told_at: told,
     move_to: { where: "writer folder", path: "agents/devops-guy/notes/docker-map.html" },
@@ -160,7 +160,7 @@ test("a leftover with facts to keep says to put them on their page first, and st
   assert.equal(standing.metrics.wiki_leftovers, 1);
   const item = standing.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt;
   assert.match(item, /Put on domains\/devops\/komodo\/containers\.html first each of these facts that a reader of that page would miss, starting the page when it does not exist, and drop the rest with one line why in your report: crawler-v3 runs on us-metal01; meilisearch runs on us-metal02\. Then move the rest to agents\/devops-guy\/notes\/docker-map\.html\. Then find the line /);
-  assert.match(standing.tidyLines, /When an item names facts to keep, put on the page it names each fact a reader of that page would miss, drop the rest with one line why, then move the rest of the page; the item stays on your list until you change that page yourself, or until your report answers it "none kept" with the reason\./);
+  assert.match(standing.tidyLines, /When an item names facts to keep, put on the page it names each fact a reader of that page would miss, drop the rest with one line why, then move the rest of the page; the item stays on your list until agent factory's audit reads each placed fact on that page, so your edit alone closes nothing, and your report names each fact you drop with one line why\./);
   const moved = leftoverReview(agent, [row], new Map([["domains/devops/komodo/containers.html", before]]));
   assert.equal(moved.metrics.wiki_leftovers, 1, "moved whole, its facts still wait: the page named for them has not changed since the row was told");
   assert.match(moved.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt, /already left the core wiki\. Then find the line in your brief, memory or skill that made you write it in the core wiki and fix it/);
@@ -173,10 +173,18 @@ test("a leftover with facts to keep says to put them on their page first, and st
     /^domains\/devops\/komodo\/docker-map\.html: answers one question \(you wrote it\)\. domains\/devops\/komodo\/containers\.html changed after agent factory's audit read it, so read it first and skip each fact below that already stands there\. Put on /);
   assert.equal(stamped.metrics.wiki_items_changed_since_read, 1);
   assert.equal(leftoverReview(agent, [row], changed("devops-guy", before)).metrics.wiki_leftovers, 1, "the mover's change before the row was told is no answer");
-  const held = leftoverReview(agent, [row], changed("devops-guy", after));
-  assert.equal(held.metrics.wiki_leftovers, 0, "the mover changed the page named for the facts after the row was told");
-  assert.equal(factsOpen(row, new Set(["domains/devops/komodo/containers.html"])), true, "a set of paths knows no change time, so the facts stay open");
-  assert.equal(factsOpen({ ...row, keep_facts: null }, undefined), false);
+  // On 12-06 Crawler guy's cut of a part of identity-quota.html closed its target-10k row with the fact on no page (parent's ruling, 12-06).
+  assert.equal(leftoverReview(agent, [row], changed("devops-guy", after)).metrics.wiki_leftovers, 1, "the mover's own change after the row was told closes nothing");
+  const [f1, f2] = row.keep_facts!.facts as [string, string];
+  const half = { ...row, facts_answers: [{ fact: f1, answer: "found" as const, page: target, at: "t" }] };
+  assert.equal(factsOpen(half), true);
+  assert.match(leftoverReview(agent, [half], changed("prime", before)).flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt,
+    /drop the rest with one line why in your report: meilisearch runs on us-metal02\. The page already left/, "a fact a reader found leaves the item");
+  const done = { ...half, facts_answers: [...half.facts_answers, { fact: f2, answer: "dropped" as const, why: "meilisearch left us-metal02 on 12-05", by: "devops-guy", at: "x" }] };
+  assert.equal(factsOpen(done), false, "every fact found or dropped with a reason closes the row");
+  assert.equal(leftoverReview(agent, [done], changed("prime", before)).metrics.wiki_leftovers, 0);
+  assert.equal(factsOpen({ ...done, facts_answers: [half.facts_answers[0]!, { fact: f2, answer: "dropped" as const, why: " ", by: "devops-guy", at: "x" }] }), true, "a drop with no reason is no answer");
+  assert.equal(factsOpen({ ...row, keep_facts: null }), false);
   const plain = leftoverReview(agent, [{ ...row, keep_facts: null }], new Map());
   assert.ok(!("wiki_leftovers" in plain.metrics) || plain.metrics.wiki_leftovers === 0, "a moved row with no facts to keep drops off");
 });
@@ -364,9 +372,9 @@ test("a part, a fact to keep or a page the mover changed after d13 read it is st
   assert.match(cut!, /^domains\/a\/cut\.html is current, but its part "Dated readings" is a leftover\. domains\/a\/cut\.html changed after agent factory's audit read it, so read it first and skip this item when the part is gone\. Cut that part/);
   assert.doesNotMatch(still!, /changed after/);
   assert.match(moved!, /domains\/a\/target\.html changed after agent factory's audit read it, so read it first and skip each fact below that already stands there\./);
-  // d13's own job writes as agent-factory, and its change of the page after the read closes the facts.
+  // d13's own job's change of the page after the read closes nothing either: only a reader's "found" or a drop with a reason does (12-06).
   const placed = Object.assign(new Map(live), { edits: new Map([["domains/a/target.html", [{ at: R + 0.1 * H, by: "agent-factory" }]]]) });
-  assert.equal(leftoverReview(agent, rows, placed).metrics.wiki_leftovers, 0);
+  assert.equal(leftoverReview(agent, rows, placed).metrics.wiki_leftovers, 1);
 });
 
 test("a page the mover changed after d13 read it is handed with a note to read it first, and its own change before the read closes no facts (12-06)", () => {
@@ -384,8 +392,16 @@ test("a page the mover changed after d13 read it is handed with a note to read i
     keep_facts: { facts: ["f1", "f2", "f3", "f4"], page: "apps/search/design-system.html" } };
   const before = Date.parse("2026-12-04T22:16:16Z");
   const target = Object.assign(new Map([["apps/search/design-system.html", before]]), { edits: new Map([["apps/search/design-system.html", [{ at: before, by: "search-product-misc" }]]]) });
-  assert.equal(factsOpen(slop, target), true);
+  assert.equal(factsOpen(slop), true);
   assert.equal(leftoverReview(agent, [slop], target).metrics.wiki_leftovers, 1);
+});
+
+test("a leftover part's item names only the facts with no answer, and none once all are found or dropped (12-06)", () => {
+  const keep = { facts: ["f1", "f2"], page: "apps/a/ref.html" };
+  const item = (answers: LeftoverRow["facts_answers"]) => leftoverReview({ id: "ag_x", slug: "x" }, [], new Map([["apps/a/p.html", 0]]), [], () => true,
+    [{ path: "apps/a/p.html", leftover_part: "Old run", mover: "x", keep_facts: keep, facts_answers: answers }]).flagged.find(flag => flag.kind === "wiki_leftover_part")!.excerpt;
+  assert.match(item([{ fact: "f1", answer: "found", page: "apps/a/ref.html", at: "t" }]), /starting the page when it does not exist: f2\./);
+  assert.doesNotMatch(item([{ fact: "f1", answer: "found", page: "apps/a/ref.html", at: "t" }, { fact: "f2", answer: "dropped", why: "no longer true", by: "x", at: "t" }]), /First put on/);
 });
 
 test("a leftover part reaches its item whole, however long (12-06)", () => {

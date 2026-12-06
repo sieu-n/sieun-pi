@@ -27,7 +27,16 @@ export interface KeepFacts { facts: string[]; page: string; section?: string | n
 /** Where on its page a row's facts go, as the item says it: under the reader's section, or away from the section a part of that page cuts. */
 export const factsPlace = (keep: KeepFacts): string =>
   keep.section?.trim() ? ` under its section "${keep.section.trim()}"` : keep.section_cut ? ` (not in the section d13 first named: ${keep.section_cut})` : "";
-export interface LeftoverRow {
+/**
+ * One answer for one fact of a row's `keep_facts`, by its text. A d13 reader of the facts' page writes "found" (core-wiki.ts `mergeRound`).
+ * The mover's report writes "dropped" with one line why, which d13's job records with `core-wiki.ts answer` (`answerFacts`). The mover's
+ * own word that it placed a fact is no answer: on 12-06 Crawler guy's edit of apps/crawler-v3/identity-quota.html closed its target-10k row
+ * while its fact stood on no page.
+ */
+export type FactAnswer = { fact: string; answer: "found"; page: string; at: string } | { fact: string; answer: "dropped"; why: string; by: string; at: string };
+/** The answers a row's facts got, and when its last open fact got one (core-wiki.ts `mergeRound`). */
+export interface FactsAnswered { facts_answers?: readonly FactAnswer[] | null; facts_closed_at?: string | null }
+export interface LeftoverRow extends FactsAnswered {
   path: string; writer: string; mover?: string; why?: string; move_to?: { where?: string; path?: string } | null; verdict?: string;
   keep_facts?: KeepFacts | null; told_at?: string | null; cause_hint?: string | null;
   /** When d13's reader read the page, which is when its round was planned (core-wiki.ts `mergeRound`). */
@@ -42,8 +51,6 @@ export type Edits = ReadonlyMap<string, readonly Edit[]>;
  * author (`livePaths`). A plain set of paths knows no change times, and a map with no `edits` knows no authors.
  */
 export type LiveCore = ReadonlySet<string> | (ReadonlyMap<string, number | undefined> & { readonly edits?: Edits });
-/** The author d13's own job writes as: it moves a row whose mover is empty or "unassigned" (core-wiki.md). */
-export const D13_AUTHOR = "agent-factory";
 
 /** "devops-guy (6fad56ba-...:12)" is devops-guy, as core-wiki.ts `writerSlug` reads an author. */
 export const authorSlug = (author: string | null | undefined): string => author?.trim().split(/\s+\(/)[0]?.trim() || "unknown";
@@ -54,24 +61,21 @@ const askedAt = (row: Pick<LeftoverRow, "told_at" | "read_at">): number | undefi
   return times.length ? Math.max(...times) : undefined;
 };
 
+/** Whether a fact has its answer: a reader found it, or its mover dropped it with a reason. */
+const answered = (fact: string, answers: readonly FactAnswer[] | null | undefined): boolean =>
+  !!answers?.some(one => one.fact === fact && (one.answer === "found" || !!one.why?.trim()));
+
+/** The facts of a row that wait for an answer (`FactAnswer`). */
+export const openFacts = (row: Pick<LeftoverRow, "keep_facts" | "facts_answers">): string[] =>
+  row.keep_facts?.page ? (row.keep_facts.facts ?? []).filter(fact => !answered(fact, row.facts_answers)) : [];
+
 /**
- * Whether a row's facts still wait for their page. Only a sign that the facts were placed or dropped closes it, never a change time alone:
- * its mover changed the page named for them after the row was handed and after d13's read (`edits` of `live`), or d13's job set its
- * `keep_facts` to null on the mover's "none kept" answer (core-wiki.md), or a d13 reader read the page again and wrote a new row. On 12-06 a
- * close on any change to the target page left 7 of 39 moved pages' facts on no core page: wiki-dream stamps closed contact finder's 4 rows
- * and devops guy's schema-history and example-brand rows, and search product's own edit of design-system.html at 22:16Z closed its
- * slop-audit row, though d13's read at 01:10Z had found the facts still missing after that edit.
+ * Whether a row's facts still wait for their page: some fact has no answer, neither "found" by a d13 reader of that page nor "dropped" with
+ * a reason in its mover's report. No edit closes one, by the mover or anyone else. Until 12-06 an edit by the mover after the row was handed
+ * closed it, and Crawler guy's cut of a part of apps/crawler-v3/identity-quota.html closed its target-10k row with the fact on no page; before
+ * that, any change closed it, and wiki-dream stamps closed 7 of 39 moved pages' rows.
  */
-export function factsOpen(row: Pick<LeftoverRow, "keep_facts" | "told_at" | "read_at"> & { mover?: string; writer?: string }, live: LiveCore | undefined): boolean {
-  const page = row.keep_facts?.page;
-  if (!page || !row.keep_facts?.facts?.length) return false;
-  const since = askedAt(row);
-  // A row no review handed over and no reader dated keeps its facts open, since its mover was never asked to put them anywhere.
-  if (since === undefined) return true;
-  const mover = (row.mover === "unassigned" ? "" : row.mover ?? row.writer) || D13_AUTHOR;
-  const edits = live instanceof Map ? (live as { edits?: Edits }).edits?.get(page) : undefined;
-  return !(edits ?? []).some(edit => edit.by === mover && edit.at > since);
-}
+export const factsOpen = (row: Pick<LeftoverRow, "keep_facts" | "facts_answers">): boolean => openFacts(row).length > 0;
 
 /** Whether a page changed after a row's read: its change time in `live` is later than `readAt`. A set of paths or no read time says no. */
 export const changedSinceRead = (path: string, readAt: string | null | undefined, live: LiveCore | undefined): boolean => {
@@ -107,7 +111,7 @@ export interface LeftoverFile { path: string; writer?: string; mover?: string; b
 export const SAME_BYTES = "delete, the target holds the same bytes";
 
 /** A current page with a part a reader judged a leftover, such as a dated review or one day's numbers (core-wiki.ts `leftover_part`). */
-export interface LeftoverPart {
+export interface LeftoverPart extends FactsAnswered {
   path: string; leftover_part: string; mover?: string; why?: string; keep_facts?: KeepFacts | null; read_at?: string | null;
   /** The page's first writer, which d13 names a row by, and the reader's sentence on what put the part there (core-wiki-reader.md). */
   writer?: string; cause_hint?: string | null;
@@ -201,7 +205,7 @@ const changedAfter = (path: string, at: number | undefined, live: LiveCore | und
  * to a page of the same name in the agent's own folder. `readFirst` is true when the item opens with READ_FIRST.
  */
 function stepOf(row: LeftoverRow, slug: string, live: LiveCore | undefined): { step: string; readFirst: boolean } {
-  const keep = factsOpen(row, live) ? row.keep_facts! : undefined;
+  const keep = factsOpen(row) ? { ...row.keep_facts!, facts: openFacts(row) } : undefined;
   // A page the agent changed after the read may hold no leftover any more, as search product's creator-payouts/index.html after its own cut
   // on 12-04 at 22:15Z, and facts whose page changed after the read may stand there already. Both are still handed (12-06).
   const pageNote = live?.has(row.path) && editedBy(row.path, slug, row.read_at, live) ? `You changed ${row.path} after agent factory's audit read it, so read it first and skip this item when it holds no leftover any more. ` : "";
@@ -243,7 +247,7 @@ export const TIDY_LINES = (slug: string): string =>
   `For a page you wrote, find the line in your brief, memory or skill that made you write it in the core wiki and fix it, so your next job puts such a page in your own folder. ` +
   `For a page another session wrote in a folder you own, find the rule for that folder in your brief, memory or skill that let it land there, or add one, as its item says. ` +
   `When an item names facts to keep, put on the page it names each fact a reader of that page would miss, drop the rest with one line why, then move the rest of the page; ` +
-  `the item stays on your list until you change that page yourself, or until your report answers it "none kept" with the reason. ` +
+  `the item stays on your list until agent factory's audit reads each placed fact on that page, so your edit alone closes nothing, and your report names each fact you drop with one line why. ` +
   // On 12-06 API portal parked 16 images its notes already held in notes/dupes/, since the delete then refused binary files.
   `Remove a file only with DELETE /wiki/api/agent/page?path=<path>&author=${slug}&summary=<one line why>, or wiki.delete(path, summary) in Python, ` +
   `which keeps its bytes in the trash with a revision; never remove it on disk and never park it in a notes folder.`;
@@ -282,7 +286,7 @@ export function leftoverReview(agent: { id: string; slug: string }, rows: readon
   fileStands: (path: string) => boolean = () => true, parts: readonly LeftoverPart[] = []): { metrics: Record<string, number>; flagged: Flag[]; tidyLines: string } {
   const mine = rows.filter(row => movedBy(row, agent));
   // A row whose facts wait for their page stays open after the page itself left the core wiki.
-  const standing = live ? mine.filter(row => live.has(row.path) || factsOpen(row, live)) : mine;
+  const standing = live ? mine.filter(row => live.has(row.path) || factsOpen(row)) : mine;
   const myFiles = files.filter(file => [agent.slug, agent.id].includes(file.mover ?? "") && fileStands(file.path));
   // A part is the agent's to cut when its row names it as mover and its page still stands; with no live list every part counts.
   const partsStanding = parts.filter(part => [agent.slug, agent.id].includes(part.mover ?? "") && (!live || live.has(part.path)));
@@ -290,7 +294,7 @@ export function leftoverReview(agent: { id: string; slug: string }, rows: readon
   // stamp. On 12-06 a skip on any change hid vent's apps/vent/walkthrough.html part behind a wiki-dream stamp, and about 10 of devops guy's
   // 17 skipped parts still stood; the same day 21 parts handed to agent factory had been cut by d13's own job minutes after the read.
   const myParts = partsStanding.map(part => ({ part, changed: changedSinceRead(part.path, part.read_at, live),
-    factsChanged: !!part.keep_facts?.facts?.length && changedSinceRead(part.keep_facts.page, part.read_at, live) }));
+    factsChanged: factsOpen(part) && changedSinceRead(part.keep_facts!.page, part.read_at, live) }));
   const steps = new Map(standing.map(row => [row.path, stepOf(row, agent.slug, live)]));
   const readFirst = [...steps.values()].filter(step => step.readFirst).length + myParts.filter(one => one.changed || one.factsChanged).length;
   const readFirstMetric: Record<string, number> = readFirst ? { wiki_items_changed_since_read: readFirst } : {};
@@ -341,7 +345,7 @@ export function leftoverReview(agent: { id: string; slug: string }, rows: readon
           `Cut that part from the page in place, and keep what of it a reader of the page would miss. ` +
           // On 12-06 Crawler guy's part subagents cut only the quoted span and left session-log links and commit rows of the same kind on 5 pages.
           `Cut every other part of the same kind on the page too, such as session-log links, commit rows, and dated or live counts, not only the quoted span.` +
-          (part.keep_facts?.facts?.length ? ` ${factsChanged ? READ_FIRST(part.keep_facts.page, "each fact below that already stands there") : ""}First put on ${part.keep_facts.page}${factsPlace(part.keep_facts)} each of these facts from it that a reader of that page would miss, starting the page when it does not exist: ${part.keep_facts.facts.join("; ")}.` : "") +
+          (factsOpen(part) ? ` ${factsChanged ? READ_FIRST(part.keep_facts!.page, "each fact below that already stands there") : ""}First put on ${part.keep_facts!.page}${factsPlace(part.keep_facts!)} each of these facts from it that a reader of that page would miss, starting the page when it does not exist: ${openFacts(part).join("; ")}.` : "") +
           causeStep(agent, part.writer, part.path, part.cause_hint, "part"),
       })),
     ] : [],

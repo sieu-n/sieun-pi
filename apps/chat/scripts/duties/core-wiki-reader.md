@@ -85,6 +85,18 @@ On 12-05, asked to record how a revoked API key is refused, 3 of 3 fresh agents 
 
 Merge turns a page with `covered_by` into a leftover whose writer puts its facts on that page and supersedes it there, so give it no `move_to` of your own.
 
+## Facts to check on a page
+
+A page with `check_facts` in your chunk file should hold facts that another page's row asked its mover to put there. Each entry names that row's path in `for` and its facts in `facts`.
+
+On 12-06 Crawler guy edited apps/crawler-v3/identity-quota.html and its target-10k row closed on that edit, while the fact stood on no page. So only your answer closes such a row now.
+
+1. Read the page in full, as you read it for its verdict.
+2. For each fact, decide whether the page says it, in any words. A fact counts as found only when a reader of the page would learn it there.
+3. Write one `facts_check` entry per fact, with `for` and `fact` copied unchanged from the chunk file, and `found` true or false.
+
+A fact you find on another page is still missing here. Judge the page's own verdict as for any page.
+
 ## Who moves a leftover
 
 For each leftover, set `mover` to the sw factory agent that should move it.
@@ -116,12 +128,13 @@ Write a JSON file at `<round>/rows/<id>.json`:
    "mover": "",
    "leftover_part": null,
    "keep_facts": null,
-   "covered_by": null}
+   "covered_by": null,
+   "facts_check": null}
 ]}
 ```
 
 Name a leftover's target only in `move_to`, never in `why`: on 12-05 a row's why said archive/ while its move_to said the writer's notes, and the item named both. A page whose own why keeps some sections current is a current page with a `leftover_part`, never a leftover.
 
-For a leftover, `verdict` is "leftover", `move_to` is `{"where": "writer folder | archive | fold into", "path": "<target path>"}`, `cause_hint` is one sentence, `mover` is an agent slug or empty, and `keep_facts` is `{"facts": [...], "page": "<path>", "section": "<heading>" or null}` or null, as "Facts that still hold" says. `covered_by` is a page path or null, as "New pages beside an older page" says. A current page with a leftover part sets `leftover_part`, `mover` and `cause_hint` the same way. Write one row for every page and every data file in your chunk, none skipped. Never guess a writer: keep the chunk file's value, or "unknown".
+For a leftover, `verdict` is "leftover", `move_to` is `{"where": "writer folder | archive | fold into", "path": "<target path>"}`, `cause_hint` is one sentence, `mover` is an agent slug or empty, and `keep_facts` is `{"facts": [...], "page": "<path>", "section": "<heading>" or null}` or null, as "Facts that still hold" says. `covered_by` is a page path or null, as "New pages beside an older page" says. `facts_check` is a list of `{"for": "<row path>", "fact": "<fact>", "found": true}` for a page with `check_facts`, as "Facts to check on a page" says, and null on every other page. A current page with a leftover part sets `leftover_part`, `mover` and `cause_hint` the same way. Write one row for every page and every data file in your chunk, none skipped. Never guess a writer: keep the chunk file's value, or "unknown".
 
 Then send your parent one short message with `await agent_message.send(..., receiver_role="parent")`: the rows file path, how many rows, how many leftovers, and any page you could not read.
