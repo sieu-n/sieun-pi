@@ -18,7 +18,7 @@ import { type Asn, asnOf, isHosting } from "./ip-asn.ts";
  *   ranges or passes a forward-confirmed reverse DNS check.
  * - `crawler_shed_min`: minutes in which the prod crawler answered SHED_MIN_503 or more public (anonymous) /api/media calls with 503.
  * - `real_user_image_ok_pct`: the share of real users' /api/img origin calls answered without a 5xx.
- * - `route_jump_groups`: route groups whose origin calls in the 24 h, every client included, passed JUMP_RATIO times their median of the 7 days
+ * - `route_jump_groups`: route groups whose origin calls in the 24 h, every client included except calls a signed-in /app page referred, passed JUMP_RATIO times their median of the 7 days
  *   before, each flagged with its top callers. The drain rows carry no response size, so bytes per group are not measured.
  * On 10-28 and 10-29 a scraper on about 11,000 IPs loaded /profile pages and then pulled every post image through /api/img with the referer
  * https://virev.ai/ and old Windows Chrome UAs, 78% of /api/img origin calls on 10-29, so the crawler shed and real users lost images
@@ -35,6 +35,12 @@ import { type Asn, asnOf, isHosting } from "./ip-asn.ts";
 const CLICKHOUSE = "grafana_clickhouse";
 const L = "(?:(?:en|ko|ja)/)?";
 const PAGE_END = "(?:/__data\\.json)?/?(?:\\?|$)";
+/**
+ * A referer on the signed-in app (virev.ai/app). Customers there load /api/img for every creator row they scroll, so on 12-05 three
+ * accounts made 9,397 of the day's 9,915 /api/img origin calls while public pages made 518, against about 600 a day before. The jump light
+ * reads only the logged-out pages this duty covers, so it leaves these calls out.
+ */
+export const APP_REFERER = `^https?://(?:www\\.)?virev\\.ai/${L}app(?:[/?#]|$)`;
 const TOOLS = "instagram-engagement-rate-calculator|instagram-fake-follower-checker|instagram-viewer|instagram-story-viewer|instagram-profile-picture|" +
   "instagram-money-calculator|instagram-follower-tracker|tiktok-viewer|tiktok-engagement-rate-calculator|tiktok-money-calculator|tiktok-follower-tracker|" +
   "youtube-money-calculator|youtube-subscriber-tracker|youtube-transcript";
@@ -122,7 +128,7 @@ export const chromeMajor = (ua: string): number | null => { const major = /Chrom
 export function typicalChrome(rows: readonly Row[]): number | null {
   const calls = new Map<number, number>();
   for (const row of rows) {
-    const major = row.refk === "page" && !BOT_UA.test(row.ua) ? chromeMajor(row.ua) : null;
+    const major = (row.refk === "page" || row.refk === "app") && !BOT_UA.test(row.ua) ? chromeMajor(row.ua) : null;
     if (major !== null) calls.set(major, (calls.get(major) ?? 0) + row.calls);
   }
   return [...calls].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0]?.[0] ?? null;
@@ -237,7 +243,7 @@ function summarize(rows: readonly Row[], verify: Verify, asns: ReadonlyMap<strin
     if (major) pattern.majors.add(Number(major));
     pattern.ips.add(row.ip);
     pattern.routes.set(row.route, (pattern.routes.get(row.route) ?? 0) + row.calls);
-    const ref = row.refk === "page" ? "a virev.ai page" : row.refk === "none" ? "none" : row.ref;
+    const ref = row.refk === "page" || row.refk === "app" ? "a virev.ai page" : row.refk === "none" ? "none" : row.ref;
     pattern.refs.set(ref, (pattern.refs.get(ref) ?? 0) + row.calls);
     pattern.last = Math.max(pattern.last, row.last);
     if (row.status >= 500) pattern.e5xx += row.calls;
@@ -276,13 +282,13 @@ function callers(rows: readonly Row[], route: string, verify: Verify, asns: Read
   const typical = typicalChrome(rows);
   const groups = new Map<string, { calls: number; ips: Map<string, number>; refs: Map<string, number> }>();
   for (const row of rows) {
-    if (!row.origin || row.route !== route) continue;
+    if (!row.origin || row.route !== route || row.refk === "app") continue;
     const verdict = hostingBrowser(classify(row, typical, verify), asns.get(row.ip));
     const key = verdict.kind === "human" ? `people ${uaFamily(row.ua)}` : `${verdict.kind === "wanted" ? verdict.who : "automated"} UA ${row.ua.slice(0, 100) || "(empty)"}`;
     const group = groups.get(key) ?? { calls: 0, ips: new Map(), refs: new Map() };
     group.calls += row.calls;
     group.ips.set(row.ip, (group.ips.get(row.ip) ?? 0) + row.calls);
-    const ref = row.refk === "page" ? "a virev.ai page" : row.refk === "none" ? "none" : row.ref;
+    const ref = row.refk === "page" || row.refk === "app" ? "a virev.ai page" : row.refk === "none" ? "none" : row.ref;
     group.refs.set(ref, (group.refs.get(ref) ?? 0) + row.calls);
     groups.set(key, group);
   }
@@ -314,7 +320,7 @@ export function routeJumps(days: readonly DayCalls[], rows: readonly Row[], veri
       `over the 7 days before (${ratio === null ? "none before" : `${ratio}x`}); callers ${callers(rows, route, verify, asns) || "not in the 24 h rows"}`).slice(0, 600) });
   }
   metrics.route_jump_groups = jumps;
-  flagged.push({ at, kind: "reading", item: "route_jump_groups", excerpt: (`Origin calls per route group, the 24 h against its 7-day median, every client included: ${lines.join(", ")}. ` +
+  flagged.push({ at, kind: "reading", item: "route_jump_groups", excerpt: (`Origin calls per route group, the 24 h against its 7-day median, every client included except signed-in app pages: ${lines.join(", ")}. ` +
     "Bytes per route group are not measured, because the Vercel drain rows carry no response size.").slice(0, 600) });
 }
 
@@ -326,7 +332,7 @@ export function requestsSql(end: number): string {
   const any = ROUTES.map(([, pattern]) => `(?:${pattern})`).join("|");
   const route = `multiIf(${ROUTES.map(([name, pattern]) => `match(path, ${sqlText(pattern)}), '${name}'`).join(", ")}, '')`;
   return `SELECT route, refk, any(ref) AS ref, ua, ip, status, origin, count() AS calls, max(ts) AS last FROM (
-  SELECT ${route} AS route, multiIf(ref = '', 'none', match(ref, '^https?://(www\\\\.)?virev\\\\.ai/?$'), 'bare_self', match(ref, '^https?://(www\\\\.)?virev\\\\.ai/'), 'page', 'other') AS refk,
+  SELECT ${route} AS route, multiIf(ref = '', 'none', match(ref, '^https?://(www\\\\.)?virev\\\\.ai/?$'), 'bare_self', match(ref, ${sqlText(APP_REFERER)}), 'app', match(ref, '^https?://(www\\\\.)?virev\\\\.ai/'), 'page', 'other') AS refk,
     ref, ua, ip, toUInt16OrZero(status) AS status, cache != 'HIT' AND waf NOT IN ('deny', 'challenge') AS origin, ts
   FROM (SELECT LogAttributes['vercel.requestId'] AS rid, any(LogAttributes['vercel.proxy.path']) AS path, max(toUnixTimestamp64Milli(Timestamp)) AS ts,
       anyIf(LogAttributes['vercel.proxy.statusCode'], LogAttributes['vercel.proxy.statusCode'] != '') AS status,
@@ -341,18 +347,19 @@ export function requestsSql(end: number): string {
 WHERE route != '' GROUP BY route, refk, ua, ip, status, origin`;
 }
 
-/** Origin calls per route group in each of the 8 24 h windows before `end` (day 0 is the newest), each request counted once by its Vercel request id. */
+/** Origin calls per route group in each of the 8 24 h windows before `end` (day 0 is the newest), each request counted once by its Vercel request id, signed-in app calls left out. */
 export function daysSql(end: number): string {
   const any = ROUTES.map(([, pattern]) => `(?:${pattern})`).join("|");
   const route = `multiIf(${ROUTES.map(([name, pattern]) => `match(path, ${sqlText(pattern)}), '${name}'`).join(", ")}, '')`;
   return `SELECT route, intDiv(${end} - ts, ${DAY}) AS day, count() AS calls FROM (
   SELECT ${route} AS route, ts FROM (SELECT LogAttributes['vercel.requestId'] AS rid, any(LogAttributes['vercel.proxy.path']) AS path, max(toUnixTimestamp64Milli(Timestamp)) AS ts,
+      anyIf(LogAttributes['vercel.proxy.referer'], LogAttributes['vercel.proxy.referer'] != '') AS ref,
       anyIf(LogAttributes['vercel.proxy.vercelCache'], LogAttributes['vercel.proxy.vercelCache'] != '') AS cache,
       anyIf(LogAttributes['vercel.proxy.wafAction'], LogAttributes['vercel.proxy.wafAction'] != '') AS waf
     FROM otel.otel_logs WHERE ServiceName = 'search' AND ResourceAttributes['deployment.environment.name'] = 'production'
       AND Timestamp > fromUnixTimestamp64Milli(${end - 8 * DAY}) AND Timestamp <= fromUnixTimestamp64Milli(${end})
       AND LogAttributes['vercel.proxy.path'] != '' AND match(LogAttributes['vercel.proxy.path'], ${sqlText(any)})
-    GROUP BY rid HAVING cache != 'HIT' AND waf NOT IN ('deny', 'challenge')))
+    GROUP BY rid HAVING cache != 'HIT' AND waf NOT IN ('deny', 'challenge') AND NOT match(ref, ${sqlText(APP_REFERER)})))
 WHERE route != '' AND ts <= ${end} GROUP BY route, day`;
 }
 

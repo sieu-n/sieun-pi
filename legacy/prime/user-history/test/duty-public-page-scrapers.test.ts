@@ -3,7 +3,7 @@
 // scrapers a duty (msg mvtth6bs). These cases pin how the Public page scrapers precheck sorts calls and turns them into its three numbers.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { classify, daysSql, ENGINES, humanIps, JUMP_FLOOR, JUMP_RATIO, inRanges, rangeList, requestsSql, ROUTES, routeOf, type Row, scraperLights, scrapers, SHED_MIN_503, typicalChrome, type Verify, verifier } from "../scripts/duties/public-page-scrapers.ts";
+import { APP_REFERER, classify, daysSql, ENGINES, humanIps, JUMP_FLOOR, JUMP_RATIO, inRanges, rangeList, requestsSql, ROUTES, routeOf, type Row, scraperLights, scrapers, SHED_MIN_503, typicalChrome, type Verify, verifier } from "../scripts/duties/public-page-scrapers.ts";
 import { DAY } from "../scripts/duties/estate-reads.ts";
 import { type Asn, isHosting, parseCymru } from "../scripts/duties/ip-asn.ts";
 import { accountsSql, ACCOUNT_VIEWS_MAX, type Acts, type DeniedRow, endingGroups, type FirewallCondition, type FirewallFile, type FirewallFns, FLEET_MIN_IPS, fleetKeys,
@@ -311,6 +311,21 @@ test("a route group whose origin calls jump past its 7-day median is flagged wit
   assert.equal(scrapers({ end: 8 * DAY, errors: [], verify: googleOnly, shed: [], rows: [], days: [{ route: "img", day: 0, calls: 900 }] }).metrics.route_jump_groups, undefined,
     "with no day before the 24 h there is no median, so the metric stays unmeasured");
   assert.match(daysSql(8 * DAY), /intDiv\(691200000 - ts, 86400000\) AS day/);
+});
+
+test("the jump light leaves out image calls a signed-in /app page referred, and names only public-page callers (12-05 app customers)", () => {
+  const app = new RegExp(APP_REFERER);
+  for (const ref of ["https://virev.ai/app/search?platform=instagram", "https://virev.ai/app", "https://www.virev.ai/ko/app/campaigns/q9/scout/segment-1"]) assert.ok(app.test(ref), ref);
+  for (const ref of ["https://virev.ai/", "https://virev.ai/en/top-beauty-influencers-in-india", "https://virev.ai/apple", "https://evil.example/app/search"]) assert.ok(!app.test(ref), ref);
+  assert.match(daysSql(8 * DAY), /AS ref,[\s\S]*AND NOT match\(ref, '\^https\?/);
+  assert.match(requestsSql(8 * DAY), /'app', match\(ref/);
+  const week = [1, 2, 3, 4, 5, 6, 7].map(day => ({ route: "img", day, calls: 600 }));
+  const customer = row({ route: "img", refk: "app", ref: "https://virev.ai/app/search", ip: "175.100.59.154", calls: 3355 });
+  const scraper = row({ route: "img", refk: "page", ip: "198.51.100.7", calls: 2500 });
+  const output = scrapers({ end: 8 * DAY, errors: [], verify: googleOnly, shed: [], rows: [customer, scraper], days: [...week, { route: "img", day: 0, calls: 3100 }] });
+  const jump = output.flagged!.find(slice => slice.kind === "route_jump")!.excerpt;
+  assert.match(jump, /198\.51\.100\.7/);
+  assert.doesNotMatch(jump, /175\.100\.59\.154/);
 });
 
 test("the weekly lights read a failed PostHog read as not measured and the ratio against 8x", () => {
