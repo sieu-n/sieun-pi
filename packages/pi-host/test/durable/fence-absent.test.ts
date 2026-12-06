@@ -26,7 +26,7 @@ import { DurableThreads } from "../../src/durable/threads.ts";
 import { fenceArgv, fenceOf } from "../../src/durable/test-fence.ts";
 import { absentAt, awayFromSource, fenceKeep, inside, SOURCE_SKILLS } from "../../src/durable/fence.ts";
 import { MODEL } from "./crash-scenario.ts";
-import { call, cell, lastText, results, rlmOptions, say, until } from "./rlm-rig.ts";
+import { call, cell, lastText, results, rlmOptions, say } from "./rlm-rig.ts";
 import { PLATFORM } from "./platform-fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-host-fence-absent-"));
@@ -84,8 +84,11 @@ function respond({ messages }: { messages: readonly Message[] }) {
 
 async function run(id: string, step: Step) {
   const seen = results((await threads.entries(id, { after: 0, limit: 1000 })).entries).length;
-  await threads.submit(id, { text: `DO ${JSON.stringify(step)}` });
-  return until(`a tool result on ${id}`, async () => results((await threads.entries(id, { after: 0, limit: 1000 })).entries)[seen], 120_000);
+  const { submission } = await threads.submit(id, { text: `DO ${JSON.stringify(step)}` });
+  assert.equal((await threads.wait(id, submission)).status, "done");
+  const result = results((await threads.entries(id, { after: 0, limit: 1000 })).entries)[seen];
+  assert.ok(result, `a tool result on ${id}`);
+  return result;
 }
 
 async function agentAt(name: string, cwd: string, ref: Record<string, unknown>): Promise<string> {
