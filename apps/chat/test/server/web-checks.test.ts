@@ -127,7 +127,8 @@ test("spec files red alone in the last daily run read red with one item that nam
 
 // The shape of Playwright 1.64's JSON report for a test that timed out, cut from a run of a throwaway spec on 12-06: `error` and
 // `errors[0]` are the timeout with no place, and `errors[1]` is the call in flight, with its spec line in `location` and its code in the
-// message, as `errors[]` has no snippet field. A test stuck on a plain promise has no second error.
+// message, as `errors[]` has no snippet field. A test stuck on a plain promise has no second error. When a finally makes a call after
+// the timeout, its "has been closed" error is the only located one, and the hung call is in no error.
 test("a timed-out test names the spec line and the call it still waited on", () => {
   const at = "/home/sieun/.local/share/sieun-pi-apps-chat/release-fcec3eb/apps/chat/test/agents/config.spec.ts";
   const timeout = "\u001b[31mTest timeout of 30000ms exceeded.\u001b[39m";
@@ -135,7 +136,7 @@ test("a timed-out test names the spec line and the call it still waited on", () 
     status: "timedOut", duration: 30_040, startTime, error: { message: timeout, stack: timeout }, errors: [{ message: timeout }, ...inFlight],
   }] }] });
   const text = JSON.stringify({
-    stats: { expected: 0, unexpected: 3, flaky: 0 }, errors: [],
+    stats: { expected: 0, unexpected: 4, flaky: 0 }, errors: [],
     suites: [{ title: "agents/config.spec.ts", specs: [
       timedOut("a click", "2026-12-06T11:02:15.040Z", {
         location: { file: at, column: 52, line: 41 },
@@ -146,6 +147,10 @@ test("a timed-out test names the spec line and the call it still waited on", () 
         message: `Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoBeVisible\u001b[2m(\u001b[22m\u001b[2m)\u001b[22m failed\n\nLocator: getByRole('heading', { name: 'Board' })\nExpected: visible\nError: element(s) not found\n\nCall log:\n\u001b[2m  - Expect "toBeVisible" getByRole('heading', { name: 'Board' }) with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByRole('heading', { name: 'Board' })\u001b[22m\n\u001b[2m  - Test timeout of 30000ms exceeded.\u001b[22m\n\n\n  57 |   await page.goto("/agents/vent");\n> 58 |   await expect(page.getByRole("heading", { name: "Board" })).toBeVisible({ timeout: 10000 });\n     |                                                              ^\n  59 | });\n    at ${at}:58:62`,
       }),
       timedOut("a plain promise", "2026-12-06T11:03:00.000Z"),
+      timedOut("a finally", "2026-12-06T11:04:00.000Z", {
+        location: { file: at, column: 19, line: 56 },
+        message: `Error: apiRequestContext.patch: Target page, context or browser has been closed\n\n  54 |     await read;\n  55 |   } finally {\n> 56 |     await request.patch(\`\${chatServer}/api/c/\${agent.room}\`, { data: { archived: true } });\n     |                   ^\n  57 |   }\n    at ${at}:56:19`,
+      }),
     ] }],
   });
   const read = parseSpecReport(text);
@@ -154,6 +159,10 @@ test("a timed-out test names the spec line and the call it still waited on", () 
     { test: "a click", error: "Test timeout of 30000ms exceeded.", where: "agents/config.spec.ts:41", code: 'await page.getByRole("tab", { name: "Memory" }).click();', waiting: "locator.click waiting for getByRole('tab', { name: 'Memory' })" },
     { test: "an expect", error: "Test timeout of 30000ms exceeded.", where: "agents/config.spec.ts:58", code: 'await expect(page.getByRole("heading", { name: "Board" })).toBeVisible({ timeout: 10000 });', waiting: "expect(locator).toBeVisible() failed waiting for getByRole('heading', { name: 'Board' })" },
     { test: "a plain promise", error: "Test timeout of 30000ms exceeded.", where: null, code: null, waiting: undefined },
+    {
+      test: "a finally", error: "Test timeout of 30000ms exceeded.", where: "agents/config.spec.ts:56", code: "await request.patch(`${chatServer}/api/c/${agent.room}`, { data: { archived: true } });",
+      waiting: "no call named: apiRequestContext.patch: Target page, context or browser has been closed came after the timeout, such as cleanup in a finally, and hid the hung call",
+    },
   ]);
   const run = { ...specRun({ ran: 768, failed: [], flaked: ["agents/config.spec.ts"], errors: read.errors }), load: [96, 152, 229] };
   assert.match(specRunReview("ag_agent-factory", run, WAITS, NOW).flagged[0]!.excerpt, /agents\/config\.spec\.ts \(a click: Test timeout of 30000ms exceeded\. at agents\/config\.spec\.ts:41, waiting on locator\.click waiting for getByRole\('tab', \{ name: 'Memory' \}\)\)/);

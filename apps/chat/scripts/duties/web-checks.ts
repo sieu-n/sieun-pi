@@ -174,9 +174,14 @@ export function parseSpecReport(text: string): Measured<SpecFailures> | null {
       const error = result.error ?? result.errors?.[0] ?? {};
       const line = error.message?.split("\n").map(plain).find(Boolean);
       // On a timeout `error` is "Test timeout of 30000ms exceeded." with no place, and `errors` holds a second error from the call that
-      // was in flight, with its spec line (Playwright 1.64, read on 12-06).
-      const placed = [error, ...(result.errors ?? [])].find(one => one.location?.line) ?? error;
-      const waiting = result.status === "timedOut" && placed !== error ? pendingCall(placed) : undefined;
+      // was in flight, with its spec line and the timeout in its text (Playwright 1.64, read on 12-06). When a `finally` makes a call
+      // after the timeout, its "has been closed" error replaces the hung call's, and the report holds no trace of the hung call.
+      const located = [error, ...(result.errors ?? [])].filter(one => one.location?.line);
+      const inFlight = located.find(one => one.message?.includes("Test timeout of"));
+      const placed = inFlight ?? located[0] ?? error;
+      const waiting = result.status !== "timedOut" || placed === error ? undefined
+        : inFlight ? pendingCall(inFlight)
+        : `no call named: ${pendingCall(placed) ?? "the error at this line"} came after the timeout, such as cleanup in a finally, and hid the hung call`;
       errors.push({
         file: spec.file, test: spec.title, error: cut(line ?? `the test ended ${result.status ?? "with no status"}`, 300), ...errorPlace(placed, spec.file),
         ...(waiting ? { waiting: cut(waiting, 300) } : {}), ms: result.duration ?? 0, startedAt: result.startTime ? Date.parse(result.startTime) : null,
