@@ -66,6 +66,28 @@ class DeadRefs(unittest.TestCase):
             main = [c for c in json.loads(out.read_text())["copies"] if c["path"].endswith("/skills/main")]
             self.assertEqual([c["deadRefs"] for c in main], [["references/missing.md"]])
 
+    def test_rule_files_under_metadata_are_listed_and_a_missing_one_is_a_dead_ref(self):
+        with tempfile.TemporaryDirectory() as home:
+            repo = Path(home, "code/app")
+            (repo / ".claude/rules").mkdir(parents=True)
+            (repo / ".claude/rules/app-x.md").write_text("x\n")
+            skill = repo / ".agents/skills/apps/x"
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text("---\nname: x\ndescription: A test.\nmetadata:\n  rules: .claude/rules/app-x.md .claude/rules/gone.md\n---\n\n# x\n")
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], check=True)
+            row = scan_entry_of(skill)
+            self.assertEqual(row["rules"], [".claude/rules/app-x.md", ".claude/rules/gone.md"])
+            self.assertEqual(row["deadRefs"], [".claude/rules/gone.md"])
+
+
+def scan_entry_of(folder: Path) -> dict:
+    spec = importlib.util.spec_from_file_location("skills_inventory", SCANNER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.scan_entry(folder, "us-metal02", "test", [], "repo:app", folder.parent)
+
 
 def long_skill(intro: str) -> str:
     filler = "\n".join(f"{i}. Check item {i} of the release list before you go on." for i in range(1, 160))

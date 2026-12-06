@@ -49,6 +49,8 @@ export type FactCopy = {
   dmi: boolean;
   pythonImport: string | null;
   deadRefs: string[];
+  /** The repo's rule files the skill's owner also owns, repo-relative, from `metadata: rules:` in its SKILL.md. */
+  rules: string[];
   text: string | null;
   /**
    * The `##` sections past the scanner's read length that the file's first part never names (scripts/skills-inventory.py `deep_sections`),
@@ -135,7 +137,7 @@ function parseCopy(raw: Json): FactCopy | null {
     runtimes: strings(raw.runtimes).filter(isRuntime), hash: str(raw.hash), lines: num(raw.lines),
     bytes: num(raw.skillMdBytes) ?? (num(raw.files) === 1 ? num(raw.sizeBytes) : typeof raw.text === "string" ? Buffer.byteLength(raw.text) : null), folderBytes: num(raw.sizeBytes), files: num(raw.files),
     mtime: str(raw.mtime), skillMd: str(raw.skillMd), checkout, dmi: raw.disableModelInvocation === true, pythonImport: str(raw.pythonImport),
-    deadRefs: strings(raw.deadRefs), text: typeof raw.text === "string" ? raw.text : null,
+    deadRefs: strings(raw.deadRefs), rules: strings(raw.rules), text: typeof raw.text === "string" ? raw.text : null,
     deepSections: parseDeepSections(raw.deepSections), lastSha: str(raw.lastSha), asShipped: str(raw.asShipped),
   };
 }

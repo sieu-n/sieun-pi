@@ -47,6 +47,16 @@ export function fileOwner(target: string, rows: readonly SkillOwner[]): FileOwne
   return { kind: "unsure", why: `the skills DB names ${owners.join(" and ")} for it` };
 }
 
+/** The rows a route is matched against: each git skill's folder, and each rule file its SKILL.md names, under the skill's owner. */
+export function ownerRows(rows: Awaited<ReturnType<ChatApp["skillRows"]>>): SkillOwner[] {
+  return rows.flatMap(row => {
+    if (row.source?.kind !== "git" || !row.source.repo || !row.source.path) return [];
+    const { repo } = row.source;
+    const owner = row.owner?.kind === "agent" && row.owner.id ? row.owner.id : "owner";
+    return [row.source.path, ...(row.rules ?? [])].map(path => ({ repo, path, owner }));
+  });
+}
+
 const line = (r: SkillRoute) => `- ${r.target}: ${r.rule}${r.evidence ? ` (${r.evidence})` : ""}`;
 const slug = (agent: string) => agent.replace(/^ag_/, "");
 
@@ -100,12 +110,7 @@ const SEND_WAIT_MS = 20_000;
 
 export function chatDesk(chat: ChatApp): RouteDesk {
   return {
-    owners: async () => {
-      const rows = await chat.skillRows();
-      return rows.flatMap(row => (row.source?.kind === "git" && row.source.repo && row.source.path
-        ? [{ repo: row.source.repo, path: row.source.path, owner: row.owner?.kind === "agent" && row.owner.id ? row.owner.id : "owner" }]
-        : []));
-    },
+    owners: async () => ownerRows(await chat.skillRows()),
     agent: id => chat.agentRow(id),
     send: async (from, input) => {
       try {

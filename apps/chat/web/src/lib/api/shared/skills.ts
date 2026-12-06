@@ -299,6 +299,8 @@ export type SkillEntry = {
   description: string;
   owner: SkillOwner;
   source: SkillSource;
+  /** The repo's rule files, such as `.claude/rules/app-search.md`, that `owner` owns with this skill: `metadata: rules:` in its SKILL.md. */
+  rules: string[];
   installs: SkillInstall[];
   copies: SkillCopy[];
   /** The source text's size against the median of our skills; `ratio` is bytes over the median bytes. */

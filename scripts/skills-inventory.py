@@ -71,6 +71,8 @@ def frontmatter(text: str) -> dict:
             out[key] = value.strip("'\"")
         elif key and line.startswith((" ", "\t")) and key == "description":
             out[key] = (out[key] + " " + line.strip()).strip()
+        elif key == "metadata" and (m := re.match(r"^\s+([A-Za-z_-]+):\s*(.*)$", line)):
+            out[f"metadata.{m.group(1)}"] = m.group(2).strip().strip("'\"")
     return out
 
 
@@ -276,6 +278,9 @@ def scan_entry(path: Path, box: str, how: str, runtimes: list[str], source: str,
     refs = set(REF_RE.findall(text)) if real.is_dir() else set()
     roots = [real, real.parent.parent, *(p for p in real.parent.iterdir() if p.is_dir()), *([Path(last["repo"])] if last else [])] if refs else []
     dead = sorted(ref for ref in refs if not any((r / ref).exists() for r in roots))
+    # The repo's rule files this skill's owner also owns, from `metadata: rules:` in its SKILL.md; a named file that is gone is a dead ref.
+    rules = fm.get("metadata.rules", "").split()
+    dead += sorted(rule for rule in rules if last and not Path(last["repo"], rule).exists())
     row.update({
         "name": fm.get("name") or (path.name if real.is_dir() else path.stem),
         "dirName": path.name,
@@ -291,6 +296,7 @@ def scan_entry(path: Path, box: str, how: str, runtimes: list[str], source: str,
         "mtime": datetime.fromtimestamp(skill_md.stat().st_mtime, timezone.utc).isoformat(),
         "lastChange": last,
         "deadRefs": dead,
+        "rules": rules,
         "deepSections": deep_sections(text) if skill_md.name == "SKILL.md" else None,
         "lastSha": last["sha"] if last else None,
         "text": text if box != "us-metal02" else None,

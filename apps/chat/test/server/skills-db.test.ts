@@ -114,6 +114,14 @@ test("rules: an old clone is stale, a same-text copy under another source merges
   assert.ok(view.thresholds.medianBytes > 0);
 });
 
+test("the rule files a SKILL.md names reach its skill row, and a copy that names none gives an empty list", t => {
+  const { db } = fakeDisk(t, { run: () => [], undo: () => [] });
+  const row = () => db.view(IDLE).skills.find(s => s.name === "deploy-notes");
+  assert.deepEqual(row()?.rules, []);
+  db.ingest(macScan("2026-11-22T01:00:00Z", [{ ...macCopy("/Users/o/.claude/skills/deploy-notes"), rules: [".claude/rules/app-deploy.md"] }]));
+  assert.deepEqual(row()?.rules, [".claude/rules/app-deploy.md"]);
+});
+
 test("install places a link once, a second apply and a rescan change nothing, and undo takes it away again", async t => {
   const { fixture, db, scan, present } = rig(t);
   scan();

@@ -384,7 +384,7 @@ export class SkillsDb {
 
   private storedCopies(): StoredCopy[] {
     return (this.db.prepare("SELECT box, path, skill_key, changed_lines, stale, fact FROM skill_copies ORDER BY box, path").all() as Row[]).map(r => ({
-      box: s(r.box), path: s(r.path), fact: JSON.parse(s(r.fact)) as FactCopy, key: s(r.skill_key), changed: nn(r.changed_lines), stale: r.stale === 1 || r.stale === 1n,
+      box: s(r.box), path: s(r.path), fact: { rules: [], ...(JSON.parse(s(r.fact)) as Partial<FactCopy>) } as FactCopy, key: s(r.skill_key), changed: nn(r.changed_lines), stale: r.stale === 1 || r.stale === 1n,
     }));
   }
 
@@ -942,7 +942,7 @@ export class SkillsDb {
       const found = use.get(skill.name);
       const u = found ? { uses: found.uses, sessions: found.sessions, lastUse: found.lastUse, byKind: found.byKind, nameUses: found.nameUses } : { uses: 0, sessions: 0, lastUse: null, byKind: {}, nameUses: 0 };
       return {
-        id: skill.id, name: skill.name, description: canon?.description ?? own[0]?.description ?? "", owner: skill.owner, source: skill.source,
+        id: skill.id, name: skill.name, description: canon?.description ?? own[0]?.description ?? "", owner: skill.owner, source: skill.source, rules: canon?.rules ?? [],
         installs: (installsOf.get(skill.id) ?? []).map(i => ({ id: i.id, box: i.box, path: i.path, mode: i.mode, runtimes: i.runtimes, agent: i.agent, state: st.states.get(i.id)! })),
         copies: own.map(copyView),
         size: { lines: canon?.lines ?? null, bytes: canon?.bytes ?? null, ratio: canon?.bytes != null && limits.medianBytes ? Math.round((canon.bytes / limits.medianBytes) * 100) / 100 : null },
@@ -1115,7 +1115,7 @@ export class SkillsDb {
       box: i.box, path: i.path, realPath: i.mode === "link" ? source?.realPath ?? i.target : i.path, linkTarget: i.mode === "link" ? i.target : null, exists: true, name,
       description: source?.description ?? "", source: "sw-install", root: dirname(i.path), how: "sw skills install", runtimes: i.runtimes, hash: source?.hash ?? null,
       lines: source?.lines ?? null, bytes: source?.bytes ?? null, folderBytes: source?.folderBytes ?? null, files: source?.files ?? null, mtime: now(), skillMd: i.mode === "link" ? source?.skillMd ?? null : `${i.path}/SKILL.md`,
-      checkout: null, dmi: source?.dmi ?? false, pythonImport: source?.pythonImport ?? null, deadRefs: [], text: null,
+      checkout: null, dmi: source?.dmi ?? false, pythonImport: source?.pythonImport ?? null, deadRefs: [], rules: source?.rules ?? [], text: null,
     };
     this.insertStored({ box: i.box, path: i.path, fact, key: i.skillId, changed: 0, stale: false });
     if (i.mode === "copy") this.db.prepare("UPDATE skill_installs SET applied_hash = ?, source_hash = ? WHERE id = ?").run(source?.hash ?? null, source?.hash ?? null, i.id);

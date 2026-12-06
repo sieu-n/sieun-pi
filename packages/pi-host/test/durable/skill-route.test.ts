@@ -7,7 +7,7 @@
  */
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { fileOwner, handRoutes, type RouteDesk, type SkillOwner } from "../../src/durable/skill-route.ts";
+import { fileOwner, handRoutes, ownerRows, type RouteDesk, type SkillOwner } from "../../src/durable/skill-route.ts";
 
 const ROWS: SkillOwner[] = [
   { repo: "sieun-pi", path: "skills/wiki", owner: "ag_agent-factory" },
@@ -30,6 +30,16 @@ test("fileOwner reads the owner of the file a route names, in the forms refines 
   assert.deepEqual(agent("config/AGENTS.md"), { kind: "none" });
   assert.deepEqual(agent("auto-sns-agent AGENTS.md (Python tests section)"), { kind: "none" });
   assert.equal(agent("the frontend-implementation skill").kind, "unsure", "two repos with different owners and no repo named");
+});
+
+test("a rule file a skill row names belongs to that skill's owner, and two owners of one rule file are unsure", () => {
+  const search = { owner: { kind: "agent", id: "ag_search-product-misc" }, source: { kind: "git", repo: "auto-sns-agent", path: ".agents/skills/apps/search" }, rules: [".claude/rules/app-search.md", ".claude/rules/search-pages.md"] };
+  const rows = ownerRows([search, { owner: { kind: "owner" }, source: { kind: "git", repo: "auto-sns-agent", path: ".agents/skills/repo/verify" } }]);
+  assert.deepEqual(fileOwner("auto-sns-agent .claude/rules/search-pages.md (the page rule)", rows), { kind: "agent", agent: "ag_search-product-misc" });
+  assert.deepEqual(fileOwner("auto-sns-agent .agents/skills/apps/search/SKILL.md", rows), { kind: "agent", agent: "ag_search-product-misc" });
+  assert.deepEqual(fileOwner("auto-sns-agent .claude/rules/app-crawler-v3.md", rows), { kind: "none" }, "a rule file no skill names has no agent owner");
+  const portal = { owner: { kind: "agent", id: "ag_api-portal" }, source: { kind: "git", repo: "auto-sns-agent", path: ".agents/skills/apps/api-portal" }, rules: [".claude/rules/search-pages.md"] };
+  assert.equal(fileOwner("auto-sns-agent .claude/rules/search-pages.md", ownerRows([search, portal])).kind, "unsure");
 });
 
 /** A desk that records each send and answers from `answers`, by the target thread. */

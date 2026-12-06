@@ -113,17 +113,18 @@ export class ChatApp {
   }
 
   /** Each skill row of the skills DB with its owner and source (`GET /api/skills`, apps/chat skills-db.ts), the fields a skill route reads. */
-  async skillRows(signal?: AbortSignal): Promise<{ owner?: { kind?: string; id?: string }; source?: { kind?: string; repo?: string; path?: string } }[]> {
+  async skillRows(signal?: AbortSignal): Promise<{ owner?: { kind?: string; id?: string }; source?: { kind?: string; repo?: string; path?: string }; rules?: string[] }[]> {
     const body = await this.call<{ skills?: unknown }>("GET", "/api/skills", undefined, signal);
     if (!Array.isArray(body?.skills)) throw new Error("GET /api/skills answered no skills list");
     return (body.skills as unknown[]).flatMap(raw => {
-      const row = raw as { owner?: unknown; source?: unknown } | null;
+      const row = raw as { owner?: unknown; source?: unknown; rules?: unknown } | null;
       if (!row || typeof row !== "object") return [];
       const owner = row.owner as { kind?: unknown; id?: unknown } | undefined;
       const source = row.source as { kind?: unknown; repo?: unknown; path?: unknown } | undefined;
       return [{
         ...(owner && typeof owner.kind === "string" ? { owner: { kind: owner.kind, ...(typeof owner.id === "string" ? { id: owner.id } : {}) } } : {}),
         ...(source && typeof source.kind === "string" ? { source: { kind: source.kind, ...(typeof source.repo === "string" ? { repo: source.repo } : {}), ...(typeof source.path === "string" ? { path: source.path } : {}) } } : {}),
+        ...(Array.isArray(row.rules) ? { rules: row.rules.filter((rule): rule is string => typeof rule === "string") } : {}),
       }];
     });
   }
