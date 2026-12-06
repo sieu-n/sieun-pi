@@ -71,16 +71,25 @@ test("send-check.ts --serve answers each line in order with its id and exits aft
   assert.equal(lines[3].error !== undefined, true);
 });
 
-test("send-check.ts --serve-socket judges for many processes in each one's environment, a second judge on the path exits, and it leaves after its idle time", async () => {
+test("send-check.ts --serve-socket judges for many processes in each one's environment, and a second judge on the path exits", async (t) => {
   const { spawn } = await import("node:child_process");
   const { createConnection } = await import("node:net");
   const { existsSync, readFileSync } = await import("node:fs");
   const check = join(import.meta.dirname, "..", "packages", "sieun-rules", "src", "send-check.ts");
   const path = join(root, "judge.sock");
-  const start = () => spawn(process.execPath, [check, "--serve-socket", path, "1500"], { stdio: "ignore", env: process.env });
+  const start = () => spawn(process.execPath, [check, "--serve-socket", path], { stdio: "ignore", env: process.env });
   const judge = start();
-  const exited = new Promise((resolve) => judge.on("exit", (code) => resolve(code)));
-  for (let i = 0; i < 200 && !existsSync(path); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+  t.after(() => judge.kill());
+  let gone = false;
+  const exited = new Promise((resolve) => judge.on("exit", (code) => { gone = true; resolve(code); }));
+  const answers = () => new Promise((resolve) => {
+    const probe = createConnection(path, () => { probe.destroy(); resolve(true); });
+    probe.on("error", () => resolve(false));
+  });
+  while (!(await answers())) {
+    assert.equal(gone, false, "the judge left before it listened");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
   const second = start();
   assert.equal(await new Promise((resolve) => second.on("exit", resolve)), 0, "a second judge on a path that answers exits at once");
   const ask = (session, text) => new Promise((resolve, reject) => {
@@ -101,6 +110,17 @@ test("send-check.ts --serve-socket judges for many processes in each one's envir
   assert.deepEqual(logged.map((line) => [line.decision, line.layer]), [["refused", "kernel"]]);
   assert.match(JSON.stringify(logged[0]), new RegExp(a));
   assert.equal(existsSync(join(root, `sends-${b}.jsonl`)), false, "the other process's check wrote nothing to this log");
-  assert.equal(await exited, 0);
-  assert.equal(existsSync(path), false, "the judge removes its socket when it leaves");
+  judge.kill();
+  assert.equal(await exited, null);
+});
+
+test("a --serve-socket judge with no check for its idle time removes its socket and leaves", async () => {
+  const { existsSync } = await import("node:fs");
+  const { serveSocket } = await import("../packages/sieun-rules/src/send-check.ts");
+  const path = join(root, "idle.sock");
+  let leave;
+  const left = new Promise((resolve) => { leave = resolve; });
+  assert.equal(await serveSocket(path, 50, () => leave(existsSync(path))), true);
+  assert.equal(existsSync(path), true, "it listens on its path");
+  assert.equal(await left, false, "the judge removes its socket when it leaves");
 });
