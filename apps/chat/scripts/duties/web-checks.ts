@@ -43,9 +43,10 @@ export interface TypeErrors { errors: number; warnings: number; lines: string[] 
 /**
  * One failed test as the run saw it: the first line of its error, the spec line it stopped at (`where`, file:line) with that line's code,
  * how long it ran and when it started, in ms after the run's first test. `run` says which run failed it: the folder run of every spec, or
- * the file's run alone.
+ * the file's run alone. `waiting` is the call a timed-out test still waited on, such as "locator.click waiting for getByRole('button')",
+ * and is left out when the report names none.
  */
-export interface TestError { run: "folder" | "alone"; file: string; test: string; error: string; where: string | null; code: string | null; ms: number; start: number }
+export interface TestError { run: "folder" | "alone"; file: string; test: string; error: string; where: string | null; code: string | null; waiting?: string; ms: number; start: number }
 /**
  * The spec files with a failed test, each with the titles of those tests, and how many tests ran. `flaked` names the files of `failed` in a
  * folder run that passed when they ran alone; `specFailures` sets it, and a single report leaves it out. `errors` holds each failed test's
@@ -124,12 +125,25 @@ interface ReportError { message?: string; location?: { file?: string; line?: num
 interface ReportResult { status?: string; duration?: number; startTime?: string; error?: ReportError; errors?: ReportError[] }
 interface ReportSuite { specs?: { title: string; file: string; tests?: { status?: string; results?: ReportResult[] }[] }[]; suites?: ReportSuite[] }
 
-/** The spec line an error stopped at, as file:line under test/, and its code from the error's snippet, the line Playwright marks with ">". */
+/**
+ * The spec line an error stopped at, as file:line under test/, and its code, the line Playwright marks with ">" in the error's snippet or,
+ * in `errors[]`, which has no snippet field, in its message.
+ */
 function errorPlace(error: ReportError, file: string): { where: string | null; code: string | null } {
   const line = error.location?.line;
   const at = error.location?.file?.split("/test/").pop() ?? file;
-  const marked = (error.snippet ?? "").split("\n").map(plain).find(text => text.startsWith(">"));
+  const marked = (error.snippet ?? error.message ?? "").split("\n").map(plain).find(text => text.startsWith(">"));
   return { where: line ? `${at}:${line}` : null, code: marked ? marked.replace(/^>\s*\d+\s*\|\s*/, "") : null };
+}
+/**
+ * The call a timed-out test waited on, from the error Playwright adds for it next to "Test timeout of 30000ms exceeded.": its first line
+ * without "Error: " and the timeout, and the last "waiting for" line of its call log, such as "locator.click waiting for getByRole('button')".
+ */
+function pendingCall(error: ReportError): string | undefined {
+  const lines = (error.message ?? "").split("\n").map(plain);
+  const call = lines[0]?.replace(/^Error: /, "").replace(/:? ?Test timeout of \d+ms exceeded\.$/, "");
+  const waitingFor = lines.filter(text => text.startsWith("- waiting for ")).pop()?.slice(2);
+  return [call, waitingFor].filter(Boolean).join(" ") || undefined;
 }
 /**
  * Reads Playwright's JSON report. A test counts as failed when its status is `unexpected`, which is what makes a run exit 1; a `flaky` one
@@ -159,9 +173,13 @@ export function parseSpecReport(text: string): Measured<SpecFailures> | null {
       if (!result) continue;
       const error = result.error ?? result.errors?.[0] ?? {};
       const line = error.message?.split("\n").map(plain).find(Boolean);
+      // On a timeout `error` is "Test timeout of 30000ms exceeded." with no place, and `errors` holds a second error from the call that
+      // was in flight, with its spec line (Playwright 1.64, read on 12-06).
+      const placed = [error, ...(result.errors ?? [])].find(one => one.location?.line) ?? error;
+      const waiting = result.status === "timedOut" && placed !== error ? pendingCall(placed) : undefined;
       errors.push({
-        file: spec.file, test: spec.title, error: cut(line ?? `the test ended ${result.status ?? "with no status"}`, 300), ...errorPlace(error, spec.file),
-        ms: result.duration ?? 0, startedAt: result.startTime ? Date.parse(result.startTime) : null,
+        file: spec.file, test: spec.title, error: cut(line ?? `the test ended ${result.status ?? "with no status"}`, 300), ...errorPlace(placed, spec.file),
+        ...(waiting ? { waiting: cut(waiting, 300) } : {}), ms: result.duration ?? 0, startedAt: result.startTime ? Date.parse(result.startTime) : null,
       });
     }
     suite.suites?.forEach(walk);
@@ -249,7 +267,7 @@ export function specRunReview(agentId: string, run: Measured<SpecRun>, state: Sp
     const firstError = (file: string) => specs.errors?.find(error => error.run === "folder" && error.file === file);
     const names = flaked.slice(0, QUOTED).map(file => {
       const error = firstError(file);
-      return error ? `${file} (${cut(error.test, 120)}: ${cut(error.error, 160)}${error.where ? ` at ${error.where}` : ""})` : file;
+      return error ? `${file} (${cut(error.test, 120)}: ${cut(error.error, 160)}${error.where ? ` at ${error.where}` : ""}${error.waiting ? `, waiting on ${cut(error.waiting, 160)}` : ""})` : file;
     }).join("; ");
     const range = run.load?.length ? ` The box's 1-minute load during the run went from ${Math.min(...run.load)} to ${Math.max(...run.load)}.` : "";
     flagged.push({

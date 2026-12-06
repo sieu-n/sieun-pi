@@ -125,6 +125,40 @@ test("spec files red alone in the last daily run read red with one item that nam
   assert.deepEqual([clean.lights.map(one => one.color), clean.flagged], [["green"], []]);
 });
 
+// The shape of Playwright 1.64's JSON report for a test that timed out, cut from a run of a throwaway spec on 12-06: `error` and
+// `errors[0]` are the timeout with no place, and `errors[1]` is the call in flight, with its spec line in `location` and its code in the
+// message, as `errors[]` has no snippet field. A test stuck on a plain promise has no second error.
+test("a timed-out test names the spec line and the call it still waited on", () => {
+  const at = "/home/sieun/.local/share/sieun-pi-apps-chat/release-fcec3eb/apps/chat/test/agents/config.spec.ts";
+  const timeout = "\u001b[31mTest timeout of 30000ms exceeded.\u001b[39m";
+  const timedOut = (title: string, startTime: string, ...inFlight: object[]) => ({ title, file: "agents/config.spec.ts", tests: [{ status: "unexpected", results: [{
+    status: "timedOut", duration: 30_040, startTime, error: { message: timeout, stack: timeout }, errors: [{ message: timeout }, ...inFlight],
+  }] }] });
+  const text = JSON.stringify({
+    stats: { expected: 0, unexpected: 3, flaky: 0 }, errors: [],
+    suites: [{ title: "agents/config.spec.ts", specs: [
+      timedOut("a click", "2026-12-06T11:02:15.040Z", {
+        location: { file: at, column: 52, line: 41 },
+        message: `Error: locator.click: Test timeout of 30000ms exceeded.\nCall log:\n\u001b[2m  - waiting for getByRole('tab', { name: 'Memory' })\u001b[22m\n\n\n  40 |   await page.goto("/agents/vent");\n> 41 |   await page.getByRole("tab", { name: "Memory" }).click();\n     |                                                    ^\n  42 | });\n    at ${at}:41:52`,
+      }),
+      timedOut("an expect", "2026-12-06T11:02:00.000Z", {
+        location: { file: at, column: 62, line: 58 },
+        message: `Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoBeVisible\u001b[2m(\u001b[22m\u001b[2m)\u001b[22m failed\n\nLocator: getByRole('heading', { name: 'Board' })\nExpected: visible\nError: element(s) not found\n\nCall log:\n\u001b[2m  - Expect "toBeVisible" getByRole('heading', { name: 'Board' }) with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByRole('heading', { name: 'Board' })\u001b[22m\n\u001b[2m  - Test timeout of 30000ms exceeded.\u001b[22m\n\n\n  57 |   await page.goto("/agents/vent");\n> 58 |   await expect(page.getByRole("heading", { name: "Board" })).toBeVisible({ timeout: 10000 });\n     |                                                              ^\n  59 | });\n    at ${at}:58:62`,
+      }),
+      timedOut("a plain promise", "2026-12-06T11:03:00.000Z"),
+    ] }],
+  });
+  const read = parseSpecReport(text);
+  assert.ok(read && !("notMeasured" in read));
+  assert.deepEqual(read.errors?.map(({ test, error, where, code, waiting }) => ({ test, error, where, code, waiting })), [
+    { test: "a click", error: "Test timeout of 30000ms exceeded.", where: "agents/config.spec.ts:41", code: 'await page.getByRole("tab", { name: "Memory" }).click();', waiting: "locator.click waiting for getByRole('tab', { name: 'Memory' })" },
+    { test: "an expect", error: "Test timeout of 30000ms exceeded.", where: "agents/config.spec.ts:58", code: 'await expect(page.getByRole("heading", { name: "Board" })).toBeVisible({ timeout: 10000 });', waiting: "expect(locator).toBeVisible() failed waiting for getByRole('heading', { name: 'Board' })" },
+    { test: "a plain promise", error: "Test timeout of 30000ms exceeded.", where: null, code: null, waiting: undefined },
+  ]);
+  const run = { ...specRun({ ran: 768, failed: [], flaked: ["agents/config.spec.ts"], errors: read.errors }), load: [96, 152, 229] };
+  assert.match(specRunReview("ag_agent-factory", run, WAITS, NOW).flagged[0]!.excerpt, /agents\/config\.spec\.ts \(a click: Test timeout of 30000ms exceeded\. at agents\/config\.spec\.ts:41, waiting on locator\.click waiting for getByRole\('tab', \{ name: 'Memory' \}\)\)/);
+});
+
 test("a file that failed only in the full run is named with its first error and the box's load over the run", () => {
   const error = { run: "folder" as const, file: "channel/drafts.spec.ts", test: "a half-written message marks its room", error: "Error: expect(locator).toBeVisible() failed", where: "channel/drafts.spec.ts:41", code: null, ms: 7_700, start: 60_000 };
   const run = { ...specRun({ ran: 768, failed: [], flaked: ["channel/drafts.spec.ts"], errors: [error] }), load: [12, 60, 34] };
