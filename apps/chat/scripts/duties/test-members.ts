@@ -4,10 +4,11 @@
  * the box Clerk gc deletes a +clerk_test member with no flag 2 h after it was made. On 12-06 at 07:07 KST the gc had deleted fable auditor's
  * and Search product's members, so fable auditor's signed-in look of the dev portal measured nothing (p603).
  *
- * The members are read from Clerk by their +clerk_test address (`readTestUsers`), never from a typed list. A member is an agent's own when
- * its address is the agent's name or id in lower case and dashes. `testMembers` flags an own member with no flag, and a member a past run
- * saw with the flag that is now gone or lost the flag (`remembered`, kept in d7's STATE_FILE), so a deleted member stays visible after
- * Clerk forgets it. A Clerk read that fails flags nothing and says so, and the counts read null.
+ * The members are read from Clerk by their +clerk_test address (`readTestUsers`), never from a typed list. The guide flags a member that
+ * lasts in the step that makes it, so a member with no flag is a one-run throwaway the gc may take, and is no item (Search product's
+ * search-product-misc, 12-06). d7's STATE_FILE stores every member a run saw with the flag (`remembered`), and `testMembers` flags a stored
+ * member that is now gone from Clerk or has lost the flag. A member is named with its agent when its address is the agent's name or id in
+ * lower case and dashes. Before the first stored run, and when Clerk cannot be read, it flags nothing and reads not measured.
  */
 
 /** Local Vent's clerk-dev on the chat host, as the e2e-fixtures caller the skill names; Vent lists only +clerk_test users to it. */
@@ -21,9 +22,9 @@ export interface MemberFlag { kind: string; sig: string; item: string; excerpt: 
 export interface MemberRead {
   flagged: MemberFlag[];
   /** null when Clerk was not read. */
-  counts: { test_members_own: number | null; test_members_lost: number | null };
-  /** Every member with the flag now, by address: the next run's `remembered`. */
-  remember: Record<string, string>;
+  counts: { test_members_stored: number | null; test_members_lost: number | null };
+  /** Every member with the flag now, by address: the next run's `remembered`; what was stored when Clerk was not read. */
+  remember: Record<string, string> | undefined;
 }
 
 /** An agent's name or id in lower case and dashes, as the skill builds its member's address. */
@@ -37,37 +38,30 @@ export function ownerOf<A extends { id: string; name: string }>(email: string, a
   return agents.find(agent => memberSlug(agent.name) === local || memberSlug(agent.id) === local);
 }
 
-const FIX = "make it by agent-auth's \"Your own workspace\" step 1 and run `node scripts/dev/search-clean-world/keep-org.mjs <user id>` in the app repo";
+const FIX = "if it should last, make it again by agent-auth's \"Your own workspace\" step 1 and run `node scripts/dev/search-clean-world/keep-org.mjs <user id>` in the app repo";
 
 /**
  * The flagged items and counts. `users` is null when Clerk could not be read (`unread` says why). `remembered` maps each member a past
- * run saw with the flag to its user id. An item names the member's agent when the address is its own, else the member alone, and counts
- * as one off the pattern either way.
+ * run saw with the flag to its user id, and is undefined before the first stored run. An item names the member's agent when the address
+ * is its own, else the member alone, and counts as one off the pattern either way.
  */
-export function testMembers(agents: readonly { id: string; name: string }[], users: readonly TestUser[] | null, remembered: Readonly<Record<string, string>>, unread = ""): MemberRead {
-  if (!users) {
-    return { flagged: [{ kind: "test_members_unread", sig: "test-members/unread", item: "test-members", excerpt: `agents' own Clerk test members not measured: ${unread || "Clerk did not answer"}` }],
-      counts: { test_members_own: null, test_members_lost: null }, remember: { ...remembered } };
+export function testMembers(agents: readonly { id: string; name: string }[], users: readonly TestUser[] | null, remembered: Readonly<Record<string, string>> | undefined, unread = ""): MemberRead {
+  const remember = users ? Object.fromEntries(users.filter(user => user.kept).map(user => [user.email.toLowerCase(), user.id])) : remembered && { ...remembered };
+  if (!users || !remembered) {
+    const why = !users ? unread || "Clerk did not answer" : "no run has stored the flagged members yet; this run stores them";
+    return { flagged: [{ kind: "test_members_unread", sig: "test-members/unread", item: "test-members", excerpt: `agents' own Clerk test members not measured: ${why}` }],
+      counts: { test_members_stored: null, test_members_lost: null }, remember };
   }
   const byEmail = new Map(users.map(user => [user.email.toLowerCase(), user]));
   const flagged: MemberFlag[] = [];
-  const lost = (email: string, why: string) => {
-    const agent = ownerOf(email, agents);
-    flagged.push({ kind: "test_member_lost", sig: `test-member/${email}`, item: agent?.id ?? `member:${email}`, excerpt: `${agent ? `${agent.name}: its own test member` : "test member"} ${email} ${why}; ${FIX}` });
-  };
-  let own = 0;
-  for (const user of users) {
-    if (!ownerOf(user.email, agents)) continue;
-    own += 1;
-    if (!user.kept) lost(user.email.toLowerCase(), `(${user.id}) has no virevKept flag, so the box Clerk gc deletes it once it is 2 h old`);
-  }
   for (const [email, id] of Object.entries(remembered)) {
     const now = byEmail.get(email);
-    if (!now) lost(email, `(${id}) carried virevKept in an earlier run and is gone from Clerk now`);
-    else if (!now.kept && !ownerOf(email, agents)) lost(email, `(${now.id}) carried virevKept in an earlier run and lost it`);
+    if (now?.kept) continue;
+    const agent = ownerOf(email, agents);
+    const why = now ? `(${now.id}) carried virevKept in an earlier run and lost it` : `(${id}) carried virevKept in an earlier run and is gone from Clerk now`;
+    flagged.push({ kind: "test_member_lost", sig: `test-member/${email}`, item: agent?.id ?? `member:${email}`, excerpt: `${agent ? `${agent.name}: its own test member` : "test member"} ${email} ${why}; ${FIX}` });
   }
-  const remember = Object.fromEntries(users.filter(user => user.kept).map(user => [user.email.toLowerCase(), user.id]));
-  return { flagged, counts: { test_members_own: own, test_members_lost: new Set(flagged.map(flag => flag.sig)).size }, remember };
+  return { flagged, counts: { test_members_stored: Object.keys(remembered).length, test_members_lost: flagged.length }, remember };
 }
 
 /** Every +clerk_test user local Vent's clerk-dev lists, with its primary address and flag. Throws when Vent does not answer. */

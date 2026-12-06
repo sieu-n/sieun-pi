@@ -24,8 +24,8 @@
  *    An agent is off it too while a core wiki leftover its Area review handed it still stands a review later (wiki-leftovers.ts
  *    `leftoversKept`), by the owner's c283 (#dev-api-portal p101, mx9cf0s5): "make sure each agent has a duty setup to tidy up (“dreaming”)
  *    their relevant wiki files".
- *    An agent is off it too while its own Clerk test member, `<agent>+clerk_test@konti.bot`, has no virevKept flag or was deleted after a
- *    run saw it kept (test-members.ts `testMembers`, read from Clerk through local Vent, p603); an unread Clerk says not measured.
+ *    An agent is off it too while a Clerk test member a past run stored with its virevKept flag, such as its own
+ *    `<agent>+clerk_test@konti.bot`, is gone or lost the flag (test-members.ts `testMembers`, read from Clerk through local Vent, p603).
  * 2. Open steps nobody moves or holds for the owner (`agentBoards`), by his rule in #sw-factory-build p205 (11-24, msg mwtu5kfz: "all
  *    board items should be either user-bottlenecked or actively being worked on"). It reads each agent's `GET /api/agents/:id/steps`,
  *    which counts by the same rule as the check-in (server/check-in-job.ts `checkInPrecheck`): a step is moved while its own job is at
@@ -668,7 +668,7 @@ if (isMain(import.meta.url)) {
     const state = (stateFile ? readJson<{ seen?: Record<string, number>; testMembers?: Record<string, string> }>(stateFile) : undefined) ?? {};
     let unread = "";
     const users = await readTestUsers().catch((error: unknown) => { unread = error instanceof Error ? error.message : String(error); return null; });
-    const members = testMembers(agents, users, state.testMembers ?? {}, unread);
+    const members = testMembers(agents, users, state.testMembers, unread);
     const pattern = agentPattern(reads, readAreas(areasFile), now, sorted, (agent, row, since) => agent.home && row.duty.helper ? helperCommits(row.duty.helper, agent.home, since) : null, members.flagged);
     const boards = agentBoards(reads);
     // Every agent that is not archived keeps its folder, an away one too; GET /api/agents lists no test agent.
