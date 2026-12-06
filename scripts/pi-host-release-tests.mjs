@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The tests of a pi-host release, for scripts/install-pi-host-box.mjs: the pi-host test files that changed since the release before or
+ * The tests of a pi-host release, for scripts/install-pi-host-box.mjs: the pi-host and pi-rlm node test files that changed since the release before or
  * that import or name a file that did (scripts/release-checks.mjs), and the pi-rlm Python test files the range reaches (`pythonTests`),
  * which ship in the same release and which no other check runs. They stop no install, since a check that holds a release over 10 min
  * does not gate (owner rule c108): on 11-29 on us-metal02, at a load of 180 to 390, the suite's 99 files were not done after 13 min at 16
@@ -14,7 +14,7 @@
  *   systemd-run --user --unit=pi-host-tests-named --collect --same-dir -E PATH -E HOME sh -c 'node scripts/pi-host-release-tests.mjs \
  *     --release "$(readlink -f ~/.local/share/pi-host/current)" --before ~/.local/share/pi-host/release-<sha7> \
  *     --tests packages/pi-host/test/durable/comm.test.ts > ~/work/<job>/named.log 2>&1'
- * --tests takes pi-rlm's Python test files too, such as packages/pi-rlm/python/test/test_bash.py. A named run writes its reds to
+ * --tests takes pi-rlm's node and Python test files too, such as packages/pi-rlm/test/relay-epipe.test.ts and packages/pi-rlm/python/test/test_bash.py. A named run writes its reds to
  * test-reds-named-<pid>-<time>.json beside its journal, so two named runs never share a file; on 12-06 two runs on release-8531cc7 shared
  * the release's one test-reds-named.json and the second overwrote the first (p614). Its journal line still clears each named file that
  * passes from the review's red light. --journal <file> names the journal instead of the live ~/work/pi-host-release-tests/last.jsonl,
@@ -39,12 +39,21 @@ import { parseArgs } from "node:util";
 import { baseOf, changedIn, changedTests, checkTests, liveLine, namedTestRun, NODE_TESTS, parsers, rangeOf, recordTestReds } from "./release-checks.mjs";
 
 const ROOTS = ["packages", "legacy/prime/user-history/src", "apps/chat/server", "components/prime-relay"];
-const TEST = /^packages\/pi-host\/test\/.+\.test\.ts$/;
+const TEST = /^packages\/(?:pi-host|pi-rlm)\/test\/.+\.test\.ts$/;
 const PYTHON = "packages/pi-rlm/python";
 const PYTHON_ENV = ["PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "VIRTUAL_ENV"];
 const RULES = "packages/sieun-rules";
 const ROOT_TEST = /^(?:[\w.-]+\.test\.mjs|test_\w+\.py)$/;
-const NAMED = /^packages\/pi-host\/test\/.+\.test\.ts$|^packages\/pi-rlm\/python\/test\/test_\w+\.py$|^packages\/sieun-rules\/test\/[^/]+\.test\.ts$|^tests\/(?:[\w.-]+\.test\.mjs|test_\w+\.py)$/;
+const NAMED = /^packages\/(?:pi-host|pi-rlm)\/test\/.+\.test\.ts$|^packages\/pi-rlm\/python\/test\/test_\w+\.py$|^packages\/sieun-rules\/test\/[^/]+\.test\.ts$|^tests\/(?:[\w.-]+\.test\.mjs|test_\w+\.py)$/;
+
+/**
+ * The node test files of pi-host and pi-rlm that the range `from`..`to` reaches, as paths from packages/pi-host: each that changed, imports
+ * a changed file or names it. pi-rlm's kernel, children and bus ship in each pi-host release, and before 12-06 the stage picked pi-host's
+ * own tests only, so release-2ea2c45 ran no pi-rlm test, relay-epipe.test.ts among them, though its range changed core/kernel.ts.
+ */
+export function nodeTests(repo, tree, from, to) {
+  return changedTests(repo, tree, ".", from, to, ROOTS, TEST).map(test => relative("packages/pi-host", test));
+}
 
 /**
  * The pi-rlm Python test files that the range `from`..`to` reaches, as paths from packages/pi-host: a changed test file, each test file
@@ -176,7 +185,7 @@ function changedTestRun(repo, tree, before, sha, root, named, hold) {
   if (named) return namedTestRun(common, named, "packages/pi-host", NAMED, sha);
   const from = baseOf(repo, beforeSha, sha);
   const range = rangeOf(from, sha);
-  const tests = [...changedTests(repo, tree, ".", from, sha, ROOTS, TEST).map(test => relative("packages/pi-host", test)), ...pythonTests(repo, tree, from, sha), ...rulesTests(repo, tree, from, sha)];
+  const tests = [...nodeTests(repo, tree, from, sha), ...pythonTests(repo, tree, from, sha), ...rulesTests(repo, tree, from, sha)];
   return { ...common, name: `pi-host tests of the files changed in ${range}`, tests, range };
 }
 

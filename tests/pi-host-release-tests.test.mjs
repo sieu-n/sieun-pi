@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { holdRun, pythonTests, rulesTests, testEnv } from "../scripts/pi-host-release-tests.mjs";
+import { holdRun, nodeTests, pythonTests, rulesTests, testEnv } from "../scripts/pi-host-release-tests.mjs";
 import { liveLine } from "../scripts/release-checks.mjs";
 
 const dirs = [];
@@ -46,6 +46,23 @@ test("a range picks a changed Python test file, the test files that import it or
   assert.deepEqual(pythonTests(dir, dir, other, src), all);
   assert.deepEqual(pythonTests(dir, dir, src, lock), all);
   assert.deepEqual(pythonTests(dir, dir, null, lock), []);
+});
+
+test("a range picks the pi-host and pi-rlm node test files that changed or import a changed file", () => {
+  const { dir, commit } = repo();
+  const RLM = "packages/pi-rlm";
+  const first = commit({ [`${RLM}/src/core/kernel.ts`]: "export const k = 1;\n", [`${RLM}/test/helpers.ts`]: "export const h = 1;\n",
+    [`${RLM}/test/relay.test.ts`]: 'import "../src/core/kernel.ts";\n', [`${RLM}/test/bus/inbox.test.ts`]: 'import "../helpers.ts";\n',
+    "packages/pi-host/src/x.ts": "export const x = 1;\n", "packages/pi-host/test/durable/x.test.ts": 'import "../../src/x.ts";\n' }, "first");
+  const kernel = commit({ [`${RLM}/src/core/kernel.ts`]: "export const k = 2;\n" }, "kernel.ts changes");
+  const helper = commit({ [`${RLM}/test/helpers.ts`]: "export const h = 2;\n" }, "a pi-rlm test helper changes");
+  const own = commit({ [`${RLM}/test/relay.test.ts`]: 'import "../src/core/kernel.ts";\n// two\n' }, "relay.test.ts changes");
+  const host = commit({ "packages/pi-host/src/x.ts": "export const x = 2;\n" }, "pi-host only");
+  assert.deepEqual(nodeTests(dir, dir, first, kernel), ["../pi-rlm/test/relay.test.ts"]);
+  assert.deepEqual(nodeTests(dir, dir, kernel, helper), ["../pi-rlm/test/bus/inbox.test.ts"]);
+  assert.deepEqual(nodeTests(dir, dir, helper, own), ["../pi-rlm/test/relay.test.ts"]);
+  assert.deepEqual(nodeTests(dir, dir, own, host), ["test/durable/x.test.ts"]);
+  assert.deepEqual(nodeTests(dir, dir, null, host), []);
 });
 
 test("a range picks every sieun-rules test file on a change under packages/sieun-rules, and a changed one with the files in tests/ that import it", () => {
