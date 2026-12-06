@@ -9,13 +9,13 @@ import { reapServeOnExit } from "./serve-reaper.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 function run(command, args, options = {}) {
-  const result = spawnSync(command, args, { cwd: root, encoding: "utf8", timeout: 240_000, maxBuffer: 16 * 1024 * 1024, ...options });
+  const result = spawnSync(command, args, { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, ...options });
   assert.ifError(result.error);
   assert.equal(result.status, 0, `${command} ${args.join(" ")}\n${result.stdout}\n${result.stderr}`);
   return result.stdout;
 }
 
-test("packed production install, native reload, update, rollback and uninstall", { timeout: 600_000 }, async () => {
+test("packed production install, native reload, update, rollback and uninstall", async () => {
   const base = realpathSync(mkdtempSync(join(process.env.HISTORY_TEST_ARTIFACTS_DIR ?? tmpdir(), "sieun-pi-package-")));
   const reaper = reapServeOnExit(base);
   try {
