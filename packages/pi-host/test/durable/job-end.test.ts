@@ -66,9 +66,10 @@ test("rlm.delete_subagent deletes the child's own scratch folder and the trees i
   await until("the child's notice", async () => (await entriesOf(harness)).some(e => JSON.stringify(e.model ?? "").includes("child-exited")));
   const own = `${id}-${child.id}`;
   const sibling = `${id}-${child.id + 100}`;
-  tree(own, sibling, "worker-rig");
+  // The record's folder is born first: a job's end keeps a recorded tree born before its session folder (job-leftovers.ts keepReason).
   record(artifactDirOf(file, id, child.id), [join(scratch, "worker-rig")]);
   record(artifactDirOf(file, id, child.id + 100), [join(scratch, sibling)]);
+  tree(own, sibling, "worker-rig");
   await (await root.submit({ type: "input", content: "delete" }, context)).wait(context);
   const out = results(await entriesOf(harness));
   await harness.close(context);
