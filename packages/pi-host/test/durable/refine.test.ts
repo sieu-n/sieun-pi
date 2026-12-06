@@ -96,8 +96,11 @@ function model(messages: Message[]): ReturnType<typeof say> {
   const at = messages.findLastIndex(m => m.role === "user");
   const text = at < 0 ? "" : textOf(messages[at]!.content as never);
   if (text.startsWith("<trigger>")) {
+    // seo's reviewer finds nothing new after its first refine. Each yes plans the same edits again, and on 12-06 a second refine, after
+    // the [skill-route] turn, recorded only its routes, since keyword_list was there, and sent its own route beside the held one.
+    const again = text.includes("agent seo") && reviewed.some(r => r.includes("agent seo"));
     reviewed.push(text);
-    return fauxAssistantMessage([fauxText(JSON.stringify({ shouldRefine: true, rationale: "The owner gave a release rule." }))]);
+    return fauxAssistantMessage([fauxText(JSON.stringify({ shouldRefine: !again, rationale: "The owner gave a release rule." }))]);
   }
   if (text.startsWith("<current_harness_state>")) {
     planned.push(text);
@@ -283,7 +286,7 @@ test("in an agent's thread, a general standard goes to the owner of its file, he
     assert.match(held!.text, /\n- sieun-pi skills\/sw-factory\/SKILL\.md: Never paste raw JSON in a post \(p9\)\. \(the owner's second message\)$/);
     const store = readState(join(folder, "harness"), "local");
     assert.equal(store.entries.memory.keyword_list.content, "seo targets the 40 keywords in keywords.csv.");
-    assert.deepEqual(store.refinements.at(-1).changes, ["create memory:keyword_list", "route sieun-pi skills/sw-factory/SKILL.md", "route config/AGENTS.md"]);
+    assert.deepEqual(store.refinements.map(r => r.changes), [["create memory:keyword_list", "route sieun-pi skills/sw-factory/SKILL.md", "route config/AGENTS.md"]]);
     const plan = planned.findLast(p => p.includes("agent seo's memory"))!;
     assert.match(plan, /Route a general standard to a skill, never to a memory or a prompt note/);
     assert.match(plan, /return a general standard as a skillRoutes item instead of an entry/);
