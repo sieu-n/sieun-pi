@@ -1,6 +1,6 @@
 /**
  * The wiki write path: str_replace edits and full-content creates, each logged as a SQLite revision with a unified diff.
- * The EDITABLE gate lives in the route; this module confines paths to content/, rejects @code/ and allows page extensions only.
+ * The EDITABLE gate lives in the route; this module confines paths to content/, rejects @code/ and writes page extensions only; a move, delete or restore takes any file.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { constants as fsConstants, copyFileSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -790,8 +790,10 @@ function trashPath(rel: string): string {
 	return path.join(getContentRoot(), '.wiki', 'trash', rel);
 }
 
-/** The guards every delete, move and restore shares with a write: session folders open, the log and archive/ untouched. */
+/** The guards every delete, move and restore shares with a write: session folders open, the log and archive/ untouched, the engine's own store out of reach. */
 async function assertRemovable(rel: string): Promise<void> {
+	// Hard limit, data integrity: .wiki/ holds wiki.db and the trash, which only the engine changes.
+	if (rel === '.wiki' || rel.startsWith('.wiki/')) throw new WriteError(403, '.wiki/ is the engine\'s own store: its files cannot be deleted, moved or restored');
 	if (isSessionPath(rel)) await assertSessionWorkspaceWritable(rel);
 	if (rel.startsWith('archive/')) throw new WriteError(403, 'archive/ is frozen: archived pages are not editable');
 	if (rel === 'index.html') throw new WriteError(403, 'the home page cannot be deleted or moved');
@@ -802,13 +804,16 @@ const gatedFile = (rel: string) => rel.endsWith('.html') && (isCuratedPath(rel) 
 /** Log a revision and change the file in one step, as writeLogged does, for a delete or a restore. */
 async function removeOrRestoreLogged(input: {
 	rel: string;
-	before: string;
-	after: string;
+	/** A page's text, or a Buffer for a file the revision log keeps no diff of, such as an image. */
+	before: string | Buffer;
+	after: string | Buffer;
 	author?: string;
 	summary: string;
 	baseVersion: number | null;
 	change: { write: () => void; restore: () => void };
 }): Promise<number> {
+	const text = (side: string | Buffer) => (typeof side === 'string' ? side : '');
+	const [before, after] = [text(input.before), text(input.after)];
 	const version = addRevision(
 		{
 			path: input.rel,
@@ -816,8 +821,10 @@ async function removeOrRestoreLogged(input: {
 			summary: input.summary,
 			baseVersion: input.baseVersion,
 			contentHash: createHash('sha1').update(input.after).digest('hex'),
-			diff: unifiedDiff(input.before, input.after, input.rel),
-			...changeStats(input.before, input.after),
+			diff: before === after ? '' : unifiedDiff(before, after, input.rel),
+			...changeStats(before, after),
+			bytesBefore: Buffer.byteLength(input.before),
+			bytesAfter: Buffer.byteLength(input.after),
 		},
 		input.change,
 	);
@@ -826,36 +833,73 @@ async function removeOrRestoreLogged(input: {
 }
 
 /**
- * Delete a page. Its bytes go to the trash first, so POST /api/agent/restore brings it back as it was, and the revision log records the
- * delete with the whole page in its diff. A stale baseVersion answers 409, a missing page 404.
+ * Delete a page or any other file under the content root, such as an image or a .csv. Its bytes go to the trash first, so POST
+ * /api/agent/restore brings it back as it was, and the revision log records the delete by its author, with the whole text in its diff
+ * for a text file and the byte count for any other. A file that is no HTML page is refused with 409 and `pages` while a current page
+ * still names it in a form a move would repoint (stillNames), and a page in archive/ or a closed session that names it only adds a
+ * warning, since no write can change it. An HTML page keeps no such check, because a link to a deleted page is a dead link the page
+ * lint reports. A stale baseVersion answers 409, a missing file 404, a folder 400.
+ * Why: until 2026-12-06 the delete took only page extensions, so devops guy removed 19 .csv files on disk with no revision, and API
+ * portal parked 16 images in a notes/dupes/ folder.
  */
-export function deletePage(input: { rawPath: string; author?: string; summary?: string; baseVersion?: number | null }): Promise<{ path: string; version: number; deleted: true }> {
+export function deletePage(input: {
+	rawPath: string;
+	author?: string;
+	summary?: string;
+	baseVersion?: number | null;
+}): Promise<{ path: string; version: number; deleted: true; warnings?: string[] }> {
 	return withPageLock(input.rawPath, async () => {
-		const { rel, full } = resolveWritePath(input.rawPath);
+		const { rel, full } = resolveContentPath(input.rawPath);
 		await assertRemovable(rel);
-		const before = await readForEdit(rel);
-		if (before === null) throw new WriteError(404, `page not found: ${rel}`);
+		const bytes = await readFileBytes({ rel, full }, 'delete');
 		if (input.baseVersion !== undefined && input.baseVersion !== null && currentVersion(rel) !== input.baseVersion)
 			throw new WriteError(409, `stale: baseVersion ${input.baseVersion} != current ${currentVersion(rel)}`);
+		const naming = /\.html?$/i.test(rel) ? { current: [], frozen: [] } : await pagesStillNaming(rel);
+		if (naming.current.length)
+			throw new WriteError(
+				409,
+				`${naming.current.join(', ')} still name${naming.current.length === 1 ? 's' : ''} ${rel}. Remove that reference, or move the file, and delete again`,
+				{ pages: naming.current },
+			);
+		const before = WRITABLE.test(rel) ? bytes.toString('utf8') : bytes;
 		const trash = trashPath(rel);
 		mkdirSync(path.dirname(trash), { recursive: true });
 		const version = await removeOrRestoreLogged({
 			rel,
 			before,
-			after: '',
+			after: typeof before === 'string' ? '' : Buffer.alloc(0),
 			author: input.author,
 			summary: input.summary ?? 'deleted',
 			baseVersion: input.baseVersion ?? null,
 			change: {
 				write: () => {
-					writeFileSync(trash, before, 'utf8');
+					writeFileSync(trash, bytes);
 					rmSync(full);
 				},
-				restore: () => writePageFile(full, before, gatedFile(rel)),
+				restore: () => putBack(full, bytes, gatedFile(rel)),
 			},
 		});
-		return { path: rel, version, deleted: true };
+		const warnings = naming.frozen.map((page) => `${page} still names ${rel}, and its folder is frozen, so that link now opens nothing`);
+		return { path: rel, version, deleted: true, ...(warnings.length ? { warnings } : {}) };
 	});
+}
+
+/** Write a deleted file's bytes back at `full`; a gated page lands read-only as writePageFile puts it. */
+function putBack(full: string, bytes: Buffer, gated: boolean): void {
+	if (gated) writePageFile(full, bytes.toString('utf8'), true);
+	else writeFileSync(full, bytes);
+}
+
+/** The pages that still name the file `rel` (stillNames): the current ones a write may change, and the frozen ones in archive/ or a closed session. */
+async function pagesStillNaming(rel: string): Promise<{ current: string[]; frozen: string[] }> {
+	const current: string[] = [];
+	const frozen: string[] = [];
+	for (const source of pagesNaming(await getWikiIndex(), rel, rel)) {
+		const content = await readForEdit(source);
+		if (content === null || !stillNames(content, source, rel)) continue;
+		((await relinkable(source)) ? current : frozen).push(source);
+	}
+	return { current, frozen };
 }
 
 /**
@@ -901,30 +945,31 @@ export async function deleteSession(input: { rawPath: string; author?: string })
 	});
 }
 
-/** Bring back the page a delete put in the trash, as it was. 404 when the trash holds no copy, 409 when a page took the path since. */
+/** Bring back the page or file a delete put in the trash, with the same bytes. 404 when the trash holds no copy, 409 when a file took the path since. */
 export function restorePage(input: { rawPath: string; author?: string }): Promise<{ path: string; version: number; restored: true }> {
 	return withPageLock(input.rawPath, async () => {
-		const { rel, full } = resolveWritePath(input.rawPath);
+		const { rel, full } = resolveContentPath(input.rawPath);
 		await assertRemovable(rel);
 		const trash = trashPath(rel);
-		let content: string;
+		let bytes: Buffer;
 		try {
-			content = await readFile(trash, 'utf8');
+			bytes = await readFile(trash);
 		} catch {
 			throw new WriteError(404, `no deleted copy of ${rel} to restore`);
 		}
-		if ((await readForEdit(rel)) !== null) throw new WriteError(409, `${rel} exists again; move or delete it before restoring`);
+		if (await stat(full).then(() => true, () => false)) throw new WriteError(409, `${rel} exists again; move or delete it before restoring`);
 		await mkdir(path.dirname(full), { recursive: true });
+		const after = WRITABLE.test(rel) ? bytes.toString('utf8') : bytes;
 		const version = await removeOrRestoreLogged({
 			rel,
-			before: '',
-			after: content,
+			before: typeof after === 'string' ? '' : Buffer.alloc(0),
+			after,
 			author: input.author,
 			summary: 'restored',
 			baseVersion: null,
 			change: {
 				write: () => {
-					writePageFile(full, content, gatedFile(rel));
+					putBack(full, bytes, gatedFile(rel));
 					rmSync(trash, { force: true });
 				},
 				restore: () => rmSync(full, { force: true }),
@@ -1282,14 +1327,14 @@ async function undoFileMove(
 	return failed;
 }
 
-/** The bytes of the file to move: 404 when it is missing, 400 for a folder. */
-async function readFileBytes(file: { rel: string; full: string }): Promise<Buffer> {
+/** The bytes of the file to move or delete: 404 when it is missing, 400 for a folder. */
+async function readFileBytes(file: { rel: string; full: string }, verb = 'move'): Promise<Buffer> {
 	try {
 		return await readFile(file.full);
 	} catch (error) {
 		const code = (error as { code?: string }).code;
 		if (code === 'ENOENT') throw new WriteError(404, `file not found: ${file.rel}`);
-		if (code === 'EISDIR') throw new WriteError(400, `${file.rel} is a folder; move each file in it`);
+		if (code === 'EISDIR') throw new WriteError(400, `${file.rel} is a folder; ${verb} each file in it`);
 		throw error;
 	}
 }

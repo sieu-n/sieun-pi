@@ -87,7 +87,7 @@ Open `references/module.md` when a call answers something this list does not exp
 
 `wiki.search(q, agent=None, sessions=False, app=, kind=, status=)` and `wiki.read(path, section=, lines=)` cover most lookups.
 Every result row carries `description`, `created`, `updated`, `views`, `edits`, `kind` and `status`, so triage from the row before you open the page.
-Open `references/http-api.md` for grep, find, tree, context-pack and the freshness calls, for a count over the curated pages, for a page or folder delete and restore, and for every call from a script or another tool.
+Open `references/http-api.md` for grep, find, tree, context-pack and the freshness calls, for a count over the curated pages, for a file or folder delete and restore, and for every call from a script or another tool.
 
 ## Reference map
 

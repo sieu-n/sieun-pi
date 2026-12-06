@@ -543,14 +543,19 @@ const API = {
 		},
 		DELETE: {
 			doc: doc(
-				'Delete a page (query path, author, baseVersion); its bytes go to the trash, so POST /api/agent/restore brings it back, and a revision records the delete. 404 missing page, 409 stale baseVersion, 403 session log/closed session/archive/@code/home page',
-				{ parameters: [q('path', 'page path', true), q('author', 'who deletes'), q('baseVersion', 'the version the deleter read')] },
+				'The one way to remove a file: a page, an image, a .csv or any other file under the content root (query path, author, summary, baseVersion). Its bytes go to the trash, so POST /api/agent/restore brings it back, and a revision records the delete. 409 with `pages` while a current page still names a file that is no HTML page, 409 stale baseVersion, 404 missing file, 403 session log/closed session/archive/@code/.wiki/home page',
+				{ parameters: [q('path', 'file path', true), q('author', 'who deletes'), q('summary', 'why it goes'), q('baseVersion', 'the version the deleter read')] },
 			),
 			run: write('delete failed', async (c) => {
 				const rawPath = param(c, 'path');
-				if (!rawPath) return fail('need ?path=<page>', 400);
+				if (!rawPath) return fail('need ?path=<file>', 400);
 				const baseVersion = param(c, 'baseVersion');
-				const result = await deletePage({ rawPath, author: optional(c, 'author'), ...(baseVersion ? { baseVersion: Number(baseVersion) } : {}) });
+				const result = await deletePage({
+					rawPath,
+					author: optional(c, 'author'),
+					summary: optional(c, 'summary'),
+					...(baseVersion ? { baseVersion: Number(baseVersion) } : {}),
+				});
 				return json({ ...result, revisionLogged: store.storeStatus().ok });
 			}),
 		},
@@ -771,7 +776,7 @@ const API = {
 	},
 	restore: {
 		POST: {
-			doc: doc('Restore a deleted page from the trash, as it was. 404 no deleted copy, 409 the path holds a page again', {
+			doc: doc('Restore a deleted page or file from the trash, with the same bytes. 404 no deleted copy, 409 the path holds a file again', {
 				requestBody: body(['path'], { path: str, author: str }),
 			}),
 			run: write('restore failed', async (c) => {

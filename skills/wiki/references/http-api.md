@@ -1,6 +1,6 @@
 # The wiki over HTTP
 
-Open this file for a call from a script or another tool, for a query verb the module does not wrap, and for a page or folder delete.
+Open this file for a call from a script or another tool, for a query verb the module does not wrap, and for a file or folder delete.
 From a kernel, the `wiki` module in `SKILL.md` makes the page reads and writes for you.
 
 ## Where the wiki runs
@@ -20,7 +20,9 @@ Agents on every box, the Mac too, read and write pages only through the API, bec
    `/wiki/api/agent/find?glob=apps/**` lists the pages under a path glob, and `/wiki/api/agent/grep?pattern=<regex>&glob=apps/**&context=0` returns one row per matching line with its page `path`.
    A count over the curated pages asks each of `apps/**`, `domains/**`, `projects/**` and `experiments/**`, because the content root's `sessions/` held 95 GB on 11-04 and the global-rules guard refuses a walk of the whole root.
 6. Old links and calls on the engine's old tailnet port (`/page/<path>`, `/raw/<path>`, `/api/agent/*`) still answer, because the engine puts `/wiki` in front of a path that lacks it, but every new link and call uses `:5184/wiki/`.
-7. `DELETE /wiki/api/agent/page?path=<page>` moves a page to the trash and `POST /wiki/api/agent/restore` with `{path}` brings it back. A closed session or job folder takes no page delete, so `DELETE /wiki/api/agent/sessions?id=<folder>&author=<who>` moves the whole folder to the trash, for a folder a test run left behind.
+7. `DELETE /wiki/api/agent/page?path=<file>&author=<who>&summary=<why>` is the one way to remove a file, whether a page, an image or a data file such as a `.csv`. It moves the bytes to the trash and logs a revision, and `POST /wiki/api/agent/restore` with `{path, author}` brings back the same bytes.
+   A file that is no HTML page answers 409 with `pages` while a current page still names it in any form a move repoints, so remove that reference first. A file removed on disk or parked in a folder of its own leaves no revision, so never do either.
+   A closed session or job folder takes no file delete, so `DELETE /wiki/api/agent/sessions?id=<folder>&author=<who>` moves the whole folder to the trash, for a folder a test run left behind.
 8. `POST /wiki/api/agent/move` with JSON `{path, to, author}` is the one way to move a file, whether a page, an image or a data file such as a `.csv`, and a copy written at the new path with the old one deleted is never a move.
    A page's old path keeps a redirect, and for any other file the same call repoints every current page that names it, such as a tag's `src="/raw/<path>"` or a meta `sources` entry, or answers 409 with the pages it cannot repoint.
    After the rewrite the call reads those pages again, and when one still names the old path it puts every page and the file back and answers 409 with that page.

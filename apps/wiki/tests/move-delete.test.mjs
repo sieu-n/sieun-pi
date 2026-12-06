@@ -1,5 +1,5 @@
 /**
- * A page can be deleted and restored as it was, and moved to a new path that the old path redirects to, with a move back that undoes it
+ * A page or any other file, such as an image or a .csv, can be deleted and restored as it was, and moved to a new path that the old path redirects to, with a move back that undoes it
  * (wiki-write.ts deletePage, restorePage, movePage). A move passes the checks a create at the new path passes. A closed session folder can be deleted whole (deleteSession). A move rebases the page's own relative links and repoints the links of other pages. The calls run in a child node over a content root the test builds, like
  * identical-write.test.mjs.
  */
@@ -24,7 +24,7 @@ for (const [verb, input] of JSON.parse(script)) {
 		const r = await write[verb](input);
 		const relinkLog = (r.relinked ?? []).map((p) => ({ path: p, author: listRevisions(p)[0]?.author, summary: listRevisions(p)[0]?.summary }));
 		const history = (p) => listRevisions(p).map((rev) => rev.summary);
-		out.push({ ok: true, ...r, revisions: listRevisions(input.rawPath).length, relinkLog, fromHistory: history(input.rawPath), toHistory: input.to ? history(input.to) : [] });
+		out.push({ ok: true, ...r, revisions: listRevisions(input.rawPath).length, log: listRevisions(input.rawPath).map(({ diff, ...rev }) => rev), relinkLog, fromHistory: history(input.rawPath), toHistory: input.to ? history(input.to) : [] });
 	} catch (error) {
 		out.push({ ok: false, status: error.status, message: error.message, extra: error.extra });
 	}
@@ -397,4 +397,74 @@ test('a path in a citation note is repointed, and a CSS url() with a /raw/ URL r
 	assert.equal(answers[1].status, 409, answers[1].message);
 	assert.deepEqual(answers[1].extra.pages, ['notes/style.html']);
 	assert.equal(file('notes/style.html'), STYLE);
+});
+
+test('an image and a .csv are deleted into the trash and restored with the same bytes, each step a revision by its author', (t) => {
+	// Until 2026-12-06 the delete answered 400 for a file that is no page, so 19 .csv files left a wiki on disk with no revision.
+	const files = { 'index.html': page('Home', ''), 'exp/chart.png': PNG, 'exp/data.csv': CSV };
+	const once = run(t, files, [
+		['deletePage', { rawPath: 'exp/chart.png', author: 'tidier', summary: 'unused chart' }],
+		['restorePage', { rawPath: 'exp/chart.png', author: 'tidier' }],
+		['deletePage', { rawPath: 'exp/data.csv', author: 'tidier' }],
+		['restorePage', { rawPath: 'exp/data.csv', author: 'tidier' }],
+	]);
+	for (const answer of once.answers) assert.equal(answer.ok, true, answer.message);
+	assert.deepEqual(once.bytes('exp/chart.png'), PNG);
+	assert.equal(once.file('exp/data.csv'), CSV);
+	assert.equal(once.file('.wiki/trash/exp/chart.png'), null, 'a restore empties the trash copy');
+	assert.deepEqual(
+		once.answers[1].log.map((rev) => [rev.author, rev.summary, rev.bytesBefore, rev.bytesAfter]),
+		[
+			['tidier', 'restored', 0, PNG.length],
+			['tidier', 'unused chart', PNG.length, 0],
+		],
+	);
+	assert.deepEqual(once.answers[3].log.map((rev) => rev.summary), ['restored', 'deleted']);
+
+	const twice = run(t, files, [
+		['deletePage', { rawPath: 'exp/chart.png', author: 'tidier' }],
+		['restorePage', { rawPath: 'exp/chart.png', author: 'tidier' }],
+		['deletePage', { rawPath: 'exp/chart.png', author: 'tidier' }],
+		['deletePage', { rawPath: 'exp', author: 'tidier' }],
+		['deletePage', { rawPath: '.wiki/trash/exp/chart.png', author: 'tidier' }],
+	]);
+	assert.equal(twice.answers[2].ok, true, twice.answers[2].message);
+	assert.equal(twice.bytes('exp/chart.png'), null);
+	assert.deepEqual(twice.bytes('.wiki/trash/exp/chart.png'), PNG, 'the trash holds the deleted bytes');
+	assert.equal(twice.answers[2].revisions, 3);
+	assert.equal(twice.answers[3].status, 400, 'a folder is no file to delete');
+	assert.equal(twice.answers[4].status, 403, 'the engine store under .wiki/ takes no delete');
+	assert.deepEqual(twice.bytes('.wiki/trash/exp/chart.png'), PNG);
+});
+
+test('a file a current page still names answers 409 with that page, and a file only an archived page names is deleted with a warning', (t) => {
+	const TABLE = page('Table', '<p>Views per creator.</p><wiki-table src="data.csv"></wiki-table>');
+	const CITE = page('Cite', '<p>Run 6.<wiki-cite src="/raw/ev/run.txt" note="the run log"></wiki-cite></p>');
+	const files = {
+		'index.html': page('Home', ''),
+		'exp/table.html': TABLE,
+		'exp/data.csv': CSV,
+		'notes/cite.html': CITE,
+		'ev/run.txt': 'run 6\n',
+		'exp/chart.png': PNG,
+		'archive/old.html': page('Old', '<p><img src="../exp/chart.png"></p>'),
+	};
+	const { answers, file, bytes } = run(t, files, [
+		['deletePage', { rawPath: 'exp/data.csv', author: 'tidier' }],
+		['deletePage', { rawPath: 'ev/run.txt', author: 'tidier' }],
+		['deletePage', { rawPath: 'exp/chart.png', author: 'tidier' }],
+		['deletePage', { rawPath: 'exp/table.html', author: 'tidier' }],
+		['deletePage', { rawPath: 'exp/data.csv', author: 'tidier' }],
+	]);
+	assert.equal(answers[0].status, 409, answers[0].message);
+	assert.deepEqual(answers[0].extra.pages, ['exp/table.html']);
+	assert.equal(answers[1].status, 409, answers[1].message);
+	assert.deepEqual(answers[1].extra.pages, ['notes/cite.html']);
+	assert.equal(file('ev/run.txt'), 'run 6\n', 'a refused delete leaves the file');
+	assert.equal(answers[2].ok, true, answers[2].message);
+	assert.deepEqual(answers[2].warnings, ['archive/old.html still names exp/chart.png, and its folder is frozen, so that link now opens nothing']);
+	assert.equal(bytes('exp/chart.png'), null);
+	assert.equal(answers[3].ok, true, 'a page delete keeps no naming check');
+	assert.equal(answers[4].ok, true, 'once the page that named it is gone, the file deletes');
+	assert.equal(file('exp/data.csv'), null);
 });
