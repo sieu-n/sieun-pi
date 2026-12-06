@@ -48,20 +48,23 @@ test("a range picks a changed Python test file, the test files that import it or
   assert.deepEqual(pythonTests(dir, dir, null, lock), []);
 });
 
-test("a range picks the pi-host and pi-rlm node test files that changed or import a changed file", () => {
+test("a range picks the pi-host, pi-rlm and pi-harness node test files that changed or import a changed file", () => {
   const { dir, commit } = repo();
   const RLM = "packages/pi-rlm";
   const first = commit({ [`${RLM}/src/core/kernel.ts`]: "export const k = 1;\n", [`${RLM}/test/helpers.ts`]: "export const h = 1;\n",
     [`${RLM}/test/relay.test.ts`]: 'import "../src/core/kernel.ts";\n', [`${RLM}/test/bus/inbox.test.ts`]: 'import "../helpers.ts";\n',
-    "packages/pi-host/src/x.ts": "export const x = 1;\n", "packages/pi-host/test/durable/x.test.ts": 'import "../../src/x.ts";\n' }, "first");
+    "packages/pi-host/src/x.ts": "export const x = 1;\n", "packages/pi-host/test/durable/x.test.ts": 'import "../../src/x.ts";\n',
+    "packages/pi-harness/src/core/store.ts": "export const s = 1;\n", "packages/pi-harness/test/store.test.ts": 'import "../src/core/store.ts";\n' }, "first");
   const kernel = commit({ [`${RLM}/src/core/kernel.ts`]: "export const k = 2;\n" }, "kernel.ts changes");
   const helper = commit({ [`${RLM}/test/helpers.ts`]: "export const h = 2;\n" }, "a pi-rlm test helper changes");
   const own = commit({ [`${RLM}/test/relay.test.ts`]: 'import "../src/core/kernel.ts";\n// two\n' }, "relay.test.ts changes");
   const host = commit({ "packages/pi-host/src/x.ts": "export const x = 2;\n" }, "pi-host only");
+  const harness = commit({ "packages/pi-harness/src/core/store.ts": "export const s = 2;\n" }, "store.ts changes");
   assert.deepEqual(nodeTests(dir, dir, first, kernel), ["../pi-rlm/test/relay.test.ts"]);
   assert.deepEqual(nodeTests(dir, dir, kernel, helper), ["../pi-rlm/test/bus/inbox.test.ts"]);
   assert.deepEqual(nodeTests(dir, dir, helper, own), ["../pi-rlm/test/relay.test.ts"]);
   assert.deepEqual(nodeTests(dir, dir, own, host), ["test/durable/x.test.ts"]);
+  assert.deepEqual(nodeTests(dir, dir, host, harness), ["../pi-harness/test/store.test.ts"]);
   assert.deepEqual(nodeTests(dir, dir, null, host), []);
 });
 
@@ -209,7 +212,7 @@ test("a range that changes packages/sieun-rules runs the files in tests/ from th
   assert.equal(git("status", "--porcelain", "--untracked-files=all").split("\n").filter(line => !/release\.json|test-reds\.json/.test(line)).join(""), "", "the run writes nothing else into the tree");
 });
 
-test("--tests refuses a path that is no pi-host, pi-rlm or sieun-rules test file", () => {
+test("--tests refuses a path that is no pi-host, pi-rlm, pi-harness or sieun-rules test file", () => {
   const ran = spawnSync(process.execPath, [...IMPORTS, SCRIPT.pathname, "--release", tmpdir(), "--before", tmpdir(), "--tests", `${PY}/src/rlm/bash.py`], { encoding: "utf8" });
   assert.match(ran.stderr, /--tests takes repo paths of test files/);
 });
