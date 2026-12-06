@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
-import { Duties } from "../src/chat-duty-run.ts";
+import { Duties, type DutyHost } from "../src/chat-duty-run.ts";
 import type { DutyStore } from "../src/chat-duty-store.ts";
 import { everyOutsideTakeover, inTakeover, TAKEOVER_QUIET_MS, takingOver, tookOver } from "../src/takeover-quiet.ts";
 
@@ -27,7 +27,8 @@ test("the duty scan's timer skips its turns inside the take-over", async t => {
   let scans = 0;
   const store = { chats: async () => { scans++; return []; }, runs: async () => [] } as unknown as DutyStore;
   takingOver();
-  const duties = new Duties(store, { isChat: async () => false, tickMs: 10 });
+  const jobs = { chat: async () => null, working: async () => false, retire: async () => {}, start: async () => null } as unknown as DutyHost["jobs"];
+  const duties = new Duties(store, { isChat: async () => false, tickMs: 10, jobs });
   t.after(() => { duties.close(); tookOver(performance.now() - TAKEOVER_QUIET_MS); });
   await sleep(60);
   assert.equal(scans, 0);
