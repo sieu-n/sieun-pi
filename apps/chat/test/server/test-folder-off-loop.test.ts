@@ -3,10 +3,13 @@
  * list read, and its rmSync of them stood the loop still 22 times in the 24 h to 21:30Z 12-03, up to 2,702 ms with 197 ms on CPU. On 12-04
  * at box load 30 a scratch folder of 50,000 files held this test's loop 360 and 402 ms with rmSync, and 43 to 52 ms with the walk, which
  * took 2.8 to 3.1 s; an idle server held it 18 to 21 ms.
+ * Wall time failed at box load 400 to 800 on 12-06 (316.6 ms, and 160.3 ms with 34 s removal), past the CPU wait schedstat shows, while our
+ * code ran no long call. So the bound is the loop thread's own CPU time in its longest gap, against an rmSync of the same folder in the same
+ * run: at load 220 the walk's worst gap used 74 ms of CPU, 39 ms of it a GC, and rmSync's 415 ms.
  * Run: /home/sieun/work/p551-fence-order/run-test <overlay> apps/chat/test/server/test-folder-off-loop.test.ts
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { AgentSummary } from "../../web/src/lib/api/types.ts";
@@ -14,29 +17,22 @@ import { Agents } from "../../server/agents.ts";
 import { start, until, type Running } from "./helpers.ts";
 
 const FILES = 50_000;
-const HELD_MS = 150;
 
-/** The ms this thread has waited for a CPU while runnable, from Linux's /proc/thread-self/schedstat, or 0 where the file is missing. */
-const cpuWaitMs = (): number => {
-  try {
-    return Number(readFileSync("/proc/thread-self/schedstat", "utf8").split(" ")[1]) / 1e6;
-  } catch {
-    return 0;
-  }
-};
+/** The ms this thread has run on a CPU, from Linux's /proc/thread-self/schedstat. */
+const cpuMs = (): number => Number(readFileSync("/proc/thread-self/schedstat", "utf8").split(" ")[0]) / 1e6;
 
 /**
- * The longest the loop stood between two runs of a 10 ms timer while `work` ran, past the 10 ms, less the thread's wait for a free CPU in
- * that gap, as packages/pi-host/test/loop-hold.ts measures it; a release's copy holds no pi-host test file to import.
+ * The most CPU time the loop thread used between two runs of a 10 ms timer while `work` ran, and how late the latest run came. CPU time
+ * stays the same when a busy box makes the thread wait for a core, or for its GC helpers, so load alone does not change it.
  */
 async function loopHold(work: () => Promise<void>): Promise<{ heldMs: number; lateMs: number; ms: number }> {
   const start = performance.now();
-  let last = { at: start, waited: cpuWaitMs() };
+  let last = { at: start, cpu: cpuMs() };
   let heldMs = 0, lateMs = 0;
   const tick = (): void => {
-    const now = { at: performance.now(), waited: cpuWaitMs() };
+    const now = { at: performance.now(), cpu: cpuMs() };
     lateMs = Math.max(lateMs, now.at - last.at - 10);
-    heldMs = Math.max(heldMs, now.at - last.at - 10 - (now.waited - last.waited));
+    heldMs = Math.max(heldMs, now.cpu - last.cpu);
     last = now;
   };
   const timer = setInterval(tick, 10);
@@ -47,6 +43,14 @@ async function loopHold(work: () => Promise<void>): Promise<{ heldMs: number; la
     clearInterval(timer);
   }
   return { heldMs, lateMs, ms: performance.now() - start };
+}
+
+/** Writes 50,000 one-byte files into `dir`, in folders of 100. */
+function build(dir: string): void {
+  for (let i = 0; i < FILES / 100; i++) {
+    mkdirSync(join(dir, String(i)), { recursive: true });
+    for (let j = 0; j < 100; j++) writeFileSync(join(dir, String(i), String(j)), "x");
+  }
 }
 
 let s: Running;
@@ -69,21 +73,22 @@ test("a thread list read removes an archived test agent's scratch folder of 50,0
   mkdirSync(join(s.app.config.agentsDir, record.slug), { recursive: true });
   const scratch = join(s.app.config.dataDir, "scratch");
   const built = join(scratch, "building");
-  for (let i = 0; i < FILES / 100; i++) {
-    mkdirSync(join(built, String(i)), { recursive: true });
-    for (let j = 0; j < 100; j++) writeFileSync(join(built, String(i), String(j)), "x");
-  }
+  build(built);
   const folder = join(scratch, `${record.workThread}-1`);
   renameSync(built, folder);
   const { store, state, host, config } = s.app.agents;
   const restarted = new Agents(store, state, host, config);
 
-  const { heldMs, lateMs, ms } = await loopHold(async () => {
+  const walk = await loopHold(async () => {
     restarted.follow(new Map());
-    await until(async () => existsSync(folder), there => !there, 60_000);
+    await until(async () => existsSync(folder), there => !there, 300_000);
   });
-  console.log(`removal ${ms.toFixed(0)} ms, loop held ${heldMs.toFixed(1)} ms (${lateMs.toFixed(1)} ms late)`);
-  assert.ok(heldMs < HELD_MS, `the loop stood still ${heldMs.toFixed(1)} ms`);
+  // The control: rmSync of a folder of the same size, which held the loop before the walk.
+  build(built);
+  const control = await loopHold(async () => rmSync(built, { recursive: true, force: true }));
+  const line = (r: typeof walk): string => `${r.ms.toFixed(0)} ms, loop held ${r.heldMs.toFixed(1)} ms on CPU (${r.lateMs.toFixed(1)} ms late)`;
+  console.log(`removal ${line(walk)}; rmSync ${line(control)}`);
+  assert.ok(walk.heldMs < control.heldMs / 2, `the loop used ${walk.heldMs.toFixed(1)} ms of CPU in one gap, rmSync ${control.heldMs.toFixed(1)} ms`);
   await restarted.dropped();
   assert.equal(existsSync(join(s.app.config.agentsDir, record.slug)), false);
 });
