@@ -52,6 +52,11 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  *    `starter-bonus-missed-<orgId>` must reach $5, and an org whose starter_bonus completed later got the offer. It reads Convex
  *    apiPortalCredits and leaves out the same house orgs. On 12-04 org_3MzrmFrk claimed the offer, then paid a custom $1 and got $1, and
  *    org_3JokpTzE did the same on 09-25; both got $4 by hand (convex-run 47465756374, 47467638829) and auto-sns-agent 7c924b939 fixes the cause.
+ * 6. ledger_charge_rows_stuck: charge rows (a charge_usd other than 0) that prod's or staging's Convex ledger outbox could not put in the
+ *    ledger: rows the ledger refused for good, which wait in ledgerOutboxRejected until convex-run sends them again with
+ *    ledger/outbox:resendRejected, and rows the outbox holds (ledgerOutbox `held`) because the ledger answered 422 for a field it does not
+ *    know yet, which land by themselves once the crawler that adds the field serves. On 12-06 auto-sns-agent 30a7554a6 put `fault` on rows
+ *    that only crawler 5cdf00ff5 takes, and before the outbox held such a batch a refused one, charges too, went to ledgerOutboxRejected with no alert.
  * The ledger is the ClickHouse table product.usage_events on both tiers (estate_ch_prod, estate_ch_stg), since promote 74 moved prod's
  * usage database into product on 2026-11-25.
  * A gateway call's charge row comes from api-portal (producer api-portal) and a crawl job or dataset charge from Convex's ledgerOutbox
@@ -60,8 +65,8 @@ import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
  * The targets (METRICS) are all <= 0, because a mismatch is money the customer should not pay or a call the portal gave away, and the
  * gateway's own rule since 10-18 is that both never happen.
  * A source that failed makes the metrics it feeds read missValue() and adds a source_error flag.
- * The card's lights (`billingLights`) are the five counts in the order above, each at 0. A count whose source failed (missValue) or that
- * read 0 calls, probes or orgs reads amber "not measured", and a probe count of 0 with a probe the run could not judge is amber too. The duty's definition is portal-billing.duty.json beside this file.
+ * The card's lights (`billingLights`) are the six counts in the order above, each at 0. A count whose source failed (missValue) or that
+ * read 0 calls, probes or orgs reads amber "not measured" (ledger_charge_rows_stuck has no such count, since an empty outbox is the normal case), and a probe count of 0 with a probe the run could not judge is amber too. The duty's definition is portal-billing.duty.json beside this file.
  * Both 24 h counts give `lastEventAt`, the epoch ms of the newest call they count (a served-free call's start, a charge-on-error row's
  * creation, an unbilled read's time), and none when the count is 0. On 10-20 a 24 h count still read prod's fail-open rate check calls
  * after the fix, so a count no new call raised now reads quiet and a fresh one reads live.
@@ -74,6 +79,7 @@ export const METRICS: readonly DutyMetric[] = [
   { key: "empty_charged_probe", label: "Probe calls charged another amount than their answer is worth", op: "<=", target: 0 },
   { key: "balance_mismatch_orgs", label: "Prod orgs whose balance is not their credits minus their ledger charges", op: "<=", target: 0 },
   { key: "starter_offer_unpaid_orgs", label: "Prod workspaces that paid $1 while the Pay $1, get $5 offer was open and hold less than $5 of credit from it", op: "<=", target: 0 },
+  { key: "ledger_charge_rows_stuck", label: "Charge rows prod's or staging's Convex ledger outbox could not put in the ledger: refused for good, or held for a field the ledger does not know yet", op: "<=", target: 0 },
 ];
 const OPERATIONS = "apps/api-portal/src/lib/server/operations.ts";
 const CLICKHOUSE = { uid: "grafana_clickhouse", type: "grafana-clickhouse-datasource" };
@@ -133,7 +139,8 @@ export interface V2Probe { name: string; path: string; query: { handle: string; 
 /** One entry of a v2 answer's meta.parts (server/v2/call.ts runParts). */
 export interface V2Part { part?: unknown; operation?: unknown; status?: unknown; request_id?: unknown }
 
-export type Source = "prod catalog" | "prod requests" | "prod ledger" | "prod reads" | "staging probes" | "prod probes" | "prod balances" | "prod starter offer";
+export type Source = "prod catalog" | "prod requests" | "prod ledger" | "prod reads" | "staging probes" | "prod probes" | "prod balances" | "prod starter offer"
+  | "prod outbox" | "staging outbox";
 export const FEEDS: Readonly<Record<Source, readonly string[]>> = {
   "prod catalog": ["billing_mismatches_24h", "unbilled_reads_24h"],
   "prod requests": ["billing_mismatches_24h"],
@@ -143,6 +150,8 @@ export const FEEDS: Readonly<Record<Source, readonly string[]>> = {
   "prod probes": ["empty_charged_probe"],
   "prod balances": ["balance_mismatch_orgs"],
   "prod starter offer": ["starter_offer_unpaid_orgs"],
+  "prod outbox": ["ledger_charge_rows_stuck"],
+  "staging outbox": ["ledger_charge_rows_stuck"],
 };
 
 /** The prod crawl reads of one operation in the window: how many, how many had no charge row, the newest of those and up to 3 of their charge ids. */
@@ -157,6 +166,7 @@ export interface BillingData {
   probes: ProbeResult[];
   balances?: BalanceCheck;
   starter?: StarterCheck;
+  stuck?: StuckCharges[];
   errors: { source: Source; message: string }[];
 }
 
@@ -164,12 +174,31 @@ export interface BillingData {
 export interface BalanceMiss { orgId: string; balance: number; credits: number; charged: number; diff: number }
 /** The paying orgs checked and the ones off in every read. */
 export interface BalanceCheck { orgs: number; off: BalanceMiss[] }
+/** One ledgerOutbox or ledgerOutboxRejected document as the stuck check reads it (auto-sns-agent convex/ledger/tables.ts). */
+export interface OutboxDoc { rows: { charge_id?: string; charge_usd?: string }[]; batch?: string; status?: number; error?: string; held?: { status: number; error: string } }
+/** One env's charge rows its outbox could not land: refused for good, or held for a field the ledger does not know yet. */
+export interface StuckCharges { env: Env; rejected: number; held: number; examples: string[] }
 /** The house orgs, the shape org/settings:houseOrgs answers in auto-sns-agent. */
 export interface HouseOrgs { ids: readonly string[]; prefixes: readonly string[] }
 export const isHouse = (house: HouseOrgs, orgId: string): boolean => house.ids.includes(orgId) || house.prefixes.some(prefix => orgId.startsWith(prefix));
 
 /** The day starter_offer_unpaid_orgs starts counting (p410). */
 export const STARTER_SINCE = Date.parse("2026-11-20T00:00:00Z");
+/** The charge rows of `rejected` (ledgerOutboxRejected) and of the `held` documents of `outbox` (ledgerOutbox), a charge row being one whose
+ *  charge_usd is not 0, with up to 3 examples that name the batch and the ledger's answer. */
+export function stuckCharges(env: Env, rejected: readonly OutboxDoc[], outbox: readonly OutboxDoc[]): StuckCharges {
+  const charges = (doc: OutboxDoc) => doc.rows.filter(row => Number(row.charge_usd ?? 0) !== 0).length;
+  const held = outbox.filter(doc => doc.held);
+  const example = (what: string, doc: OutboxDoc, answer: { status?: number; error?: string }) =>
+    `${what} ${doc.batch ?? "unclaimed"} (${charges(doc)} charge rows, ${answer.status ?? "?"} ${String(answer.error ?? "").slice(0, 60)})`;
+  return {
+    env,
+    rejected: rejected.reduce((sum, doc) => sum + charges(doc), 0),
+    held: held.reduce((sum, doc) => sum + charges(doc), 0),
+    examples: [...rejected.filter(charges).map(doc => example("refused", doc, doc)), ...held.filter(charges).map(doc => example("held", doc, doc.held!))].slice(0, 3),
+  };
+}
+
 /** What the starter offer charges and what it credits (STARTER_TOPUP in apps/api-portal topup-selection.ts). */
 export const STARTER_PAID_CENTS = 100;
 export const STARTER_CREDIT_MICROS = 5_000_000;
@@ -405,6 +434,11 @@ export function report(data: BillingData, dutyMetrics: readonly DutyMetric[]): P
       flagged.push({ at, kind: "starter_offer_unpaid", excerpt: `${miss.orgId} (${miss.email ?? "no member email"}) paid $1 at ${utc(miss.at)} while the Pay $1, get $5 offer was open and holds ${miss.heldMicros} micros from it; grant the rest with apiPortal/adminLedger:grantCredit and adminKey ${STARTER_GRANT_KEY}${miss.orgId}`.slice(0, 300) });
   }
 
+  if (data.stuck && !unmeasured.has("ledger_charge_rows_stuck")) {
+    metrics.ledger_charge_rows_stuck = data.stuck.reduce((sum, env) => sum + env.rejected + env.held, 0);
+    for (const env of data.stuck) if (env.rejected + env.held)
+      flagged.push({ at, kind: "ledger_charge_stuck", excerpt: `${env.env}: ${env.rejected} charge rows refused (resend: convex-run ledger/outbox:resendRejected), ${env.held} held for an unknown field; ${env.examples.join("; ")}`.slice(0, 300) });
+  }
   const replaced = settle(dutyMetrics, metrics, unmeasured);
   if (replaced.length) flagged.push(unmeasuredFlag(replaced, at));
   for (const key of unmeasured) delete lastEventAt[key];
@@ -430,6 +464,7 @@ export function billingLights({ metrics, n = {}, flagged = [] }: PrecheckOutput)
     probes.color === "green" && unjudged ? { ...probes, value: `0 of ${counts.empty_charged_probe} judged, ${unjudged} not judged`, color: "amber" as const } : probes,
     one("prod orgs with a wrong balance", "balance_mismatch_orgs"),
     one("prod orgs that paid $1 for $5 and hold less than $5", "starter_offer_unpaid_orgs"),
+    one("charge rows the ledger outbox could not land, prod and staging", "ledger_charge_rows_stuck"),
   ];
 }
 
@@ -481,8 +516,9 @@ const OUTBOX_POLL_MS = 1_000;
  */
 async function outboxSent(query: (path: string, args: unknown) => Promise<unknown>, before: number, signal: AbortSignal): Promise<void> {
   for (;;) {
-    const page = await query("_system/cli/tableData", { table: "ledgerOutbox", order: "asc", paginationOpts: { numItems: 1, cursor: null } }) as { page: { _creationTime: number }[] };
-    if (!page.page.length || page.page[0]!._creationTime >= before) return;
+    // A held row waits for a crawler that knows its field, so it is no send in flight; ledger_charge_rows_stuck counts it instead.
+    const oldest = (await tableRows<{ _creationTime: number; held?: unknown }>(query, "ledgerOutbox")).find(row => !row.held);
+    if (!oldest || oldest._creationTime >= before) return;
     await sleep(OUTBOX_POLL_MS, undefined, { signal });
   }
 }
@@ -532,6 +568,14 @@ async function prodBalances(ledger: SqlRead, houseRead: Promise<HouseOrgs>, sign
   const house = await houseRead;
   const first = await balanceRead(query, ledger, house, signal);
   return first.off.length ? offInBoth(first, await balanceRead(query, ledger, house, signal)) : first;
+}
+
+/** One env's charge rows its ledger outbox could not land, from its ledgerOutboxRejected and ledgerOutbox tables, which hold only rows not yet
+ *  in the ledger and were empty on both envs at 04:00Z on 12-06. */
+async function outboxStuck(env: Env, signal: AbortSignal): Promise<StuckCharges> {
+  const query = await convexAdmin(env, signal);
+  const [rejected, outbox] = await Promise.all([tableRows<OutboxDoc>(query, "ledgerOutboxRejected"), tableRows<OutboxDoc>(query, "ledgerOutbox")]);
+  return stuckCharges(env, rejected, outbox);
 }
 
 /** The starter check on prod's apiPortalCredits, with the email of each flagged org's paying member from orgMembers. */
@@ -766,7 +810,7 @@ async function measure(now: number, signal: AbortSignal): Promise<BillingData> {
   const stagingCatalog = catalogOf(stagingSha(signal));
   // Each catalog is awaited by a source that reports its failure, but a staging seed that fails first never awaits stagingCatalog.
   for (const catalog of [prodCatalog, stagingCatalog]) catalog.catch(() => undefined);
-  const [operations, requests, ledger, reads, staging, prod, balances, starter] = await Promise.all([
+  const [operations, requests, ledger, reads, staging, prod, balances, starter, prodStuck, stagingStuck] = await Promise.all([
     step("prod catalog", async () => (await prodCatalog).operations),
     clickhouse.then(read => read && step("prod requests", async () => (await read(REQUESTS_SQL(now))).map((row): RequestLine => ({
       rid: String(row.rid), method: String(row.method), path: String(row.path), status: Number(row.status), start: Number(row.start), durationMs: Number(row.duration) || 0,
@@ -777,7 +821,10 @@ async function measure(now: number, signal: AbortSignal): Promise<BillingData> {
     step("prod probes", async () => prodProbes(await prodLedger, prodCatalog, signal)),
     step("prod balances", async () => prodBalances(await prodLedger, prodHouse, signal)),
     step("prod starter offer", async () => prodStarterOffer(prodHouse, signal)),
+    step("prod outbox", async () => outboxStuck("prod", signal)),
+    step("staging outbox", async () => outboxStuck("staging", signal)),
   ]);
+  if (prodStuck && stagingStuck) data.stuck = [prodStuck, stagingStuck];
   if (balances) data.balances = balances;
   if (starter) data.starter = starter;
   if (operations) data.operations = operations;

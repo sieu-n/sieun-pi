@@ -82,15 +82,17 @@ test("API status board: endpoint counts over 0 calls and a failed day read are a
 
 test("Portal billing: a failed source and an unjudged probe never read green", () => {
   const n = { billing_mismatches_24h: 21042, unbilled_reads_24h: 1290, empty_charged_probe: 4, balance_mismatch_orgs: 28, starter_offer_unpaid_orgs: 7 };
-  const clean = { billing_mismatches_24h: 0, unbilled_reads_24h: 0, empty_charged_probe: 0, balance_mismatch_orgs: 0, starter_offer_unpaid_orgs: 0 };
-  assert.deepEqual(colors(billingLights({ metrics: clean, n: { ...n, empty_charged_probe: 8 } })), ["green", "green", "green", "green", "green"]);
+  const clean = { billing_mismatches_24h: 0, unbilled_reads_24h: 0, empty_charged_probe: 0, balance_mismatch_orgs: 0, starter_offer_unpaid_orgs: 0, ledger_charge_rows_stuck: 0 };
+  assert.deepEqual(colors(billingLights({ metrics: clean, n: { ...n, empty_charged_probe: 8 } })), ["green", "green", "green", "green", "green", "green"]);
   const half = billingLights({ metrics: clean, n, flagged: Array.from({ length: 4 }, () => ({ kind: "probe_unjudged", excerpt: "staging openapi has no x-dashboard-cost" })) });
   assert.deepEqual(half[2], { label: "probe calls charged wrong", value: "0 of 4 judged, 4 not judged", target: "at most 0", color: "amber" });
   const broken = billingLights({ metrics: { ...clean, billing_mismatches_24h: UNMEASURED, unbilled_reads_24h: 3 }, n });
-  assert.deepEqual(values(broken), ["not measured", 3, 0, 0, 0]);
-  assert.deepEqual(colors(broken), ["amber", "red", "green", "green", "green"]);
+  assert.deepEqual(values(broken), ["not measured", 3, 0, 0, 0, 0]);
+  assert.deepEqual(colors(broken), ["amber", "red", "green", "green", "green", "green"]);
   const missed = billingLights({ metrics: { ...clean, starter_offer_unpaid_orgs: 1 }, n });
   assert.deepEqual([missed[4]!.value, missed[4]!.color], [1, "red"]);
+  // An empty outbox is the normal case, so 0 stuck rows reads green with no count of rows read (p416, 12-06).
+  assert.deepEqual([missed[5]!.value, missed[5]!.color], [0, "green"]);
   assert.equal(broken[1]!.label, "prod reads served with no charge row, last 24 h");
 });
 

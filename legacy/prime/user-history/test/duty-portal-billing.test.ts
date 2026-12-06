@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DutyMetric } from "../src/shared/chat-duties.ts";
-import { type BillingData, catalogOperation, convexAdmin, houseOrgs, HOUSE_ORGS_SQL, type Operation, type ReadGroup, type RequestLine, type UsageRow, expectedCharge, offInBoth, withListPrices, PAIR_LEAD_MS, PROBES, probePrice, reconcile, reconcileBalances, report, starterOfferUnpaid, STARTER_SINCE, usdMicros, V2_CREATOR_PROBE, v2PartResults } from "../scripts/duties/portal-billing.ts";
+import { type BillingData, catalogOperation, convexAdmin, houseOrgs, HOUSE_ORGS_SQL, type Operation, type ReadGroup, type RequestLine, type UsageRow, expectedCharge, offInBoth, withListPrices, PAIR_LEAD_MS, PROBES, probePrice, reconcile, reconcileBalances, report, starterOfferUnpaid, STARTER_SINCE, stuckCharges, usdMicros, V2_CREATOR_PROBE, v2PartResults } from "../scripts/duties/portal-billing.ts";
 
 const NOW = Date.parse("2026-10-19T16:00:00Z");
 const AT = NOW - 6 * 3_600_000;
@@ -245,4 +245,21 @@ test("a catalog row prices its call from costMicros, or from price and callMicro
   assert.equal(catalogOperation({ ...base, price: 500, callMicros: 500 }).costMicros, 500);
   assert.equal(catalogOperation({ ...base, id: "instagram.user_feed", price: { per1000: 166_666 }, callMicros: 5_500 }).costMicros, 5_500);
   assert.throws(() => catalogOperation(base), /names no costMicros, price or callMicros/);
+});
+
+test("ledger_charge_rows_stuck counts charge rows the outbox refused for good or holds, on prod and staging (p416, 12-06)", () => {
+  const charge = (id: string) => ({ charge_id: id, charge_usd: "0.002000000" });
+  const free = { charge_id: "r", charge_usd: "0.000000000" };
+  const prod = stuckCharges("prod", [{ rows: [charge("a"), free], batch: "outbox:1", status: 422, error: "ledger rows of env development refused" }],
+    [{ rows: [charge("b")], batch: "outbox:2", held: { status: 422, error: "extra_forbidden fault" } }, { rows: [charge("c")], batch: "outbox:3" }]);
+  assert.deepEqual([prod.rejected, prod.held], [1, 1]);
+  const staging = stuckCharges("staging", [], [{ rows: [free] }]);
+  const metrics = [...METRICS, { key: "ledger_charge_rows_stuck", label: "", op: "<=" as const, target: 0 }];
+  const out = report({ now: NOW, probes: [], errors: [], stuck: [prod, staging] }, metrics);
+  assert.equal(out.metrics.ledger_charge_rows_stuck, 2);
+  const flags = out.flagged!.filter(slice => slice.kind === "ledger_charge_stuck");
+  assert.equal(flags.length, 1);
+  assert.ok(flags[0]!.excerpt.startsWith("prod: 1 charge rows refused (resend") && flags[0]!.excerpt.includes("resendRejected") && flags[0]!.excerpt.includes("held outbox:2"));
+  const broken = report({ now: NOW, probes: [], errors: [{ source: "staging outbox", message: "HTTP 500" }] }, metrics);
+  assert.ok(broken.metrics.ledger_charge_rows_stuck! > 0);
 });
