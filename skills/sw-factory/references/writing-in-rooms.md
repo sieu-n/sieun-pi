@@ -96,6 +96,11 @@ The owner said so on 11-20: "no this is not Chat. this is Slack."
    The work thread wrote "Both" from a count only its job's report held (c138), and the edit hold for job status took out the post's one line about the fix.
    p93 is the shape he asked for: "The fix is built and waits only on your go for the next product release.", then what "both" meant in his words, the cause, and the fix measured on staging, one fact a bullet.
    A bullet of two sentences with three or more numbers between them is held once as crammed (`crammedLine` in `packages/pi-host/src/durable/comm-guard.ts`), and the same text again goes out.
+17. A post names an address as the place to see a change only when a session of the agent loaded it there after the change and the load came back showing it, and otherwise it says what was opened instead.
+   His words are c205, "Before telling the owner a slack.green deploy is live, open its pages in a real browser and confirm they render; a 200 from curl is not enough.", and c190, "an API that lists it is no proof he sees it".
+   From 12-03 to 12-06, 11 of 24 replayed landing builds ended on a work thread's edit that said the section was up at an address every load of which had been refused, while the builder had looked at its own server on another port (`~/work/p613-named-address/fix.md`).
+   In 10 of 10 stored cases the address came from the screen map row that `scripts/skills/real-screen.mjs` in the app repo prints before a build, through the comm thread's hand-over and the job brief, so that row now says the owner looks there and an address no load came back from is unseen.
+   The rule lives in the work role text (`workInstructions` in `packages/pi-host/src/durable/agent-profile.ts`) and the comm brief (`COMM_BRIEF` in `room-post.ts`).
 
 The owner asked for rule 4 on 11-20 under p85 and p95 in #sw-factory-build, which each crammed several results into one long sentence: "이런거 답변할때 hierarchical bullet point, checkmark 등 feature를 활용해서 답변해. like multiple todoes, points, …" (p101).
 He asked for rule 5 under p103 and p105: "checks를 먼저 얘기하고, `edit` 방식으로 체크리스트를 체크하거나 때론 수정하는 방식도 추천해." (p106).
