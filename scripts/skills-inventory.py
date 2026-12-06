@@ -298,6 +298,27 @@ def scan_entry(path: Path, box: str, how: str, runtimes: list[str], source: str,
     return row
 
 
+HARNESS_STATE = HOME / ".prime/agent/harness/harness_state.json"
+
+
+def scan_roots(box: str, usage: bool) -> list[str]:
+    """The fixed folders a scan of this box tries, present or not: each root discover() passes to add(), with each REPO_PARENTS base for the
+    repos under it, the harness stores and, when usage is counted, each usage store. The skills DB reads a root missing from a later scan of
+    the box as a partial scan, so the list stays the same from scan to scan, and dropping a root on purpose raises COVERAGE."""
+    roots = [HOME / ".prime/agent/skills", HOME / ".local/share/prime-agent", HOME / ".local/share/pi-host/current/packages",
+             HOME / ".local/share/sieun-pi-runtime/current/skills", HOME / ".pi/agent/skills", HOME / ".claude/plugins/cache",
+             HOME / ".codex/plugins/cache", *(HOME / rel for rel, _runtime, _how in USER_SKILL_DIRS), HOME / ".claude/rules"]
+    if box == "us-metal02":
+        roots.append(HARNESS_STATE)
+    roots += [HOME / ".pi/agent/agents", *(HOME / parent for parent in REPO_PARENTS)]
+    if usage:
+        if "skills_usage" not in sys.modules:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import skills_usage
+        roots += map(Path, skills_usage.store_roots())
+    return [str(root) for root in roots]
+
+
 def discover(box: str, installs: list[str] | None = None) -> list[dict]:
     rows: list[dict] = []
     jobs: list[tuple] = []
@@ -332,7 +353,7 @@ def discover(box: str, installs: list[str] | None = None) -> list[dict]:
     rules = HOME / ".claude/rules"
     if rules.is_dir():
         add(rules, sorted(rules.glob("*.md")), "~/.claude/rules", ["claude"], "user-rules")
-    state = HOME / ".prime/agent/harness/harness_state.json"
+    state = HARNESS_STATE
     if box == "us-metal02" and state.is_file():
         rows.extend(harness_rows(box, state, None, "Prime continual harness (global)", ["prime", "pi-host"], "sieu-n/prime-shared-state"))
     agents = HOME / ".pi/agent/agents"
@@ -444,7 +465,7 @@ def count_usage(now: datetime, box: str) -> dict:
 def scan_box(box: str, usage: bool, installs: list[str] | None = None) -> dict:
     started = time.time()
     now = datetime.now(timezone.utc)
-    out = {"box": box, "scannedAt": now.isoformat(), "ok": True, "error": None}
+    out = {"box": box, "scannedAt": now.isoformat(), "ok": True, "error": None, "roots": scan_roots(box, usage)}
     out["rows"] = discover(box, installs)
     out["settings"] = box_settings()
     trash = HOME / ".claude/skills/.trash"
@@ -534,6 +555,8 @@ def main() -> None:
     config_path = Path(__file__).resolve().parent.parent / "config/skills-health.json"
     config = json.loads(config_path.read_text()) if config_path.exists() else {}
     inventory = build(scans, config)
+    # Only a scan that reaches this line marks its file finished, so the skills DB refuses a file a scan left partway.
+    inventory["finished"] = True
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(inventory, indent=1))
     tmp.replace(out)
@@ -733,7 +756,7 @@ def build(scans: list[dict], config: dict) -> dict:
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "coverage": COVERAGE,
         "definition": config.get("definition"),
-        "boxes": [{"box": s["box"], "scannedAt": s["scannedAt"], "ok": s["ok"], "error": s["error"], "seconds": s.get("seconds"),
+        "boxes": [{"box": s["box"], "scannedAt": s["scannedAt"], "ok": s["ok"], "error": s["error"], "seconds": s.get("seconds"), "roots": s.get("roots", []),
                    "usageStores": (s.get("usage") or {}).get("stores", []), "extras": s.get("extras"), "settings": s.get("settings")} for s in scans],
         "counts": counts,
         "skills": out_rows,

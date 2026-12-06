@@ -117,6 +117,26 @@ attempt("sieun-pi tool", lambda: resume_paused.LocalBox().read(F["rootB"]))
     "rg own ran", "tail sibling ran", "nephew ran", "duty job ran", "root job ran", "root job child ran", "rg chat tree ran", "catalog tool ran", "sieun-pi tool ran"]);
 });
 
+// On 12-06 a skills scan in a pi-host kernel's test unit ran the box checkout's scripts/skills_usage.py, and the guard, which a kernel loads
+// from the runtime copy, refused all 22,744 Prime transcripts it opened, because only the runtime counted as the sieun-pi tree.
+test("a tool in the box's sieun-pi checkout, which prime-sync's sync.json names, reads any transcript", () => {
+  const checkout = join(root, "box-checkout");
+  mkdirSync(join(checkout, "scripts"), { recursive: true });
+  writeFileSync(join(checkout, "scripts", "usage_reader.py"), "def first(path):\n    with open(path) as handle:\n        return handle.readline()\n");
+  mkdirSync(join(home, ".config/prime-sync"), { recursive: true });
+  writeFileSync(join(home, ".config/prime-sync/sync.json"), JSON.stringify({ checkout }));
+  try {
+    assert.deepEqual(kernel(`${ATTEMPT}
+sys.path.insert(0, ${JSON.stringify(join(checkout, "scripts"))})
+import usage_reader
+attempt("box checkout tool", lambda: usage_reader.first(F["rootB"]))
+attempt("cell", lambda: open(F["rootB"]).read())
+`), ["box checkout tool ran", "cell refused TranscriptRefused True"]);
+  } finally {
+    rmSync(join(home, ".config/prime-sync"), { recursive: true, force: true });
+  }
+});
+
 test("a job's reads of another family's transcripts are refused in Python, in commands and in Python processes it starts", () => {
   rmSync(log, { force: true });
   assert.deepEqual(kernel(`${ATTEMPT}

@@ -160,6 +160,90 @@ class OneScanAtATime(unittest.TestCase):
         self.assertFalse(alive(pid), "the child ended with its parent")
 
 
+def clean_env(home: str) -> dict:
+    """The test's env with HOME moved and without an agent kernel's transcript guard, which would judge the scan by the kernel's session."""
+    return {**{k: v for k, v in os.environ.items() if k not in ("RLM_SESSION_DIR", "PYTHONPATH")}, "HOME": home}
+
+
+def scan(home: str, *flags: str) -> dict:
+    out = Path(home, "inventory.json")
+    subprocess.run([sys.executable, "-B", str(SCANNER), "--no-mac", *flags, "--out", str(out)], env=clean_env(home), check=True, capture_output=True)
+    return json.loads(out.read_text())
+
+
+def skill(folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "SKILL.md").write_text(f"---\nname: {folder.name}\ndescription: A test.\n---\n")
+
+
+def every_root(home: Path) -> None:
+    """One skill, rule or harness store in each place discover() looks."""
+    skill(home / ".prime/agent/skills/links-skill")
+    release = home / ".local/share/prime-agent/releases/r1"
+    skill(release / "skills/release-skill")
+    (release / "prime-agent").write_text("")
+    (home / ".local/share/prime-agent/bin").mkdir(parents=True)
+    (home / ".local/share/prime-agent/bin/prime-agent").symlink_to(release / "prime-agent")
+    skill(home / ".local/share/pi-host/current/packages/host/skills/pihost-skill")
+    skill(home / ".local/share/sieun-pi-runtime/current/skills/runtime-skill")
+    skill(home / ".pi/agent/skills/pi-skill")
+    skill(home / ".claude/plugins/cache/market/kit/1.0.0/skills/claude-plugin-skill")
+    skill(home / ".codex/plugins/cache/market/kit/1.0.0/skills/codex-plugin-skill")
+    for rel in (".claude/skills", ".codex/skills", ".agents/skills"):
+        skill(home / rel / ("user-" + rel.split("/")[0].strip(".")))
+    (home / ".claude/rules").mkdir(parents=True)
+    (home / ".claude/rules/rule.md").write_text("A rule.\n")
+    store(home / ".prime/agent/harness/harness_state.json", {"skill": {"global_skill": entry("Global")}})
+    store(home / ".pi/agent/agents/tester/harness/harness_state.json", {"skill": {"agent_skill": entry("Agent")}})
+    skill(home / "src/sieun-pi/skills/source-skill")
+    skill(home / "src/sieun-pi/packages/pkg/skills/package-skill")
+    (home / "src/sieun-pi/config/claude-rules").mkdir(parents=True)
+    (home / "src/sieun-pi/config/claude-rules/rule.md").write_text("A rule.\n")
+    skill(home / "Documents/Github/app/.agents/skills/repo-skill")
+    (home / "code/workspaces/ws1/.git").mkdir(parents=True)
+    skill(home / "code/workspaces/ws1/.claude/skills/workspace-skill")
+
+
+class FinishedFile(unittest.TestCase):
+    """On 12-06 leaked scans left a 93-skill file partway, and the skills DB took it in as a whole scan."""
+
+    def test_a_scan_that_writes_its_file_marks_it_finished(self):
+        with tempfile.TemporaryDirectory() as home:
+            self.assertIs(scan(home, "--no-usage")["finished"], True)
+
+    def test_the_built_inventory_is_not_finished_until_main_writes_it(self):
+        spec = importlib.util.spec_from_file_location("skills_inventory", SCANNER)
+        scanner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(scanner)
+        self.assertNotIn("finished", scanner.build([{"box": "us-metal02", "scannedAt": None, "ok": True, "error": None, "rows": []}], {}))
+
+
+class BoxRoots(unittest.TestCase):
+    def test_each_box_lists_the_same_roots_whether_its_folders_exist_or_not(self):
+        with tempfile.TemporaryDirectory() as empty, tempfile.TemporaryDirectory() as full:
+            every_root(Path(full))
+            rel = lambda home, inventory: [os.path.relpath(root, home) for root in inventory["boxes"][0]["roots"]]
+            roots = rel(empty, scan(empty))
+            self.assertEqual(roots, rel(full, scan(full)))
+            for expected in (".prime/agent/skills", ".prime/agent/harness/harness_state.json", ".pi/agent/agents", "src", "Documents/Github", "Documents", "code",
+                             ".prime/agent/pi-host/durable/threads", ".prime/agent/sessions", ".prime/agent/pi-sessions", ".prime/agent/session-artifacts",
+                             ".claude/projects", ".codex/sessions"):
+                self.assertIn(expected, roots)
+
+    def test_every_copy_sits_under_a_root_its_box_lists(self):
+        with tempfile.TemporaryDirectory() as home:
+            every_root(Path(home))
+            inventory = scan(home, "--no-usage")
+            roots = inventory["boxes"][0]["roots"]
+            copies = inventory["copies"]
+            self.assertEqual({c["source"] for c in copies} - {"repo:app", "repo:workspaces/ws1"}, {
+                "prime-links", "prime-release", "pi-host-release", "sieun-pi-runtime", "pi-links", "claude-plugin", "codex-plugin", "user-dir",
+                "user-rules", "harness-skill", "sieun-pi", "sieun-pi-package", "sieun-pi-rules"})
+            self.assertTrue({"repo:app", "repo:workspaces/ws1"} <= {c["source"] for c in copies})
+            outside = [c["path"] for c in copies if not any(c["root"] == r or c["root"].startswith(r + "/") for r in roots)]
+            self.assertEqual(outside, [])
+
+
 def alive(pid: int) -> bool:
     try:
         state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]

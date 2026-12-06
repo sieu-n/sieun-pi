@@ -339,12 +339,22 @@ def recent_files(paths, cutoff_s):
 # Prime and Pi session JSONL --------------------------------------------------------------------------------------------------------------
 
 
+PRIME_FOLDERS = ("sessions", "pi-sessions", "session-artifacts")
+
+
+def store_roots():
+    """The folders count_usage reads, present or not, which scripts/skills-inventory.py lists as the box's usage roots."""
+    h = home()
+    agent = os.path.join(h, ".prime", "agent")
+    return [os.path.join(agent, "pi-host", "durable", "threads"), *(os.path.join(agent, folder) for folder in PRIME_FOLDERS),
+            os.path.join(h, ".claude", "projects"), os.path.join(h, ".codex", "sessions")]
+
+
 def prime_files(cutoff_s):
     base = os.path.join(home(), ".prime", "agent")
     found = []
-    for folder in (os.path.join(base, "sessions"), os.path.join(base, "pi-sessions")):
-        found += walk_transcripts(folder, cutoff_s, deep=True)
-    found += walk_transcripts(os.path.join(base, "session-artifacts"), cutoff_s, deep=True)
+    for folder in PRIME_FOLDERS:
+        found += walk_transcripts(os.path.join(base, folder), cutoff_s, deep=True)
     return found
 
 

@@ -76,13 +76,29 @@ SUB = re.compile(r"^sub-[0-9a-f]+$")
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 KERNEL = os.getpid()
 STDLIB = tuple(os.path.realpath(p) + os.sep for p in {sysconfig.get_paths().get("stdlib", ""), sysconfig.get_paths().get("platstdlib", "")} if p)
-# The tools whose reads stand for the catalog and the duty prechecks: this sieun-pi tree, the chat release and the runtime copy, the
+# The tools whose reads stand for the catalog and the duty prechecks: this sieun-pi tree, the box's checkout, the chat release and the runtime copy, the
 # skill folders, and the Prime release with its skills. The kernel's own rlm package passes for open() only, since its bash() runs cells' commands.
 # HERE is packages/sieun-rules/src, three levels below the tree. The 10-27 move from components/global-rules kept two levels, so the tree
 # read as packages/, and from 21:41Z resume_paused.py and the board skill had their transcript reads refused in every agent kernel.
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+
+
+def box_checkout() -> str:
+    """The box's sieun-pi checkout, as prime-sync's ~/.config/prime-sync/sync.json names it, or "" when that file names none.
+
+    A kernel loads this file from the runtime copy, which carries no scripts/, so REPO is the runtime and the checkout's own tools read as
+    cell code. On 12-06 at 00:08Z a skills scan that a pi-host kernel's test unit started ran the checkout's scripts/skills_usage.py, and all
+    22,744 Prime transcripts it opened were refused, so the skills DB took in 0 Prime skill reads."""
+    try:
+        with open(os.path.join(HOME, ".config", "prime-sync", "sync.json"), encoding="utf-8") as handle:
+            checkout = json.load(handle).get("checkout")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return os.path.expanduser(checkout) if isinstance(checkout, str) and checkout else ""
+
+
 TOOLS = tuple(os.path.realpath(p) + os.sep for p in (
-    REPO, os.path.join(HOME, ".local", "share", "sieun-pi-chat"),
+    REPO, *filter(None, [box_checkout()]), os.path.join(HOME, ".local", "share", "sieun-pi-chat"),
     os.path.join(HOME, ".local", "share", "sieun-pi-runtime"), os.path.join(PRIME, "skills"), os.path.join(HOME, ".local", "share", "prime-agent"),
 ))
 RLM = tuple(os.path.dirname(os.path.realpath(m.__file__)) + os.sep for m in [sys.modules.get("rlm")] if getattr(m, "__file__", None))
