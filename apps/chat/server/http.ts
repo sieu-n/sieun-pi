@@ -691,7 +691,6 @@ export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageLis
       q: q.get("q") ?? "", from: listValues(q.getAll("from")), place: listValues(q.getAll("place")), in: str(q.get("in")), after: str(q.get("after")),
       before: str(q.get("before")), sort: q.get("sort") === "recent" ? "recent" : "relevance", limit: num(q.get("limit")), cursor: str(q.get("cursor")),
       brief: q.get("brief") === "1", has: listValues(q.getAll("has")), as: str(q.get("as")),
-      ...(q.get("layout") === "one" || q.get("layout") === "three" ? { layout: q.get("layout") as "one" | "three" } : {}),
     }, splitOf(r)).catch((error: unknown) => {
       throw error instanceof SearchFilterError ? new BadRequest(error.message) : error;
     })),

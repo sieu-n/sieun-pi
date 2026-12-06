@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { type MeiliTaskState, type OwnMeili, startOwnMeili } from "../../server/meili.ts";
-import { type EntryRow, SearchEngine } from "../../server/search-engine.ts";
+import { type EntryRow, SearchEngine, SPLIT_INDEXES } from "../../server/search-engine.ts";
 
 let own: OwnMeili;
 before(async () => {
@@ -60,7 +60,7 @@ test("a send Meilisearch refused goes again with the next refresh", async () => 
   await assert.rejects(one.refresh(), /ECONNREFUSED/);
   own.meili.put = put;
   await one.settled();
-  const all = await own.meili.call<{ results: { text: string }[] }>("POST", "/indexes/search/documents/fetch", { fields: ["text"], limit: 10 });
+  const all = await own.meili.call<{ results: { text: string }[] }>("POST", `/indexes/${SPLIT_INDEXES.msgs}/documents/fetch`, { fields: ["text"], limit: 10 });
   assert.equal(all.results.length, 2);
   one.stop();
 });

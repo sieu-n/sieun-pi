@@ -51,10 +51,13 @@ function slowSends(meili: Meili): { meili: Meili; release: () => void; held: () 
   return { meili: slow, release, held: () => new Promise<"held">(resolve => (caught = () => resolve("held"))) };
 }
 
-function engine(hidden: readonly string[], text: string, store: { cursors: Map<string, string>; flagged: string[] }, meili: Meili): SearchEngine {
+type Store = { cursors: Map<string, string>; flagged: string[]; later: EntryRow[] };
+
+function engine(hidden: readonly string[], text: string, store: Store, meili: Meili): SearchEngine {
+  const all = () => [...rows, ...store.later];
   const one = new SearchEngine({
     connect: async () => meili,
-    sources: [{ box: "box", atSearch: true, up: () => true, read: cursor => (cursor ? { rows: [], cursor, more: false } : { rows, cursor: "1", more: false }) }],
+    sources: [{ box: "box", atSearch: true, up: () => true, read: cursor => ({ rows: all().slice(Number(cursor ?? 0)), cursor: String(all().length), more: false }) }],
     allPosts: () => [post(text)],
     cursors: { get: box => store.cursors.get(box), set: (box, cursor) => void store.cursors.set(box, cursor) },
     flagged: { get: () => store.flagged, set: threads => void (store.flagged = [...threads]) },
@@ -69,7 +72,7 @@ const entries = (one: SearchEngine) => and(eq("source", "entry"), ...one.hiddenF
 const done = (work: Promise<unknown>) => work.then(() => "done" as const);
 
 test("a start names no flagged thread in its filter, and marks a newly hidden thread while its own sends wait in Meilisearch", async () => {
-  const store = { cursors: new Map<string, string>(), flagged: [] as string[] };
+  const store: Store = { cursors: new Map<string, string>(), flagged: [], later: [] };
   const first = engine(["t_comm"], "a wombat post", store, own.meili);
   await first.settled();
   await first.flagHidden();
@@ -102,7 +105,7 @@ test("a start names no flagged thread in its filter, and marks a newly hidden th
 });
 
 test("a send flagged before a thread became hidden is waited for before the thread counts as marked", async () => {
-  const store = { cursors: new Map<string, string>(), flagged: [] as string[] };
+  const store: Store = { cursors: new Map<string, string>(), flagged: [], later: [] };
   const first = engine([], "a wombat post", store, own.meili);
   await first.settled();
   first.stop();
@@ -112,6 +115,8 @@ test("a send flagged before a thread became hidden is waited for before the thre
   one.hiddenThreads = () => hidden;
   try {
     await one.start();
+    // A new row of the work thread goes with the next send, flagged by the hidden threads of that moment.
+    store.later.push({ thread: "t_work", conversation: 1, entryId: 2, kind: "pi.user", author: "owner", at: 503, text: "a later wombat in a work thread" });
     await one.refresh();
     await one.flagHidden();
     hidden = ["t_work"];

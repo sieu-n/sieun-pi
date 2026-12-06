@@ -18,7 +18,7 @@ import type { AgentRecord, RoomPost } from "./agent-store.ts";
 import { isAgentId, isRoomId } from "./agents.ts";
 import { reactionList, reactionsLine } from "./reactions.ts";
 import { searchReach } from "./test-reach.ts";
-import { and, eq, isIn, not, or, type BoxIndexState, type Cond, type EngineAnswer, type EntryDoc, type PostDoc, type PostHas, type SearchDoc, type SearchEngine, type SearchReads, type SearchSplit } from "./search-engine.ts";
+import { and, eq, isIn, not, or, type BoxIndexState, type Cond, type EngineAnswer, type EntryDoc, type PostDoc, type PostHas, type SearchDoc, type SearchEngine, type SearchSplit } from "./search-engine.ts";
 
 /** The owner reads dates in KST. */
 export const OWNER_ZONE_OFFSET_MS = 9 * 3600_000;
@@ -35,8 +35,6 @@ export interface SearchParams {
   brief?: boolean;
   /** The agent thread that searches (search_messages); a walk's test agent's thread reads only its own threads and rooms (test-reach.ts). */
   as?: string;
-  /** Reads `search` or the split indexes whatever the stored layout says: the replay before the read switch asks both (p581). */
-  layout?: SearchReads;
 }
 
 /**
@@ -366,7 +364,7 @@ export class Search {
     lap("pWhere");
     const asked = performance.now();
     if (split) split.prep = asked - started;
-    const mine: EngineAnswer = parts.length ? await this.engine.search(words.length ? query.q : "", or(...parts), { sort, limit: offset + limit, since, ...(query.layout ? { reads: query.layout } : {}) }, split) : { docs: [], total: 0 };
+    const mine: EngineAnswer = parts.length ? await this.engine.search(words.length ? query.q : "", or(...parts), { sort, limit: offset + limit, since }, split) : { docs: [], total: 0 };
     const answered = performance.now();
     const look = this.lookups();
     const total = mine.total;

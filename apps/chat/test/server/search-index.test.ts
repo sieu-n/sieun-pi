@@ -122,8 +122,10 @@ test("rows pi-host writes while nobody searches leave memory once Meilisearch ha
     tasks.push({ meili: this, task });
     return task;
   });
+  const asked: string[] = [];
   t.mock.method(Meili.prototype, "search", function (this: Meili, uid: string, body: Record<string, unknown>) {
     filters.push(String(body.filter));
+    asked.push(uid);
     return meiliSearch.call(this, uid, body);
   });
   for (let i = 0; i < 20; i++) {
@@ -138,6 +140,6 @@ test("rows pi-host writes while nobody searches leave memory once Meilisearch ha
   assert.equal(pending.size, 0, `${pending.size} documents still wait in memory ${DRAIN_MS} ms after Meilisearch finished their last task`);
   const { body } = await search("wombat");
   assert.equal(body.total, 20);
-  assert.equal(filters.length, 1);
-  assert.doesNotMatch(filters[0]!, /\bid IN \["/);
+  assert.equal(asked.length, new Set(asked).size, `each index is asked once: ${asked.join(", ")}`);
+  for (const filter of filters) assert.doesNotMatch(filter, /\bid IN \["/);
 });

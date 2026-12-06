@@ -19,7 +19,7 @@ import type { SearchResult, TimelinePage } from "../../web/src/lib/api/types.ts"
 import type { FixtureHost } from "../../server/host/fixture.ts";
 import type { Meili } from "../../server/meili.ts";
 import type { RequestTiming } from "../../server/request-log.ts";
-import { SEARCH_INDEX } from "../../server/search-engine.ts";
+import { SPLIT_INDEXES } from "../../server/search-engine.ts";
 import { start, until, type Running } from "./helpers.ts";
 
 const ENTRIES = 10_000;
@@ -67,8 +67,8 @@ function answered(path: string, body: SearchResult): SearchResult {
 }
 
 /**
- * The fastest of `ROUNDS` runs of the search at `path`, and the fastest of its control, run right after each: `words` asked of Meilisearch
- * for `hitsPerPage` hits with no filter, plus a GET /api/me. The box's load only adds time, in stalls of 50 ms to 1.7 s that hit a run of
+ * The fastest of `ROUNDS` runs of the search at `path`, and the fastest of its control, run right after each: `words` asked of each of
+ * Meilisearch's three indexes at once for `hitsPerPage` hits with no filter, plus a GET /api/me. The box's load only adds time, in stalls of 50 ms to 1.7 s that hit a run of
  * the search and miss its control (~/work/p581-flake-speed/diag3.log), and work a change adds to search shows in every run, so the fastest
  * runs are compared. With the median of five a search failed 2 of 5 runs at load 425 to 514. `check` reads each answer.
  */
@@ -79,7 +79,7 @@ async function paired(path: string, words: string, hitsPerPage: number, check: (
     const search = await timed(() => s.get<SearchResult>(path));
     check(answered(path, search.value));
     server.push(search.ms);
-    const direct = await timed(() => meili.search(SEARCH_INDEX, { q: words, page: 1, hitsPerPage, matchingStrategy: "all" }));
+    const direct = await timed(() => Promise.all(Object.values(SPLIT_INDEXES).map(uid => meili.search(uid, { q: words, page: 1, hitsPerPage, matchingStrategy: "all" }))));
     const me = await timed(() => s.get("/api/me"));
     control.push(direct.ms + me.ms);
   }

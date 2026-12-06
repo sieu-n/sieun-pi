@@ -85,7 +85,7 @@ import { ownerPatch } from "./owner-patch.ts";
 import { Unfurler } from "./unfurl.ts";
 import { fixtureUnfurler } from "./fixture/link-site.ts";
 import { POST_KINDS, postHas, Search } from "./search.ts";
-import { likeRegex, postDocId, SEARCH_DOC_VERSION, SearchEngine, SqliteEntries, type EntrySource, type PostDoc, type SearchLayout } from "./search-engine.ts";
+import { likeRegex, postDocId, SEARCH_DOC_VERSION, SearchEngine, SqliteEntries, type EntrySource, type PostDoc } from "./search-engine.ts";
 import { STORE_FULL_PULL_MS, StoreUsage, storeReader, type UsageSums } from "./usage-store.ts";
 import { UsageAnswers } from "./usage-answers.ts";
 import { Meili, startOwnMeili, type OwnMeili } from "./meili.ts";
@@ -825,16 +825,7 @@ export class App {
         else writeJson(scrubbedFile, next);
       },
     };
-    // The move to the split indexes (p581) reads its layout from a file a person writes, so a step needs no release; a change is read at the next send.
-    const layoutFile = join(config.dataDir, "search", "layout.json");
-    let layoutRead: { mtimeMs: number; layout?: SearchLayout } | undefined;
-    const layout = (): SearchLayout | undefined => {
-      const mtimeMs = statSync(layoutFile, { throwIfNoEntry: false })?.mtimeMs ?? 0;
-      if (layoutRead?.mtimeMs !== mtimeMs) layoutRead = { mtimeMs, layout: mtimeMs ? readJson<{ layout?: SearchLayout }>(layoutFile, {}).layout : undefined };
-      return layoutRead.layout;
-    };
     const engine = new SearchEngine({
-      layout: config.meili ? layout : undefined,
       connect: async () => {
         if (config.meili) return new Meili(config.meili.url, readFileSync(config.meili.keyFile, "utf8").trim());
         own = await startOwnMeili();

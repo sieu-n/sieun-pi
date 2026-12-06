@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { after, before, mock, test } from "node:test";
 import { type MeiliSearchAnswer, type OwnMeili, startOwnMeili } from "../../server/meili.ts";
-import { type EntryRow, type PostDoc, postDocId, SEND_SPACING_MS, SearchEngine } from "../../server/search-engine.ts";
+import { type EntryRow, type PostDoc, postDocId, SEND_SPACING_MS, SearchEngine, SPLIT_INDEXES } from "../../server/search-engine.ts";
 
 let own: OwnMeili;
 before(async () => {
@@ -38,8 +38,9 @@ test("a write a minute after a send waits for the send ten minutes after it, fou
     puts.push(Date.now());
     return put.call(own.meili, uid, docs);
   };
+  // The rows are the owner's inputs, which live in search-msgs, so only that index's filters are kept.
   own.meili.search = <T>(uid: string, body: Record<string, unknown>) => {
-    filters.push(String(body.filter));
+    if (uid === SPLIT_INDEXES.msgs) filters.push(String(body.filter));
     return search.call(own.meili, uid, body) as Promise<MeiliSearchAnswer<T>>;
   };
   // Date and setTimeout are mocked, so the wait for Meilisearch's answer counts real time on performance.now.
@@ -135,15 +136,15 @@ test("a start a minute after the last server's send waits out its spacing, and t
     assert.ok(found.docs.some(doc => doc.text.includes("edited during the hand-over")));
     mock.timers.tick(SEND_SPACING_MS - 60_000);
     for (const until = performance.now() + 3_000; !puts.length && performance.now() < until;) await new Promise(resolve => setImmediate(resolve));
-    assert.equal(puts.length, 1, "one send, ten minutes after the last server's");
-    assert.equal(puts[0], last + SEND_SPACING_MS);
+    // The send puts the post in search-posts and the entry in search-msgs, one request each, at the same moment.
+    assert.deepEqual([...new Set(puts)], [last + SEND_SPACING_MS], "one send, ten minutes after the last server's");
     assert.equal(sentAt, last + SEND_SPACING_MS);
   } finally {
     mock.timers.reset();
     own.meili.put = put;
   }
   await second.settled();
-  const held = await own.meili.fetch<{ text: string }>("search", [postDocId("ch_echidna", "p1")], ["text"]);
+  const held = await own.meili.fetch<{ text: string }>(SPLIT_INDEXES.posts, [postDocId("ch_echidna", "p1")], ["text"]);
   assert.equal(held[0]?.text, "the echidna post, edited during the hand-over");
   second.stop();
 });

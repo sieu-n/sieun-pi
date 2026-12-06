@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import type { SearchResult } from "../../web/src/lib/api/types.ts";
 import type { Meili } from "../../server/meili.ts";
+import { SPLIT_INDEXES } from "../../server/search-engine.ts";
 import { start, type Running } from "./helpers.ts";
 
 let s: Running;
@@ -40,7 +41,10 @@ function holdWrites(): () => Promise<void> {
   };
 }
 
-/** Counts the answer's main asks (every field, no newer-than filter) and notes whether one left before the held check's fetch answered. */
+/**
+ * Counts the answer's main asks of search-posts, where the words match (every field, no newer-than filter), and notes whether one left
+ * before the held check's fetch answered. A search of every place asks search-msgs and search-tools beside it, which do not count.
+ */
 function watchAsks(): { asks: () => number; beforeHeld: () => boolean; stop: () => void } {
   const meili = meiliOf();
   const search = meili.search.bind(meili);
@@ -50,7 +54,7 @@ function watchAsks(): { asks: () => number; beforeHeld: () => boolean; stop: () 
   let asked: () => void = () => undefined;
   const answerAsked = new Promise<void>(resolve => (asked = resolve));
   meili.search = (uid, body) => {
-    if (!("attributesToRetrieve" in body) && !String(body.filter).includes(">=")) {
+    if (uid === SPLIT_INDEXES.posts && !("attributesToRetrieve" in body) && !String(body.filter).includes(">=")) {
       asks += 1;
       asked();
     }

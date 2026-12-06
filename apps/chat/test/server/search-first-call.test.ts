@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { type Meili, type OwnMeili, startOwnMeili } from "../../server/meili.ts";
-import { type Cond, type EntryRow, type PostDoc, SearchEngine, type SearchSplit } from "../../server/search-engine.ts";
+import { type Cond, type EntryRow, type PostDoc, SearchEngine, type SearchSplit, SPLIT_INDEXES } from "../../server/search-engine.ts";
 
 let own: OwnMeili;
 before(async () => {
@@ -64,14 +64,17 @@ function neverIndexed(meili: Meili): () => void {
   return () => void Object.assign(meili, { put });
 }
 
-/** Counts what a search asks Meilisearch: the answer's own asks, the asks of which copies match, and the fetches of which documents it holds. */
+/**
+ * Counts what a search asks Meilisearch: the answer's own asks, the asks of which copies match, and the fetches of which documents it holds.
+ * No row here is tool output, so the answer's asks of search-tools, which an entry search sends beside its ask of search-msgs, do not count.
+ */
 function watch(meili: Meili): { answers: number; matches: number; fetches: number; stop(): void } {
   const search = meili.search.bind(meili);
   const fetch = meili.fetch.bind(meili);
   const seen = { answers: 0, matches: 0, fetches: 0, stop: () => void Object.assign(meili, { search, fetch }) };
   meili.search = (uid, body) => {
     if ("attributesToRetrieve" in body) seen.matches += 1;
-    else seen.answers += 1;
+    else if (uid !== SPLIT_INDEXES.tools) seen.answers += 1;
     return search(uid, body);
   };
   meili.fetch = <T>(uid: string, ids: readonly string[], fields?: readonly string[]) => {
