@@ -56,6 +56,19 @@ test("aside_tabs is off, with no fix, when the owner's Aside has no open window"
   }
 });
 
+// 12-06 d1: auto-sns-agent 5af5a2efa7 put a "[read-skill]" size line before the skill text, and the box failed skill_reader alone.
+test("skill_reader passes a read that opens with the reader's size line", async () => {
+  const check = CHECKS.find(item => item.id === "skill_reader")!;
+  const text = "---\nname: llm-wiki\n---\n# Wiki\n";
+  const header = "[read-skill] .agents/skills/apps/llm-wiki/SKILL.md: 3,078 characters and 31 lines.\n";
+  for (const stdout of [text, header + text]) {
+    const outcome = await check.run({ ...deps(), exec: async () => ({ code: 0, stdout, stderr: "", ms: 0 }) });
+    assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+  }
+  const other = await check.run({ ...deps(), exec: async () => ({ code: 0, stdout: header + "---\nname: other\n", stderr: "", ms: 0 }) });
+  assert.equal(other.status, "fail");
+});
+
 // 11-30 d1: the shared settings' `../../Documents/Github/...` skill entries load from ~/.prime/agent, but the check read them from the release folder.
 test("skill_files resolves a relative settings skill entry against ~/.prime/agent, as Prime does", async () => {
   const entry = "../../Documents/Github/auto-sns-agent/.agents/skills/workflows/virev-design";

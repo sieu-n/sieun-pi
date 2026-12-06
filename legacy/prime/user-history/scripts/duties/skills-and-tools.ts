@@ -893,7 +893,8 @@ export const CHECKS: readonly Check[] = [
   } },
   { id: "skill_reader", group: "repo skills", tool: "read-skill.mjs", run: async deps => {
     const result = await deps.exec("node", ["scripts/skills/read-skill.mjs", "apps/llm-wiki"], { cwd: deps.repo, timeoutMs: CALL_TIMEOUT_MS });
-    const read = result.code === 0 && result.stdout.startsWith("---\nname: llm-wiki");
+    // Since auto-sns-agent 5af5a2efa7 (12-06) the reader opens with one "[read-skill] <path>: <size>" line before the file text.
+    const read = result.code === 0 && result.stdout.replace(/^\[read-skill\][^\n]*\n/, "").startsWith("---\nname: llm-wiki");
     if (read && !result.stderr.trim()) return PASS("read apps/llm-wiki and recorded the view");
     // The reader keeps the view in wiki.db when the llm-wiki server does not answer, so the skill read works and no view is lost (10-12 and 10-15 runs).
     // The wiki server being down is the Local dev servers duty's miss, not a skill fault.
