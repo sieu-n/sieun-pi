@@ -104,6 +104,30 @@ export class ChatApp {
     return undefined;
   }
 
+  /** A real agent's work thread, name and box, from apps/chat's agent list (`GET /api/agents`); undefined for an id the list lacks. */
+  async agentRow(agent: string, signal?: AbortSignal): Promise<{ thread: string; name: string; host?: string } | undefined> {
+    const rows = await this.call<unknown>("GET", "/api/agents", undefined, signal);
+    const found = Array.isArray(rows) ? (rows as { id?: unknown; thread?: unknown; name?: unknown; host?: unknown }[]).find(row => row.id === agent) : undefined;
+    if (typeof found?.thread !== "string" || !found.thread) return undefined;
+    return { thread: found.thread, name: typeof found.name === "string" && found.name ? found.name : agent, ...(typeof found.host === "string" && found.host ? { host: found.host } : {}) };
+  }
+
+  /** Each skill row of the skills DB with its owner and source (`GET /api/skills`, apps/chat skills-db.ts), the fields a skill route reads. */
+  async skillRows(signal?: AbortSignal): Promise<{ owner?: { kind?: string; id?: string }; source?: { kind?: string; repo?: string; path?: string } }[]> {
+    const body = await this.call<{ skills?: unknown }>("GET", "/api/skills", undefined, signal);
+    if (!Array.isArray(body?.skills)) throw new Error("GET /api/skills answered no skills list");
+    return (body.skills as unknown[]).flatMap(raw => {
+      const row = raw as { owner?: unknown; source?: unknown } | null;
+      if (!row || typeof row !== "object") return [];
+      const owner = row.owner as { kind?: unknown; id?: unknown } | undefined;
+      const source = row.source as { kind?: unknown; repo?: unknown; path?: unknown } | undefined;
+      return [{
+        ...(owner && typeof owner.kind === "string" ? { owner: { kind: owner.kind, ...(typeof owner.id === "string" ? { id: owner.id } : {}) } } : {}),
+        ...(source && typeof source.kind === "string" ? { source: { kind: source.kind, ...(typeof source.repo === "string" ? { repo: source.repo } : {}), ...(typeof source.path === "string" ? { path: source.path } : {}) } } : {}),
+      }];
+    });
+  }
+
   /**
    * A test agent's work and comm threads, from apps/chat's list of test agents (`GET /api/agents?test=1`), and its job threads
    * (`GET /api/agents/:id/jobs`, whose child jobs sit in one of those threads); none for an agent the list does not hold.

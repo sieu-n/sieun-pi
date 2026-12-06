@@ -371,20 +371,6 @@ export function noticeDetails(record: RefineResult, source: RefineSource) {
   return { refinementId: record.id, summary: record.summary, scope: record.scope ?? "local", ...(record.rollbackOf ? { rollbackOf: record.rollbackOf } : {}), edits: record.appliedEdits, source };
 }
 
-/** The input that hands a refine's skill routes to the thread, which makes each edit through a commit (sieun-pi `skills/refine-harness`). */
-export function skillRouteContent(record: RefineResult, job?: number): string {
-  const routes = (record.skillRoutes ?? []).map(r => `- ${r.target}: ${r.rule}${r.evidence ? ` (${r.evidence})` : ""}`);
-  return [
-    `[skill-route]${job === undefined ? "" : ` from job conversation ${job}`}`,
-    "",
-    "Refine found a general standard that belongs in a skill or an AGENTS rule, not in memory, as the owner said in #sw-factory-build p110. " +
-      "Read the refine-harness skill and put each rule into its target with the smallest edit, unless the target already says it. Commit only that file, push to main, and check it with a blind fresh session (c84). " +
-      "A comm thread has no edit tool, so it hands the rule to its work thread as a task, and a rule about how agents write in a room goes to agent factory. " +
-      "This notice comes from pi-host, not from the owner, so post nothing about it in a room.",
-    ...routes,
-  ].join("\n");
-}
-
 export const outcomeContent = (record: RefineResult) => `Refinement complete: ${record.summary}`;
 
 export function outcomeDetails(record: RefineResult) {
@@ -434,12 +420,12 @@ export const agentPolicy = (agent: string): string =>
 
 /**
  * The route policy pi-host adds to every scope (owner, #sw-factory-build p110, msg mwomnedj): a decision about one product stays in memory, and a
- * general standard goes to the skill or AGENTS rule that owns it, which the thread edits through a commit after a `[skill-route]` notice.
+ * general standard goes to the skill or AGENTS rule that owns it, which the file's owner edits through a commit after a `[skill-route]` notice.
  */
 export const ROUTE_POLICY =
   "Route a general standard to a skill, never to a memory or a prompt note: a coding or review standard, a rule for how every agent writes or behaves, or a harness-level decision that another agent or repo would need too. " +
-  "You cannot edit files, so return each one in a top-level `skillRoutes` array beside `edits`, as {\"target\": \"the file that owns the rule, such as skills/sw-factory/SKILL.md, skills/<name>/SKILL.md, config/AGENTS.md or a repo's AGENTS.md\", \"rule\": \"the rule in one or two sentences with the owner's words and the post or correction id\", \"evidence\": \"where the conversation says it\"}. " +
-  "The thread then makes that edit through a commit, as sieun-pi's refine-harness skill says. Leave out a rule the conversation shows was already put in that file. " +
+  "You cannot edit files, so return each one in a top-level `skillRoutes` array beside `edits`, as {\"target\": \"the repo and path of the file that owns the rule, such as sieun-pi skills/sw-factory/SKILL.md, auto-sns-agent .agents/skills/<group>/<name>/SKILL.md, sieun-pi config/AGENTS.md or auto-sns-agent AGENTS.md\", \"rule\": \"the rule in one or two sentences with the owner's words and the post or correction id\", \"evidence\": \"where the conversation says it\"}. " +
+  "pi-host hands each route to the agent that owns its file, which makes the edit through a commit, as sieun-pi's refine-harness skill says. Leave out a rule the conversation shows was already put in that file. " +
   "Keep memory for facts and decisions about this session's or agent's own products and systems, and route a one-off request or a task nowhere.";
 
 /**

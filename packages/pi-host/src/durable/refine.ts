@@ -13,8 +13,9 @@
  * entry it may edit in full and the agent's memory row (pi-harness `KEEP_POLICY`, `memory-row.ts`), so an update keeps what the entry held.
  *
  * A general standard, such as a coding standard or how every agent writes, goes to a skill rather than a store (owner, #sw-factory-build p110):
- * the planner returns it as a skill route (pi-harness `ROUTE_POLICY`), and the thread's root gets a `[skill-route]` input that has it make the
- * edit through a commit, as sieun-pi's `skills/refine-harness` says. A walk's throwaway test agent (`HostCall.test`) gets no route and no global
+ * the planner returns it as a skill route (pi-harness `ROUTE_POLICY`), and a `[skill-route]` input has the file's owner make the edit through a
+ * commit, as sieun-pi's `skills/refine-harness` says: the owner by the skills DB gets it in its work thread, and the learner's root gets the
+ * routes for its own agent's files and for files no agent owns (`skill-route.ts`). A walk's throwaway test agent (`HostCall.test`) gets no route and no global
  * write: every refine of it writes its own store, which goes with it, since a lesson from a made-up task must not change shared rules. On 11-21
  * a blind run's test agent got a route and pushed d87524e0, a config/AGENTS.md change for every agent.
  *
@@ -32,7 +33,7 @@ import { conversationText } from "../../../pi-harness/src/core/conversation.ts";
 import { readMemoryRow } from "../../../pi-harness/src/core/memory-row.ts";
 import {
   applyProposal, autoRefineInstructions, mergeHistory, newRefineId, noticeContent, outcomeContent, parseProposal, parseReview, plannerRequest, reviewRequest,
-  skillRouteContent, type AutoReason, type RefineRequest, type RefineResult,
+  type AutoReason, type RefineRequest, type RefineResult,
 } from "../../../pi-harness/src/core/refine.ts";
 import { appendRefinementLog, filesIdentity, mergeStates, readRefinementLog, readState, REFINEMENT_LOG, stateFile, updateState, type HarnessState, type Scope } from "../../../pi-harness/src/core/store.ts";
 import { assistantsAfter, contextSummary } from "./context-summary.ts";
@@ -40,6 +41,8 @@ import type { HostCall, HostModule, HostModuleOptions } from "./host-modules.ts"
 import { track } from "../loop-stall.ts";
 import { harnessNearest } from "./digest-worker.ts";
 import { sendRefine } from "./refine-cache.ts";
+import { ChatApp } from "./chat-app.ts";
+import { chatDesk, handRoutes, type HeldRoute, type RouteDesk } from "./skill-route.ts";
 import { getGlobalHarnessStateDir } from "./vendor/prime-harness.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -98,8 +101,11 @@ type Pending = { id: string; instructions?: string; about?: string; global?: boo
 /** The last auto-refine review: when it ran and the newest context entry it read, so the next one counts the turns after it. */
 type Reviewed = { at: number; after: number };
 
-/** Prime's `prime-agent.refinement` session entries: the pending request and each refine record of the conversation, and the last auto review. */
-export const RefineDoc = defineDoc<{ pending: Pending | null; records: JsonObject[]; reviewed?: Reviewed }>({
+/**
+ * Prime's `prime-agent.refinement` session entries: the pending request and each refine record of the conversation, and the last auto review.
+ * `held` keeps each skill route to another agent's work thread whose box was away, which a later settle or retry sends (`skill-route.ts`).
+ */
+export const RefineDoc = defineDoc<{ pending: Pending | null; records: JsonObject[]; reviewed?: Reviewed; held?: HeldRoute[] }>({
   kind: "prime.refine",
   version: 1,
   scope: "conversation",
@@ -118,7 +124,13 @@ export interface RefineModuleOptions extends HostModuleOptions {
   planner?: PlannerCall;
   /** Prime's auto-refine settings; default `autoRefineSettings(agentDir)`, read at each settle. */
   autoRefine?: () => AutoRefine;
+  /** Where skill routes go by the owner of their file; default apps/chat at `chatUrl` (`skill-route.ts` `chatDesk`). */
+  desk?: RouteDesk;
+  chatUrl?: string;
 }
+
+/** How long a route held for an away box waits before the next try, doubling up to the last. */
+const HELD_RETRY_MS = [60_000, 120_000, 300_000, 900_000];
 
 const json = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
@@ -173,6 +185,10 @@ export function refineModule(options: RefineModuleOptions): HostModule {
   /** The last refine of each store, so two refines of one store never overlap. */
   const stores = new Map<string, Promise<unknown>>();
   const keyOf = (call: HostCall) => `${call.thread.id}:${call.conversation}`;
+  let deskMade: RouteDesk | undefined;
+  const desk = () => (deskMade ??= options.desk ?? chatDesk(new ChatApp(options.chatUrl)));
+  /** The retry timer of each conversation's held routes, by `keyOf`. */
+  const retries = new Map<string, { timer: ReturnType<typeof setTimeout>; step: number }>();
 
   /**
    * Each store and refinement log as last parsed, by file, kept while the file's identity holds. A review and a refine read the global store,
@@ -202,7 +218,7 @@ export function refineModule(options: RefineModuleOptions): HostModule {
   const globalOf = (call: HostCall): string => call.globalDir ?? globalDir;
 
   const read = async (call: HostCall) => call.harness.snapshot(RefineDoc, call.conversation as ConversationId, context);
-  const write = (call: HostCall, change: (doc: { pending: Pending | null; records: JsonObject[]; reviewed?: Reviewed }) => void) =>
+  const write = (call: HostCall, change: (doc: { pending: Pending | null; records: JsonObject[]; reviewed?: Reviewed; held?: HeldRoute[] }) => void) =>
     call.harness.commit(async tx => change(await tx.doc(RefineDoc, call.conversation as ConversationId) as never), context);
 
   /** Runs `work` after the last refine of the store in `dir`. */
@@ -333,16 +349,11 @@ export function refineModule(options: RefineModuleOptions): HostModule {
         const applied = result.appliedEdits.filter(e => e.applied).length;
         const routed = result.skillRoutes?.length ? `, ${result.skillRoutes.length} skill routes` : "";
         call.log(`${outcomeContent(result)} (${result.id}, ${applied} of ${result.appliedEdits.length} edits applied, ${result.scope}${routed}${served.auto ? `, auto ${served.auto}` : ""})`);
-        // A general standard goes to a skill through a commit (skills/refine-harness, #sw-factory-build p110), so its routes start a turn of
-        // the thread's root, also for an auto-refine or a job's refine, since the root is the conversation that edits and commits or hands it on.
+        // A general standard goes to a skill through a commit (skills/refine-harness, #sw-factory-build p110). The file's owner makes that
+        // commit: a route for another agent's file goes to that agent's work thread, and the rest start a turn of this thread's root, also
+        // for an auto-refine or a job's refine, since the root is the conversation that edits and commits or hands it on (`route`).
         if (result.skillRoutes?.length && call.test) call.log(`skill routes of ${result.id} dropped: a test agent changes no shared rule`);
-        else if (result.skillRoutes?.length) {
-          const job = call.conversation === ROOT_CONVERSATION_ID ? undefined : call.conversation;
-          call.submitRoot({
-            text: skillRouteContent(result, job), requestId: `skill-route:${call.session}:${result.id}`, whenBusy: "followUp",
-            entry: { kind: "agent.message", data: { from: "refine", via: "skill-route" } },
-          }).catch(error => call.log(`skill route ${result.id} failed: ${message(error)}`));
-        }
+        else if (result.skillRoutes?.length) void route(call, result).catch(error => call.log(`skill route ${result.id} failed: ${message(error)}`));
         // Prime posts no notice for a refine with no applied edit, and an auto-refine's notice starts no turn; a job is not resumed either.
         if (applied > 0 && !served.auto && call.conversation === ROOT_CONVERSATION_ID) {
           call.submit({
@@ -365,6 +376,55 @@ export function refineModule(options: RefineModuleOptions): HostModule {
       }
       if (!abort.signal.aborted) await serve(call).catch(error => call.log(`refine: ${message(error)}`));
     })();
+  };
+
+  /**
+   * Hands a refine's skill routes on by the owner of each file (`skill-route.ts`). The root gets the routes it edits or sends on and a line
+   * for each owner pi-host sent to; a send whose box is away waits in the doc's `held` for `sendHeld`.
+   */
+  const route = async (call: HostCall, result: RefineResult): Promise<void> => {
+    const job = call.conversation === ROOT_CONVERSATION_ID ? undefined : call.conversation;
+    const learner = { thread: call.thread.id, session: call.session, ...(call.agent ? { agent: call.agent } : {}), ...(job === undefined ? {} : { job }) };
+    const out = await handRoutes(result.skillRoutes ?? [], learner, result.id, desk());
+    if (out.held.length) {
+      await write(call, d => { d.held = [...(d.held ?? []).filter(h => !out.held.some(o => o.requestId === h.requestId)), ...out.held]; });
+      retryHeld(call, 0);
+    }
+    if (out.sent || out.held.length) call.log(`skill routes of ${result.id}: ${out.sent} sent to their owners' work threads, ${out.held.length} held for an away box`);
+    if (out.learner) {
+      await call.submitRoot({
+        text: out.learner, requestId: `skill-route:${call.session}:${result.id}`, whenBusy: "followUp",
+        entry: { kind: "agent.message", data: { from: "refine", via: "skill-route" } },
+      });
+    }
+  };
+
+  /** Sends the conversation's held routes again; the ones whose box is still away stay, and one apps/chat refuses is dropped with a log line. */
+  const sendHeld = async (call: HostCall): Promise<number> => {
+    const held = (await read(call))?.held ?? [];
+    const done: string[] = [];
+    for (const item of held) {
+      const answer = await desk().send(call.thread.id, item);
+      if (answer === "away") continue;
+      done.push(item.requestId);
+      call.log(answer === "sent" ? `held skill route ${item.requestId} sent to ${item.to}` : `held skill route ${item.requestId} dropped: ${answer.missing}`);
+    }
+    if (done.length) await write(call, d => { d.held = (d.held ?? []).filter(h => !done.includes(h.requestId)); });
+    return held.length - done.length;
+  };
+
+  /** Tries the held routes after `delay`, and again after each next `HELD_RETRY_MS` step while some stay held. */
+  const retryHeld = (call: HostCall, step: number, delay = HELD_RETRY_MS[step]!): void => {
+    const key = keyOf(call);
+    if (retries.has(key)) return;
+    const timer = setTimeout(() => {
+      retries.delete(key);
+      void sendHeld(call)
+        .then(left => { if (left) retryHeld(call, Math.min(step + 1, HELD_RETRY_MS.length - 1)); })
+        .catch(error => call.log(`held skill routes: ${message(error)}`));
+    }, delay);
+    timer.unref?.();
+    retries.set(key, { timer, step });
   };
 
   /** Prime registers refine.* only for a depth 0 session; a job of an agent's thread gets it too, since its store is the agent's memory. */
@@ -395,13 +455,21 @@ export function refineModule(options: RefineModuleOptions): HostModule {
     },
     async settled(call) {
       if (!refines(call)) return;
+      if ((await read(call))?.held?.length) {
+        clearTimeout(retries.get(keyOf(call))?.timer);
+        retries.delete(keyOf(call));
+        retryHeld(call, 0, 0);
+      }
       await serve(call);
     },
     async closeThread(threadId) {
       for (const [key, now] of running) if (key.startsWith(`${threadId}:`)) now.abort.abort();
+      for (const [key, retry] of retries) if (key.startsWith(`${threadId}:`)) { clearTimeout(retry.timer); retries.delete(key); }
     },
     async shutdown() {
       for (const now of running.values()) now.abort.abort();
+      for (const retry of retries.values()) clearTimeout(retry.timer);
+      retries.clear();
     },
   };
 }

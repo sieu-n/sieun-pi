@@ -9,6 +9,8 @@
  * 4. Outside a run it answers Prime's "no active turn", and a child conversation gets no refine, as Prime registers it only at depth 0, unless
  *    the thread belongs to an agent, whose store outlives the job. A job gets no auto-refine review, as Prime reviews only at depth 0.
  * 5. A walk's test agent (`agent.ref` `test: true`) gets no skill route, and its refine writes its own store even when asked for global.
+ *    A route for another agent's file goes to that agent's work thread through apps/chat, a fake here, and the learner gets one line;
+ *    one for a file no agent owns stays with the learner, and one whose box is away waits in the doc until a later settle sends it.
  * 6. With the real pool/turns.py queue, an auto-refine's review and planner take a working slot as `<thread>` and give it back when the
  *    refine ends, so no finished refine holds a slot for the 1800 s lease.
  */
@@ -18,6 +20,8 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { fauxAssistantMessage, fauxProvider, fauxText, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -42,8 +46,33 @@ process.env.PRIME_AGENT_CODING_AGENT_DIR = join(dir, "agent");
 process.env.PI_OFFLINE = "1";
 process.env.PI_TELEMETRY = "0";
 
+/** apps/chat as the skill routes reach it: the skills DB, the agent list and each agent message, which answers 503 while `away` holds. */
+const chat = { away: false, messages: [] as { from: string; to: string; text: string; requestId: string }[], tries: 0 };
+let chatServer: Server;
+
 let rlm: DurableRlm;
 before(async () => {
+  chatServer = createServer((req, res) => {
+    let body = "";
+    req.on("data", chunk => { body += chunk; });
+    req.on("end", () => {
+      const send = (status: number, value: unknown) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(value)); };
+      if (req.method === "GET" && req.url === "/api/skills") {
+        return send(200, { skills: [{ owner: { kind: "agent", id: "ag_agent-factory" }, source: { kind: "git", repo: "sieun-pi", path: "skills/sw-factory" } }] });
+      }
+      if (req.method === "GET" && req.url === "/api/agents") return send(200, [{ id: "ag_agent-factory", name: "agent factory", thread: "af-work", host: "mac" }]);
+      const message = /^\/api\/threads\/([^/]+)\/agent-message$/.exec(req.url ?? "");
+      if (req.method === "POST" && message) {
+        chat.tries += 1;
+        if (chat.away) return send(503, { error: "agent factory (af-work) on mac is away now" });
+        chat.messages.push({ from: decodeURIComponent(message[1]!), ...JSON.parse(body) });
+        return send(200, { thread: "af-work", name: "agent factory", box: "mac", submission: chat.messages.length });
+      }
+      send(404, { error: "not in this fake" });
+    });
+  });
+  await new Promise<void>(resolve => chatServer.listen(0, "127.0.0.1", resolve));
+  process.env.PI_HOST_CHAT_URL = `http://127.0.0.1:${(chatServer.address() as AddressInfo).port}`;
   // The kernel's Python in this file's own temp folder (rlmOptions' venvRoot), never pi-rlm's shared /tmp/pi-rlm-test venv: a test agent's
   // fence shows only its home's /tmp folder of the real /tmp, so its kernel found no Python there after 48b76793e.
   delete process.env.PI_RLM_PYTHON;
@@ -51,6 +80,7 @@ before(async () => {
 });
 after(async () => {
   await rlm?.shutdown();
+  chatServer?.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -74,7 +104,11 @@ function model(messages: Message[]): ReturnType<typeof say> {
     if (text.includes("agent seo's memory")) return fauxAssistantMessage([fauxText(JSON.stringify({
       summary: "Keep the keyword decision and route the JSON rule", rationale: "The owner gave a product decision and a general standard.", expectedOutcome: "Memory holds the decision and a skill gets the rule.",
       edits: [{ action: "create", kind: "memory", id: "keyword_list", title: "keyword list", content: "seo targets the 40 keywords in keywords.csv.", path: "test" }],
-      skillRoutes: [{ target: "skills/sw-factory/SKILL.md", rule: "Never paste raw JSON in a post (p9).", evidence: "the owner's second message" }, { target: "", rule: "dropped" }],
+      skillRoutes: [
+        { target: "sieun-pi skills/sw-factory/SKILL.md", rule: "Never paste raw JSON in a post (p9).", evidence: "the owner's second message" },
+        { target: "config/AGENTS.md", rule: "Run big suites under heavy.", evidence: "the owner's second message" },
+        { target: "", rule: "dropped" },
+      ],
     }))]);
     if (text.includes("agent blind's memory")) return fauxAssistantMessage([fauxText(JSON.stringify({
       summary: "Keep the file rule and route it", rationale: "The test task taught a rule.", expectedOutcome: "The rule reaches every agent.",
@@ -205,7 +239,7 @@ test("in an agent's thread, auto-refine reviews after the turn interval and writ
   }
 });
 
-test("in an agent's thread, a general standard goes to a skill route that starts a turn of the root, and the product decision stays in memory", { timeout: 180_000 }, async () => {
+test("in an agent's thread, a general standard goes to the owner of its file, held while its box is away, and the product decision stays in memory", { timeout: 180_000 }, async () => {
   const settings = join(dir, "agent", "settings.json");
   const kept = existsSync(settings) ? readFileSync(settings, "utf8") : undefined;
   writeFileSync(settings, JSON.stringify({ ...(kept ? JSON.parse(kept) : {}), autoRefine: { turnInterval: 2, cooldownMs: 0 } }));
@@ -225,19 +259,31 @@ test("in an agent's thread, a general standard goes to a skill route that starts
   try {
     const { id } = await threads.create({ name: "seo" });
     await threads.docPut(id, "agent.ref", { agent: "ag_seo", dir: folder, role: "work" });
+    chat.away = true;
     for (const text of ["target the 40 keywords in keywords.csv", "never paste raw JSON in a post"]) {
       const sent = await threads.submit(id, { text });
       assert.equal((await threads.wait(id, sent.submission)).status, "done");
     }
     const entries = async () => (await threads.entries(id, { after: 0, limit: 500 })).entries;
-    const [route] = await until("the skill route", async () => { const r = inputs(await entries()).filter(i => i.data?.via === "skill-route"); return r.length ? r : undefined; }, 30_000);
+    const [route] = await until("the skill route", async () => { const r = inputs(await entries()).filter(i => i.data?.via === "skill-route"); return r.length ? r : undefined; }, 60_000);
     assert.match(route!.text, /^\[skill-route\]\n\nRefine found a general standard that belongs in a skill/);
     assert.match(route!.text, /refine-harness skill/);
-    assert.match(route!.text, /\n- skills\/sw-factory\/SKILL\.md: Never paste raw JSON in a post \(p9\)\. \(the owner's second message\)$/);
-    assert.equal(route!.text.split("\n- ").length, 2, "a route with no target is dropped");
+    assert.match(route!.text, /\n- config\/AGENTS\.md: Run big suites under heavy\. \(the owner's second message\)\n/, "a file no agent owns stays with the learner");
+    assert.match(route!.text, /\npi-host sent the rule for sieun-pi skills\/sw-factory\/SKILL\.md to agent factory, which owns that file, and holds it until mac is back\. Change nothing in it\.$/);
+    assert.equal(route!.text.split("\n- ").length, 2, "the owned route and the route with no target are not in the learner's list");
+    assert.ok(chat.tries > 0 && chat.messages.length === 0, "the send met the away box");
+    chat.away = false;
+    const again = await threads.submit(id, { text: "hello" });
+    assert.equal((await threads.wait(id, again.submission)).status, "done");
+    const [held] = await until("the held route sent", async () => (chat.messages.length ? chat.messages : undefined), 30_000);
+    assert.equal(held!.from, id);
+    assert.equal(held!.to, "af-work");
+    assert.match(held!.requestId, new RegExp(`^skill-route:${id}:refine_\\d+:ag_agent-factory$`));
+    assert.match(held!.text, new RegExp(`^\\[skill-route\\] from seo \\(thread ${id}\\)\\n\\n`));
+    assert.match(held!.text, /\n- sieun-pi skills\/sw-factory\/SKILL\.md: Never paste raw JSON in a post \(p9\)\. \(the owner's second message\)$/);
     const store = readState(join(folder, "harness"), "local");
     assert.equal(store.entries.memory.keyword_list.content, "seo targets the 40 keywords in keywords.csv.");
-    assert.deepEqual(store.refinements.at(-1).changes, ["create memory:keyword_list", "route skills/sw-factory/SKILL.md"]);
+    assert.deepEqual(store.refinements.at(-1).changes, ["create memory:keyword_list", "route sieun-pi skills/sw-factory/SKILL.md", "route config/AGENTS.md"]);
     const plan = planned.findLast(p => p.includes("agent seo's memory"))!;
     assert.match(plan, /Route a general standard to a skill, never to a memory or a prompt note/);
     assert.match(plan, /return a general standard as a skillRoutes item instead of an entry/);

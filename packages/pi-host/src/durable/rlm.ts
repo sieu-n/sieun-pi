@@ -357,7 +357,7 @@ export class DurableRlm {
   private readonly summaries = new Map<string, { tail: number; summary: ContextSummary }>();
 
   private constructor(readonly tool: PiTool, private readonly options: DurableRlmOptions) {
-    const moduleOptions = { agentDir: options.agentDir, log: (line: string) => this.log(line) };
+    const moduleOptions = { agentDir: options.agentDir, log: (line: string) => this.log(line), ...(options.chatUrl ? { chatUrl: options.chatUrl } : {}) };
     this.modules = options.modules ?? [goalModule(moduleOptions), refineModule(moduleOptions), heartbeatModule(moduleOptions), mcpModule(moduleOptions)];
     this.idleMs = options.idleMs ?? 10 * 60_000;
     const env = Number(process.env.RLM_MAX_DEPTH ?? "2");
