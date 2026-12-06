@@ -40,8 +40,8 @@ export const SHORTCUT_GROUPS = [
       { id: "agents", label: "Agents", keys: ["mod", "2"] },
       { id: "board", label: "Board", keys: ["mod", "3"] },
       { id: "settings", label: "Settings", keys: ["mod", ","] },
-      { id: "back", label: "Back", keys: ["mod", "["] },
-      { id: "forward", label: "Forward", keys: ["mod", "]"] },
+      { id: "back", label: "Back", keys: ["mod", "arrowleft"], also: [["mod", "["]] },
+      { id: "forward", label: "Forward", keys: ["mod", "arrowright"], also: [["mod", "]"]] },
     ],
   },
   {
@@ -89,8 +89,8 @@ export function shortcut(id: ShortcutId): Shortcut {
   return byId.get(id)!;
 }
 
-const MAC: Record<string, string> = { mod: "⌘", shift: "⇧", alt: "⌥", arrowup: "↑", arrowdown: "↓", enter: "↩", escape: "Esc", tab: "⇥", delete: "⌦" };
-const OTHER: Record<string, string> = { mod: "Ctrl", shift: "Shift", alt: "Alt", arrowup: "↑", arrowdown: "↓", enter: "Enter", escape: "Esc", tab: "Tab", delete: "Delete" };
+const MAC: Record<string, string> = { mod: "⌘", shift: "⇧", alt: "⌥", arrowup: "↑", arrowdown: "↓", arrowleft: "←", arrowright: "→", enter: "↩", escape: "Esc", tab: "⇥", delete: "⌦" };
+const OTHER: Record<string, string> = { mod: "Ctrl", shift: "Shift", alt: "Alt", arrowup: "↑", arrowdown: "↓", arrowleft: "←", arrowright: "→", enter: "Enter", escape: "Esc", tab: "Tab", delete: "Delete" };
 
 /** Each key's label in order, ⌘ ⇧ K on a Mac and Ctrl Shift K elsewhere, for a row of <kbd>. */
 export function keyCaps(keys: Keys, mac = isMac): string[] {

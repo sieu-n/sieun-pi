@@ -78,10 +78,24 @@
     else if (unreadOnly) toast.show("No unread conversations");
   }
 
-  function onKeydown(e: KeyboardEvent) {
+  const TEXT_INPUTS: ReadonlySet<string> = new Set(["text", "search", "url", "email", "tel", "password", "number"]);
+
+  /** Cmd+Left and Cmd+Right move the caret in a text box that holds text; in an empty one, such as a fresh message box, they go back or forward. */
+  function movesCaret(e: KeyboardEvent): boolean {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return false;
+    const box = e.target;
+    if (box instanceof HTMLTextAreaElement) return box.value !== "";
+    if (box instanceof HTMLInputElement) return TEXT_INPUTS.has(box.type) && box.value !== "";
+    return box instanceof HTMLElement && box.isContentEditable && (box.textContent ?? "") !== "";
+  }
+
+  /** Back and Forward run before any part sees the key, so a focused tab strip, card grid or toolbar never takes Cmd+Left as its own arrow. */
+  const BEFORE_PARTS: ReadonlySet<ShortcutId> = new Set(["back", "forward"]);
+
+  function onKeydown(e: KeyboardEvent, capture = false) {
     if (e.defaultPrevented || composing(e)) return;
     const hit = SHORTCUTS.find((s) => ACTIONS[s.id] && matches(e, s));
-    if (!hit) return;
+    if (!hit || BEFORE_PARTS.has(hit.id) !== capture || movesCaret(e)) return;
     if (!OVER_DIALOGS.has(hit.id) && document.querySelector("dialog[open], [role=menu]")) return;
     e.preventDefault();
     ACTIONS[hit.id]?.();
@@ -95,7 +109,7 @@
   }
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window onkeydown={(e) => onKeydown(e)} onkeydowncapture={(e) => onKeydown(e, true)} />
 
 <Shell>
   {#if router.route.page === "messages"}
