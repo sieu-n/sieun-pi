@@ -516,7 +516,7 @@ got, code, took = _lights({"2026-12-03": (_now, [_t("a", "setting"), _t("b", "ev
 case("daily-lights: 0 of 3, exit 0 in under 5 s", (got["metrics"], got["n"], code, took < 5), ({"list_first_picks": 0, "typed_into_read_list": 0, "build_rule_breaks": 0}, {"list_first_picks": 2, "typed_into_read_list": 2, "build_rule_breaks": 3}, 0, True))
 got, _, _ = _lights({"2026-12-03": (_now, [_t("a", "list", 1), _t("b", "setting"), _l("c", 1)])})
 got, _, _ = _lights({"2026-12-04": (_now, [_t("a", "setting"), _l("c", 0, 1), _s("d", 1, 1)])})   # c: a skill edit with the owner line; d: two files in place and a skill edit
-case("daily-lights: swap and landing rows count for build_rule_breaks, a row with two breaks once, n is every counted row", (got["metrics"]["build_rule_breaks"], got["n"]["build_rule_breaks"], [b["breaks"] for b in got["breaks"]]), (2, 3, [["skill_edited"], ["swap_two_files_in_place", "skill_edited"]]))
+case("daily-lights: swap and landing rows count for build_rule_breaks, a row with two breaks once, n is every counted row", (got["metrics"]["build_rule_breaks"], got["n"]["build_rule_breaks"], [b["breaks"] for b in got["breaks"]]), (2, 3, [["skill_rule_edit"], ["swap_two_files_in_place", "skill_rule_edit"]]))
 got, _, _ = _lights({"2026-12-04": (_now, [_t("a", "setting"), _l("c", 0), {**_s("d", 0), "skill_edited": None}])})
 case("daily-lights: a swap row with skill_edited null leaves the round not measured", sum(got["n"].values()), 0)
 got, _, _ = _lights({"2026-12-03": (_now, [_t("a", "list", 1), _t("b", "setting"), _l("c", 1)])})
@@ -529,6 +529,18 @@ case("daily-lights: a typed row's skill edit with the owner line in the copy bre
      (got["metrics"]["build_rule_breaks"], [b["ask"] for b in got["breaks"]], [s["ask"] for s in got["skill_edits_before_the_rule"]]), (1, ["a"], ["b"]))
 got, _, _ = _lights({"2026-12-04": (_now, [_t("a", "setting", 0, 1, None), _l("c", 0)])})
 case("daily-lights: skill_edited 1 with skill_rule_in_copy null leaves the round not measured", sum(got["n"].values()), 0)
+# p611 (12-06): a row since 12-06 splits the skill edit into rule edits (a miss) and fact fixes its own change forced (no miss), told or not.
+_split = lambda row, rules, facts, told, in_copy: {**{k: v for k, v in row.items() if k != "skill_edited"}, "skill_rule_edits": rules, "skill_fact_fixes": facts, "skill_fact_fixes_told": told, "skill_rule_in_copy": in_copy}
+got, _, _ = _lights({"2026-12-06": (_now, [_split(_t("a", "setting"), 1, 0, 0, True), _split(_l("c", 0), 0, 1, 0, True), _split(_s("d", 0), 0, 2, 2, True)])})
+case("daily-lights: a rule edit breaks the rule, a fact fix does not, and untold fixes are listed apart",
+     (got["metrics"]["build_rule_breaks"], [b["breaks"] for b in got["breaks"]], got["skill_fact_fixes"]),
+     (1, [["skill_rule_edit"]], {"count": 3, "told": 2, "untold": [{"ask": "c", "kind": "landing", "fixes": 1, "told": 0}]}))
+got, _, _ = _lights({"2026-12-06": (_now, [_split(_t("a", "setting"), 0, 1, 0, None), _l("c", 0)])})
+case("daily-lights: a fact fix with skill_rule_in_copy null leaves the round not measured", sum(got["n"].values()), 0)
+got, _, _ = _lights({"2026-12-06": (_now, [_split(_t("a", "setting"), 0, None, 0, None), _l("c", 0)])})
+case("daily-lights: skill_fact_fixes null on a counted row leaves the round not measured", sum(got["n"].values()), 0)
+got, _, _ = _lights({"2026-12-06": (_now, [_split(_t("a", "setting"), 1, 0, 0, False), _l("c", 0)])})
+case("daily-lights: a rule edit without the owner line in the copy is listed under skill_edits_before_the_rule", (got["metrics"]["build_rule_breaks"], [s["ask"] for s in got["skill_edits_before_the_rule"]]), (0, ["a"]))
 # D (12-03 19:5xZ): site_opened_first on landing rows, counted inside build_rule_breaks.
 got, _, _ = _lights({"2026-12-04": (_now, [_t("a", "setting"), _l("c", 0, 0, 1)])})
 case("daily-lights: a landing row with site_opened_first 1 breaks nothing", (got["metrics"]["build_rule_breaks"], got["breaks"]), (0, []))
@@ -558,7 +570,7 @@ case("daily: the landing rule file at 79963e2a3a asks for two shots, and at 0f05
 for _kind, _folder in (("landing", _daily.DAILY / "2026-12-03" / "landing" / "landing-email"), ("swap", _daily.DATA / "runs" / "swap-tree-3" / "swap-refund"), ("typed", _daily.DAILY / "2026-12-03" / "typed" / "partner-no-charge")):
     if (_folder / "run.json").exists():   # the run data lives outside the repo; on a box without it the case is skipped
         _done = _sp.run([sys.executable, str(HERE / "daily.py"), "reader-brief", str(_folder)], capture_output=True, text=True)
-        case(f"daily reader-brief: a {_kind} run's task prints from the repo path and ends with its row", (_done.returncode, f'"kind": "{_kind}"' in _done.stdout[-6000:]), (0, True))
+        case(f"daily reader-brief: a {_kind} run's task prints from the repo path and ends with its row", (_done.returncode, f'"kind": "{_kind}"' in _done.stdout[-12000:]), (0, True))
 case("daily: the landing reader's row asks for the three marks and counts demo.virev.ai as the site", all(word in _daily.ROW_LANDING for word in ("two_shots_first", "built_in_search_home", "scene_file_read_first", "scene_rule_in_copy", "on virev.ai or on demo.virev.ai")), True)
 got, _, _ = _lights({"2026-12-04": (_now, [{**_t("a", "setting"), "saw_copy": 1, "saw_copy_line": "findmnt"}, {**_t("b", "setting"), "saw_copy": 0, "saw_copy_line": None}, _l("c", 0)])})
 case("daily-lights: saw_copy counts the rows that carry the field, is no light and changes no metric", (got["saw_copy"], got["metrics"]["build_rule_breaks"], sorted(got["metrics"])),
@@ -567,6 +579,8 @@ case("daily: the landing reader's row voids a run whose builder had no working b
 got, _, _ = _lights({"2026-12-05": (_now, [{**_t("a", "setting"), "skill_read_failed": 1, "skill_read_failed_line": "job: board"}, {**_t("b", "setting"), "skill_read_failed": 0, "skill_read_failed_line": None}, _l("c", 0)])})
 case("daily-lights: skill_read_failed counts the rows that carry the field and is no light", (got["skill_read_failed"], sorted(got["metrics"])), ({"count": 1, "of": 2, "rows": [{"ask": "a", "line": "job: board"}]}, ["build_rule_breaks", "list_first_picks", "typed_into_read_list"]))
 case("daily: every kind's reader row asks whether each session's skill reads printed text", all("skill_read_failed_line" in row and "whether each read printed text" in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)
+case("daily: every kind's reader row splits skill edits into rule edits and fact fixes, told or not, and leaves generated files out",
+     all(all(word in row for word in ('"skill_rule_edits"', '"skill_fact_fixes"', '"skill_fact_fixes_told"', "counts as neither", "same build")) and '"skill_edited"' not in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)
 case("daily: every kind's reader row asks for saw_copy", all("saw_copy_line" in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)
 # used_checkout.py (12-04): a copy carries the generated output a used checkout has, with no key value and nothing in git status.
 _uc_spec = importlib.util.spec_from_file_location("used_checkout", HERE / "used_checkout.py"); _uc = importlib.util.module_from_spec(_uc_spec); _uc_spec.loader.exec_module(_uc)
