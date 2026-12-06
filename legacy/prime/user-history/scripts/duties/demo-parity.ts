@@ -4,7 +4,7 @@ import { readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
+import { carriedLight, light } from "../../../../../apps/chat/scripts/duties/light.ts";
 import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
 
 /**
@@ -21,8 +21,8 @@ import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty
  * The walk is a headful aside-browser walk that the duty's job runs and saves to WALK_FILE as a `ParityWalk`, with its shots beside it under
  * parity-walk/<date>/. This script never opens a browser. A walk is due (`walkDue`) only when 5180 runs another pin than the saved walk's, or
  * origin/staging landed a commit on ONBOARDING_PATHS or HOME_PATHS since the saved walk's staging revision. Otherwise the saved walk still
- * describes 5180 whatever its age, so its numbers stand. While no walk is saved or one is due, both walk lights are amber "not measured" and a
- * `walk_due` item in `flagged` names the reason and its sha. Until 12-01 a walk was due every day, and the designer's 7 days to 12-01 took
+ * describes 5180 whatever its age, so its numbers stand. While no walk is saved, both walk lights are amber "not measured"; while one is due,
+ * they show the saved walk's numbers amber with its day. Either way a `walk_due` item in `flagged` names the reason and its sha. Until 12-01 a walk was due every day, and the designer's 7 days to 12-01 took
  * 7,221 turns and $440, mostly on these walks.
  * With each walk_due item it names whether staging's onboarding changed since the saved walk's staging revision (`signUpItem`), because
  * each fresh staging sign-up screens its first campaign's real creator pool, about 4,800 Jev calls a walk on 11-28 from the prepaid balance prod
@@ -80,12 +80,16 @@ export type ParityMetric = "shipped_differences" | "onboarding_problems" | "pin_
 
 /**
  * The duty's lights, the headline first. `screens` is the count of screens the walk numbers were counted over, 0 for no walk or a due
- * one. A number the run did not read is left out of `metrics`, and its light is amber "not measured".
+ * one. A number the run did not read is left out of `metrics`, and its light is amber "not measured". `dueWalk` is the saved walk a due
+ * walk replaces: its two numbers show amber with the day it was read, because staging lands on Home and onboarding several times a day,
+ * and on 12-06 a walk saved minutes earlier with 6 broken steps read "not measured" after one more Home land.
  */
-export function parityLights(metrics: Partial<Record<ParityMetric, number>>, screens = 0): Light[] {
+export function parityLights(metrics: Partial<Record<ParityMetric, number>>, screens = 0, dueWalk?: { at: number; screens: number }): Light[] {
+  const walkLight = (label: string, value: number | undefined) => dueWalk && value !== undefined
+    ? carriedLight(light(label, value, "<=", 0, "", dueWalk.screens), dueWalk.at) : light(label, value, "<=", 0, "", screens);
   return [
-    light("differences between 5180 and staging", metrics.shipped_differences, "<=", 0, "", screens),
-    light("broken onboarding steps, 5180 and staging", metrics.onboarding_problems, "<=", 0, "", screens),
+    walkLight("differences between 5180 and staging", metrics.shipped_differences),
+    walkLight("broken onboarding steps, 5180 and staging", metrics.onboarding_problems),
     light("5180's app code behind staging", metrics.pin_behind_h, "<=", PIN_BEHIND_MAX_H, " h"),
   ];
 }
@@ -124,7 +128,7 @@ export function walkDue(walk: ParityWalk, livePin: string, staging: StagingLands
  * The walk numbers and items for a walk read at `now` against the pin 5180 runs (`livePin`, a full sha) and what staging landed since it;
  * `n` is 0 for no walk or a due one.
  */
-export function walkReading(walk: ParityWalk | null, livePin: string, now: number, staging: StagingLands): { metrics: Record<string, number>; n: Record<string, number>; flagged: Item[] } {
+export function walkReading(walk: ParityWalk | null, livePin: string, now: number, staging: StagingLands): { metrics: Record<string, number>; n: Record<string, number>; flagged: Item[]; dueWalk?: { at: number; screens: number } } {
   if (!walk) {
     return { metrics: {}, n: { onboarding_problems: 0, shipped_differences: 0 }, flagged: [{ at: now, kind: "walk_due",
       excerpt: `no parity walk saved at ${WALK_FILE} yet, so neither walk number is measured; walk and save it there as a ParityWalk (demo-parity.ts)` }] };
@@ -138,7 +142,8 @@ export function walkReading(walk: ParityWalk | null, livePin: string, now: numbe
     ...walk.shippedDifferences.map(item => ({ at: Date.parse(walk.at), kind: "shipped_difference", excerpt: `${item.screen}: ${item.what}` })),
   ];
   if (due) flagged.push({ at: now, kind: "walk_due", excerpt: `${due}; walk again and save it to ${WALK_FILE}` });
-  return { metrics, n: { onboarding_problems: screens, shipped_differences: screens }, flagged };
+  const dueWalk = due ? { at: Date.parse(walk.at), screens: walk.screens.length } : undefined;
+  return { metrics, n: { onboarding_problems: screens, shipped_differences: screens }, flagged, dueWalk };
 }
 
 export async function git(...args: string[]): Promise<string> {
@@ -228,7 +233,7 @@ if (isMain(import.meta.url)) {
   const walk = walkReading(saved, live.pin, now, staging);
   const signUp = walk.flagged.some(item => item.kind === "walk_due") ? [signUpItem(saved, staging, now)] : [];
   const metrics = { ...lag.metrics, ...walk.metrics };
-  const json = JSON.stringify({ lights: parityLights(metrics, walk.n.shipped_differences), metrics, n: walk.n,
+  const json = JSON.stringify({ lights: parityLights(metrics, walk.n.shipped_differences, walk.dueWalk), metrics, n: walk.n,
     flagged: [...live.flagged, ...lag.flagged, ...walk.flagged, ...signUp] });
   if (process.env.OUTPUT_FILE) await writeFile(process.env.OUTPUT_FILE, json);
   else process.stdout.write(`${json}\n`);

@@ -14,7 +14,7 @@ const walk = (ageMs: number, over: Partial<ParityWalk> = {}): ParityWalk => ({
 const UNCHANGED: StagingLands = { since: "6e677c5d7f495f3a3aa3d686b6db2ef70c9ba0b3", onboarding: [], home: [] };
 const lightsOf = (saved: ParityWalk | null, pinBehindH: number, staging = UNCHANGED, livePin = PIN) => {
   const read = walkReading(saved, livePin, NOW, staging);
-  return parityLights({ pin_behind_h: pinBehindH, ...read.metrics }, read.n.shipped_differences);
+  return parityLights({ pin_behind_h: pinBehindH, ...read.metrics }, read.n.shipped_differences, read.dueWalk);
 };
 
 test("a fresh walk with nothing wrong reads green, the differences first", () => {
@@ -60,6 +60,12 @@ test("a staging land on Home makes the walk due and names its sha, while onboard
   assert.match(due!.excerpt, /^staging landed 2 commits on Home since the saved walk's staging 6e677c5d7f, the newest 97e2d82158;/);
   assert.deepEqual(lightsOf(walk(3_600_000), 2, staging).map(one => one.color), ["amber", "amber", "green"]);
   assert.equal(signUpItem(walk(3_600_000), staging, NOW).kind, "onboarding_unchanged");
+});
+
+test("a due walk shows the saved walk's numbers amber with its day, never 'not measured'", () => {
+  const staging = { ...UNCHANGED, home: ["63eea2958faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] };
+  const saved = walk(600_000, { onboardingProblems: [{ env: "staging", step: "brand", what: "no store products" }, { env: "staging", step: "brand-accounts", what: "wrong TikTok" }] });
+  assert.deepEqual(lightsOf(saved, 2, staging).map(one => [one.value, one.color]), [["0, read 2026-11-29", "amber"], ["2, read 2026-11-29", "amber"], ["2 h", "green"]]);
 });
 
 test("a staging land on onboarding makes the walk due and asks for a fresh sign-up with its sha", () => {
