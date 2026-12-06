@@ -170,6 +170,10 @@ const jobId = (node: TreeNode): string => `${ids.frontend}:${node.id}`;
 
 before(async () => {
   s = await start();
+  // The fixture's check-ins are due, and the board clock's first tick 30 s after the start begins their jobs. When test 1 ran past 30 s,
+  // at box load 389 to 418 on 12-06, those jobs' rows and times fell into its reads (14 times events for 12 writes). The test measures the
+  // events of its own writes, so it stops the clock's timer; a tick here instead left the page that asks for times without a job row.
+  clearInterval((s.app.boards as unknown as { timer: NodeJS.Timeout }).timer);
   host = s.host as FixtureHost;
   const at = Date.now();
   running = Array.from({ length: RUNNING_JOBS }, (_, i) => host.addChild(thread(), 1, `running job ${i}`, at - 1_000 + i, "running"));
