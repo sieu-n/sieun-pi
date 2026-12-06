@@ -144,6 +144,9 @@ export function noteWork(name: string, at = performance.now()): void {
   if (recentWork.length > RECENT_WORK) recentWork.shift();
 }
 
+/** Starts the probe's count of gaps at `at` ms with no gap recorded; exported so a test can feed readings. */
+export function startCpuWindow(at: number, sched: ThreadSched | null): void { lastTick = sched ? { at, sched } : null; }
+
 /** Takes one tick at `at` ms; exported so a test can feed readings. */
 export function noteCpuTick(at: number, sched: ThreadSched | null): void {
   if (!sched) return;
@@ -255,6 +258,9 @@ export function takeLatency(): ChatLatency | undefined {
   slowestSend = { ms: 0, route: "" };
   longestGc = null;
   longestGap = null;
+  // The probe counts the next gap from now. Until 12-06 it kept its last tick, so a gap that began before a take-over's window started over
+  // went into that window: the 02:57:31Z line read a 1,071 ms gap, 965 ms of it waiting for a CPU, beside a 116 ms loop stall.
+  startCpuWindow(performance.now(), readSched());
   foldedLoopMs = 0;
   loop!.reset();
   return taken;

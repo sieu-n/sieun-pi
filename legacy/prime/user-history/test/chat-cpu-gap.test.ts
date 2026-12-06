@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { performance } from "node:perf_hooks";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
-import { kernelNs, majorFaults, noteCpuTick, noteWork, takeLatency, timeRead } from "../src/chat-latency.ts";
+import { kernelNs, majorFaults, noteCpuTick, startCpuWindow, noteWork, takeLatency, timeRead } from "../src/chat-latency.ts";
 import { harnessSlow, slowChat } from "../src/harness-slow.ts";
 
 const box = { box: "us-metal02", own: true, from: 0, to: 1, misses: [], faults: [] };
@@ -14,8 +14,8 @@ const box = { box: "us-metal02", own: true, from: 0, to: 1, misses: [], faults: 
 test("the window keeps the longest gap between ticks and what the main thread did in it, and the next window starts without one", () => {
   timeRead({ method: "POST" } as IncomingMessage, {} as ServerResponse, "/");
   const t0 = performance.now();
-  noteCpuTick(t0, { run: 0, wait: 0 });
   takeLatency();
+  startCpuWindow(t0, { run: 0, wait: 0 });
   noteCpuTick(t0 + 50, { run: 10e6, wait: 5e6 });
   noteCpuTick(t0 + 1250, { run: 100e6, wait: 1055e6 });
   noteCpuTick(t0 + 1300, { run: 140e6, wait: 1060e6 });
@@ -53,8 +53,8 @@ test("the flag says what the main thread did in the stall, and a stall it spent 
 test("the longest gap names the work that started in it, and the flag says it", () => {
   timeRead({ method: "POST" } as IncomingMessage, {} as ServerResponse, "/");
   const t0 = performance.now() + 10_000;
-  noteCpuTick(t0, { run: 0, wait: 0 });
   takeLatency();
+  startCpuWindow(t0, { run: 0, wait: 0 });
   noteWork("catalog projection", t0 + 20);
   noteCpuTick(t0 + 50, { run: 40e6, wait: 0 });
   noteWork("copy mac: full list", t0 + 60);
@@ -70,8 +70,8 @@ test("the longest gap names the work that started in it, and the flag says it", 
 test("the longest gap counts the main thread's major page faults in it, and the flag says how many pages it read back", () => {
   timeRead({ method: "POST" } as IncomingMessage, {} as ServerResponse, "/");
   const t0 = performance.now() + 20_000;
-  noteCpuTick(t0, { run: 0, wait: 0, faults: 7299 });
   takeLatency();
+  startCpuWindow(t0, { run: 0, wait: 0, faults: 7299 });
   noteCpuTick(t0 + 50, { run: 4e6, wait: 0, faults: 7300 });
   noteCpuTick(t0 + 2103, { run: 12e6, wait: 3e6, faults: 8112 });
   const taken = takeLatency();
@@ -93,8 +93,8 @@ test("this thread's own stat gives a major fault count", { skip: !existsSync("/p
 test("the longest gap splits the main thread's run time into its kernel part, and the flag says it", () => {
   timeRead({ method: "POST" } as IncomingMessage, {} as ServerResponse, "/");
   const t0 = performance.now() + 30_000;
-  noteCpuTick(t0, { run: 0, wait: 0, kernel: 0 });
   takeLatency();
+  startCpuWindow(t0, { run: 0, wait: 0, kernel: 0 });
   noteCpuTick(t0 + 50, { run: 40e6, wait: 0, kernel: 10e6 });
   noteCpuTick(t0 + 1300, { run: 1290e6, wait: 2e6, kernel: 1180e6 });
   const taken = takeLatency();
@@ -105,4 +105,14 @@ test("the longest gap splits the main thread's run time into its kernel part, an
 
 test("the system time is the 13th field after the command, in ns", () => {
   assert.equal(kernelNs("1612588 (node (main) x) S 8987 2154811 2154811 0 -1 4194304 2048908 571 7299 0 21381 9119 0 0 20"), 9119e7);
+});
+
+// 02:57:31Z on 12-06: the first line after a take-over read a 1,071 ms gap that began before its window started over, beside a 116 ms loop stall.
+test("a new window counts its gaps from its own start, not from the probe's tick before it", { skip: !existsSync("/proc/thread-self/schedstat") }, async () => {
+  timeRead({ method: "POST" } as IncomingMessage, {} as ServerResponse, "/");
+  noteCpuTick(performance.now() - 60_000, { run: 0, wait: 0 });
+  takeLatency();
+  await sleep(120);
+  const taken = takeLatency();
+  assert.ok((taken?.gapMs ?? 0) < 30_000, `the window read a ${taken?.gapMs} ms gap from before it started`);
 });
