@@ -55,8 +55,12 @@ function respond({ messages }: { messages: readonly Message[] }) {
 
 async function run(step: Step) {
   const seen = results((await threads.entries(id, { after: 0, limit: 1000 })).entries).length;
-  await threads.submit(id, { text: `DO ${JSON.stringify(step)}` });
-  return until(`a tool result on ${id}`, async () => results((await threads.entries(id, { after: 0, limit: 1000 })).entries)[seen], 120_000);
+  const { submission } = await threads.submit(id, { text: `DO ${JSON.stringify(step)}` });
+  // The turn's settle, not a clock: at a load of 350 to 450 on 12-06 a fenced kernel took 71 s to start and this file failed a 120 s wait (p614).
+  const settled = await threads.wait(id, submission);
+  const result = results((await threads.entries(id, { after: 0, limit: 1000 })).entries)[seen];
+  assert.ok(result, `no tool result on ${id} for ${JSON.stringify(step)}: its turn ended ${settled.status}`);
+  return result;
 }
 
 /** A Python script that prints how many processes `ps` lists, whether the stand-in's pid shows, every agent id seen and its pid namespace. */
