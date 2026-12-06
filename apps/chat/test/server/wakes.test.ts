@@ -15,7 +15,7 @@ import { ChatDb } from "../../server/chat-db.ts";
 import { JsonMove } from "../../server/json-move.ts";
 import { armWake, startThreadWakes, wakeSession, wakeTarget } from "../../server/wakes.ts";
 import { FolderWakes, owedWakesOf, WAKES, WakeRows, type WakeStore } from "../../server/wakes-db.ts";
-import { readConfig } from "../../server/config.ts";
+import { fixtureConfig } from "../../server/config.ts";
 import { start } from "./helpers.ts";
 
 const THREAD = "0f3c2a51-7d1e-4b8a-9c55-1d2e3f4a5b6c";
@@ -26,7 +26,7 @@ const MIN = 60_000;
  * records each submit, and a waiter for the next one. The host answers each message at once, or with `busy` set only when `answer` is
  * called, as a thread that works through its queue. `reopen` reads the wakes again as the next server process does.
  */
-function rig(t: { after(fn: () => Promise<void> | void): void }, inDb = (readConfig([]).dbKinds ?? []).includes(WAKES.kind)) {
+function rig(t: { after(fn: () => Promise<void> | void): void }, inDb = (fixtureConfig(tmpdir()).dbKinds ?? []).includes(WAKES.kind)) {
   const dir = mkdtempSync(join(tmpdir(), "apps-chat-wakes-"));
   const chat = inDb ? new ChatDb(join(dir, "chat.sqlite"), { offThread: false }) : undefined;
   const move = chat ? new JsonMove(chat, dir, WAKES) : undefined;

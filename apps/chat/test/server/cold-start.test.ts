@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import type { Sidebar } from "../../web/src/lib/api/types.ts";
 import { App } from "../../server/app.ts";
-import { fixtureFolders, readConfig } from "../../server/config.ts";
+import { fixtureConfig } from "../../server/config.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { PiHost } from "../../server/host/pi-host.ts";
 import { serve } from "../../server/http.ts";
@@ -27,7 +27,7 @@ const dataDir = mkdtempSync(join(tmpdir(), "apps-chat-cold-"));
 after(() => rmSync(dataDir, { recursive: true, force: true }));
 
 async function run(host: FixtureHost | PiHost, use: (base: string, start: string) => Promise<void>): Promise<void> {
-  const config = { ...readConfig([]), dataDir, port: 0, fixture: host instanceof FixtureHost, box: "test-box", ...fixtureFolders(dataDir), hostsFile: join(dataDir, "hosts.json") };
+  const config = fixtureConfig(dataDir, { fixture: host instanceof FixtureHost });
   const app = new App(config, host, () => {});
   const started = performance.now();
   const steps = await app.start();

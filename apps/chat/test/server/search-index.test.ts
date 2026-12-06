@@ -14,7 +14,7 @@ import { ThreadIndex } from "../../../../packages/pi-host/src/durable/index-db.t
 import { App } from "../../server/app.ts";
 import { Meili, type MeiliTask } from "../../server/meili.ts";
 import { CHANNEL_COPY_LIKE } from "../../server/group-rooms.ts";
-import { fixtureFolders, readConfig } from "../../server/config.ts";
+import { fixtureConfig } from "../../server/config.ts";
 import { PiHost } from "../../server/host/pi-host.ts";
 import { serve } from "../../server/http.ts";
 import { partsWithNoScan } from "./helpers.ts";
@@ -50,9 +50,8 @@ before(async () => {
   const thread = (id: string, archived: boolean) => ({ id, name: "vent", provider: "anthropic", modelId: "claude-opus-5-5", thinkingLevel: "high", cwd: "/",
     createdAt: 1, updatedAt: 1, failed: false, archived, preview: "", children: 0, status: "idle" });
   writeJson(join(dir, "data", "cache", "threads.json"), { threads: [thread("old", true), thread("live", false)], trees: [] });
-  // The fixture's skills folders: with readConfig's own, the server read the box's live skills inventory and review set.
-  const { skills, skillsReview } = fixtureFolders(join(dir, "data"));
-  app = new App({ ...readConfig([]), dataDir: join(dir, "data"), port: 0, fixture: false, box: "test-box", durableIndex: indexPath, skills, skillsReview }, new PiHost(join(dir, "no-pi-host.sock")), () => {});
+  // The fixture's config, not the live one, with the test's own index: with readConfig's, the server read the box's live skills inventory and review set.
+  app = new App(fixtureConfig(join(dir, "data"), { fixture: false, durableIndex: indexPath }), new PiHost(join(dir, "no-pi-host.sock")), () => {});
   // Every case reads Meilisearch's exact answer. Under box load 343 on 12-04 one search here passed the engine's 1 s wait and answered
   // from memory, marked partial, with a total of 0.
   app.searchEngine.meiliWaitMs = 2 ** 31 - 1;

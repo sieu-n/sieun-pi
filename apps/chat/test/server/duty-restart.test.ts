@@ -14,7 +14,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import type { DutyFile } from "../../server/boards.ts";
 import type { Duty, DutyRun, Light } from "../../web/src/lib/api/shared/duty.ts";
-import { readConfig } from "../../server/config.ts";
+import { fixtureConfig } from "../../server/config.ts";
 import { FIXTURE_AGENTS as agents } from "../../server/fixture/seed.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { seedFixture } from "../../server/fixture/seed.ts";
@@ -60,7 +60,7 @@ type Pending = { launch: { exit: string; script: string; output: string }; job?:
 type File = { runs: Record<string, DutyRun[]>; pending?: Record<string, Pending> };
 /** The duties file the killed first server kept, in its JSON file or chat.sqlite as APPS_CHAT_DB_KINDS says, read while no server runs. */
 const keptFile = (dataDir: string, key: string): File => {
-  if (!(readConfig([]).dbKinds ?? []).includes("duties")) return JSON.parse(readFileSync(join(dataDir, key), "utf8")) as File;
+  if (!(fixtureConfig(dataDir).dbKinds ?? []).includes("duties")) return JSON.parse(readFileSync(join(dataDir, key), "utf8")) as File;
   const db = new DatabaseSync(join(dataDir, "chat.sqlite"), { readOnly: true });
   try {
     return JSON.parse((db.prepare("SELECT body FROM duties_files WHERE path = ?").get(key) as { body: string }).body) as File;
