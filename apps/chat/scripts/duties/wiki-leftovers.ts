@@ -33,29 +33,57 @@ export interface LeftoverRow {
   /** When d13's reader read the page, which is when its round was planned (core-wiki.ts `mergeRound`). */
   read_at?: string | null;
 }
-/** The core pages that stand now, each with its last change in ms when the wiki gives it. A plain set of paths knows no change times. */
-export type LiveCore = ReadonlySet<string> | ReadonlyMap<string, number | undefined>;
+/** One revision of a core page from the wiki's changes feed: when, and by which agent, the author's name before its session in brackets. */
+export interface Edit { at: number; by: string }
+/** Each core page's revisions after a time, oldest first (`editsSince`). */
+export type Edits = ReadonlyMap<string, readonly Edit[]>;
+/**
+ * The core pages that stand now, each with its last change in ms when the wiki gives it, and with `edits` the revisions that name their
+ * author (`livePaths`). A plain set of paths knows no change times, and a map with no `edits` knows no authors.
+ */
+export type LiveCore = ReadonlySet<string> | (ReadonlyMap<string, number | undefined> & { readonly edits?: Edits });
+/** The author d13's own job writes as: it moves a row whose mover is empty or "unassigned" (core-wiki.md). */
+export const D13_AUTHOR = "agent-factory";
+
+/** "devops-guy (6fad56ba-...:12)" is devops-guy, as core-wiki.ts `writerSlug` reads an author. */
+export const authorSlug = (author: string | null | undefined): string => author?.trim().split(/\s+\(/)[0]?.trim() || "unknown";
+
+/** When the row's facts were last asked for: the later of the review that handed it (`told_at`) and d13's read, or undefined when neither is set. */
+const askedAt = (row: Pick<LeftoverRow, "told_at" | "read_at">): number | undefined => {
+  const times = [row.told_at, row.read_at].map(at => (at ? Date.parse(at) : NaN)).filter(Number.isFinite);
+  return times.length ? Math.max(...times) : undefined;
+};
 
 /**
- * Whether a row's facts still wait for their page: it names `keep_facts`, and that page does not stand in the core wiki or has not changed
- * since the row was told or read. The check reads the page's change time only, never its words. On 12-05 devops guy moved
- * domains/devops/komodo/docker-map.html and domains/devops/virevai-com-dns.html out whole, and the container map and the domain's DNS
- * records then sat on no core page (c283). A change after the read closes the row too, since the reader found the facts missing from the
- * page as it stood then: on 12-06 agent factory's review handed 4 such rows whose facts d13's own job had put on their pages after the read.
+ * Whether a row's facts still wait for their page. Only a sign that the facts were placed or dropped closes it, never a change time alone:
+ * its mover changed the page named for them after the row was handed and after d13's read (`edits` of `live`), or d13's job set its
+ * `keep_facts` to null on the mover's "none kept" answer (core-wiki.md), or a d13 reader read the page again and wrote a new row. On 12-06 a
+ * close on any change to the target page left 7 of 39 moved pages' facts on no core page: wiki-dream stamps closed contact finder's 4 rows
+ * and devops guy's schema-history and example-brand rows, and search product's own edit of design-system.html at 22:16Z closed its
+ * slop-audit row, though d13's read at 01:10Z had found the facts still missing after that edit.
  */
-export function factsOpen(row: Pick<LeftoverRow, "keep_facts" | "told_at" | "read_at">, live: LiveCore | undefined): boolean {
+export function factsOpen(row: Pick<LeftoverRow, "keep_facts" | "told_at" | "read_at"> & { mover?: string; writer?: string }, live: LiveCore | undefined): boolean {
   const page = row.keep_facts?.page;
   if (!page || !row.keep_facts?.facts?.length) return false;
-  const updated = live instanceof Map ? live.get(page) : undefined;
-  // A row no review has handed over and no reader dated (both null) keeps its facts open, since its mover was never asked to put them anywhere.
-  const since = Math.min(...[row.told_at, row.read_at].map(at => (at ? Date.parse(at) : NaN)).filter(Number.isFinite), Infinity);
-  return !(live?.has(page) && updated !== undefined && updated > since);
+  const since = askedAt(row);
+  // A row no review handed over and no reader dated keeps its facts open, since its mover was never asked to put them anywhere.
+  if (since === undefined) return true;
+  const mover = (row.mover === "unassigned" ? "" : row.mover ?? row.writer) || D13_AUTHOR;
+  const edits = live instanceof Map ? (live as { edits?: Edits }).edits?.get(page) : undefined;
+  return !(edits ?? []).some(edit => edit.by === mover && edit.at > since);
 }
 
 /** Whether a page changed after a row's read: its change time in `live` is later than `readAt`. A set of paths or no read time says no. */
 export const changedSinceRead = (path: string, readAt: string | null | undefined, live: LiveCore | undefined): boolean => {
   const updated = live instanceof Map ? live.get(path) : undefined;
   return updated !== undefined && !!readAt && updated > Date.parse(readAt);
+};
+
+/** Whether `by` changed a page after `at`, read from the revisions of `live`. */
+const editedBy = (path: string, by: string, at: string | null | undefined, live: LiveCore | undefined): boolean => {
+  const since = at ? Date.parse(at) : NaN;
+  const edits = live instanceof Map ? (live as { edits?: Edits }).edits?.get(path) : undefined;
+  return Number.isFinite(since) && !!edits?.some(edit => edit.by === by && edit.at > since);
 };
 interface Flag { kind: string; sig: string; excerpt: string; color?: "red" }
 
@@ -104,22 +132,32 @@ export function readLeftoverFiles(file = leftoversFile()): LeftoverFile[] {
 }
 
 /**
- * The newest revision time of each core page that the wiki's changes feed lists after `since`. A page's front matter `updated` is what its
- * writer stamped, and an edit can leave it as it was: on 12-05 d13's own job cut the leftover part of domains/devops/sw-factory/how-to/release.html
- * at 21:27:47Z as version 55, and its `updated` still read 14:04:35Z. It throws when the feed does not answer.
+ * Each core page's revisions that the wiki's changes feed lists after `since`, oldest first, with their authors. A page's front matter
+ * `updated` is what its writer stamped, and an edit can leave it as it was: on 12-05 d13's own job cut the leftover part of
+ * domains/devops/sw-factory/how-to/release.html at 21:27:47Z as version 55, and its `updated` still read 14:04:35Z. It throws when the feed
+ * does not answer.
  */
-export async function revisedSince(server: string, since: number, get: typeof fetch = fetch): Promise<Map<string, number>> {
+export async function editsSince(server: string, since: number, get: typeof fetch = fetch): Promise<Map<string, Edit[]>> {
   const found = await Promise.all(CORE_FOLDERS.map(async folder => {
     const res = await get(`${server}/wiki/api/agent/changes?since=${encodeURIComponent(new Date(since).toISOString())}&path=${folder}/`, { signal: AbortSignal.timeout(120_000) });
     if (!res.ok) throw new Error(`changes ${folder} answered ${res.status}`);
-    return ((await res.json()) as { changes?: { path?: string; ts?: string }[] }).changes ?? [];
+    return ((await res.json()) as { changes?: { path?: string; ts?: string; author?: string | null }[] }).changes ?? [];
   }));
-  const out = new Map<string, number>();
+  const out = new Map<string, Edit[]>();
   for (const change of found.flat()) {
     const at = Date.parse(change.ts ?? "");
-    if (change.path && Number.isFinite(at) && !(at <= (out.get(change.path) ?? -Infinity))) out.set(change.path, at);
+    if (change.path && Number.isFinite(at)) out.set(change.path, [...out.get(change.path) ?? [], { at, by: authorSlug(change.author) }]);
   }
+  for (const list of out.values()) list.sort((x, y) => x.at - y.at);
   return out;
+}
+
+/** The newest revision time of each page in `edits`. */
+export const newestOf = (edits: Edits): Map<string, number> => new Map([...edits].map(([path, list]) => [path, Math.max(...list.map(edit => edit.at))]));
+
+/** The newest revision time of each core page that the wiki's changes feed lists after `since` (`editsSince`). */
+export async function revisedSince(server: string, since: number, get: typeof fetch = fetch): Promise<Map<string, number>> {
+  return newestOf(await editsSince(server, since, get));
 }
 
 /** Each page's change time: the later of its front matter `updated` and its newest revision (`revisedSince`). */
@@ -129,49 +167,66 @@ export const withRevisions = (updated: number | undefined, revised: number | und
 /**
  * The core pages that stand now: every page the wiki's find route lists under a core folder, less the short page a move leaves at the old
  * path, which carries `superseded_by` and no status (apps/wiki wiki-write.ts `redirectPage`). With `since`, each page's change time takes
- * its newest revision after `since` too (`revisedSince`). Undefined when the wiki does not answer.
+ * its newest revision after `since` too, and `edits` holds those revisions with their authors (`editsSince`). Undefined when the wiki does
+ * not answer.
  */
-export async function livePaths(server: string, get: typeof fetch = fetch, since?: number): Promise<Map<string, number | undefined> | undefined> {
+export async function livePaths(server: string, get: typeof fetch = fetch, since?: number): Promise<(Map<string, number | undefined> & { edits: Edits }) | undefined> {
   try {
-    const revised = since === undefined ? new Map<string, number>() : await revisedSince(server, since, get);
+    const edits = since === undefined ? new Map<string, Edit[]>() : await editsSince(server, since, get);
+    const revised = newestOf(edits);
     const found = await Promise.all(CORE_FOLDERS.map(async folder => {
       const res = await get(`${server}/wiki/api/agent/find?glob=${encodeURIComponent(`${folder}/**`)}`, { signal: AbortSignal.timeout(30_000) });
       if (!res.ok) throw new Error(`find ${folder} answered ${res.status}`);
       return ((await res.json()) as { results?: { path: string; status?: string | null; superseded_by?: string | null; updated?: string | null }[] }).results ?? [];
     }));
-    return new Map(found.flat().filter(page => !(page.superseded_by && !page.status))
-      .map(page => [page.path, withRevisions(page.updated && !Number.isNaN(Date.parse(page.updated)) ? Date.parse(page.updated) : undefined, revised.get(page.path))] as const));
+    return Object.assign(new Map(found.flat().filter(page => !(page.superseded_by && !page.status))
+      .map(page => [page.path, withRevisions(page.updated && !Number.isNaN(Date.parse(page.updated)) ? Date.parse(page.updated) : undefined, revised.get(page.path))] as const)), { edits });
   } catch {
     return undefined;
   }
 }
 
+/** The sentence an item carries when its page changed after d13 read it: the change may be its fix, so the agent reads the page first. */
+export const READ_FIRST = (page: string, skip: string): string =>
+  `${page} changed after agent factory's audit read it, so read it first and skip ${skip}. `;
+
+/** Whether a page in `live` changed after `at` in ms. A set of paths or no time says no. */
+const changedAfter = (path: string, at: number | undefined, live: LiveCore | undefined): boolean => {
+  const updated = live instanceof Map ? live.get(path) : undefined;
+  return updated !== undefined && at !== undefined && updated > at;
+};
+
 /**
  * What to do with one leftover: fold it into the current page the audit names and then move it, or move it to the audit's target, else
- * to a page of the same name in the agent's own folder.
+ * to a page of the same name in the agent's own folder. `readFirst` is true when the item opens with READ_FIRST.
  */
-function stepOf(row: LeftoverRow, slug: string, live: LiveCore | undefined): string {
+function stepOf(row: LeftoverRow, slug: string, live: LiveCore | undefined): { step: string; readFirst: boolean } {
   const keep = factsOpen(row, live) ? row.keep_facts! : undefined;
+  // A page the agent changed after the read may hold no leftover any more, as search product's creator-payouts/index.html after its own cut
+  // on 12-04 at 22:15Z, and facts whose page changed after the read may stand there already. Both are still handed (12-06).
+  const pageNote = live?.has(row.path) && editedBy(row.path, slug, row.read_at, live) ? `You changed ${row.path} after agent factory's audit read it, so read it first and skip this item when it holds no leftover any more. ` : "";
+  const factsNote = keep && changedAfter(keep.page, askedAt(row), live) ? READ_FIRST(keep.page, "each fact below that already stands there") : "";
+  const done = (step: string) => ({ step: `${pageNote}${factsNote}${step}`, readFirst: !!(pageNote || factsNote) });
   // A reader lists every fact it found on no current page, also code facts the page named in passing, so the mover decides which to keep.
   const facts = keep ? `Put on ${keep.page}${factsPlace(keep)} first each of these facts that a reader of that page would miss, starting the page when it does not exist, ` +
     `and drop the rest with one line why in your report: ${keep.facts.join("; ")}. ` : "";
   // The cause step follows this text in the item (`causeStep`): on 12-06 knowledge manager's item for apps/crawler-v3/fallback-audit-c165.html
   // ended here with "these facts are all that is left to do", and no item asked what made it publish the audit in apps/crawler-v3.
-  if (keep && live && !live.has(row.path)) return `${facts}The page already left the core wiki.`;
+  if (keep && live && !live.has(row.path)) return done(`${facts}The page already left the core wiki.`);
   // An index page takes its folder's name, so it never lands on the notes folder's own index (Crawler guy's evidence/index.html, 12-05).
   const parts = row.path.split("/");
   const own = `agents/${slug}/notes/${parts.at(-1) === "index.html" && parts.length > 2 ? `${parts.at(-2)}.html` : parts.at(-1)}`;
   // A new page beside the older page that covers its subject (core-wiki.ts BESIDE_KIND) keeps its old path as a pointer to that page.
   if (/^supersede/i.test(row.move_to?.where ?? "") && row.move_to?.path) {
-    return `Put each fact of it that ${row.move_to.path} lacks on that page as a section, also when that page is long, ` +
-      `then supersede it to that page with POST /wiki/api/agent/supersede {path: "${row.path}", by: "${row.move_to.path}", author: "${slug}"}.`;
+    return done(`Put each fact of it that ${row.move_to.path} lacks on that page as a section, also when that page is long, ` +
+      `then supersede it to that page with POST /wiki/api/agent/supersede {path: "${row.path}", by: "${row.move_to.path}", author: "${slug}"}.`);
   }
   const fold = /^fold/i.test(row.move_to?.where ?? "") ? row.move_to?.path : undefined;
   const to = (fold ? undefined : row.move_to?.path) ?? own;
   // The move call takes every kind of file (apps/wiki wiki-write.ts `movePage`), and for a data file it repoints the pages that name it.
   const move = `move it to ${to}`;
   const rest = keep ? `Then ${move.replace(/^move it/, "move the rest")}.` : fold ? `Fold what is still true into ${fold}, then ${move}.` : `${move[0]!.toUpperCase()}${move.slice(1)}.`;
-  return `${facts}${rest}`;
+  return done(`${facts}${rest}`);
 }
 
 /** The line on files, which the tidy carries when the agent has a leftover file: an image or a data file moves with the same call. */
@@ -188,7 +243,7 @@ export const TIDY_LINES = (slug: string): string =>
   `For a page you wrote, find the line in your brief, memory or skill that made you write it in the core wiki and fix it, so your next job puts such a page in your own folder. ` +
   `For a page another session wrote in a folder you own, find the rule for that folder in your brief, memory or skill that let it land there, or add one, as its item says. ` +
   `When an item names facts to keep, put on the page it names each fact a reader of that page would miss, drop the rest with one line why, then move the rest of the page; ` +
-  `the item stays on your list until that page changes, or until your report answers it "none kept" with the reason. ` +
+  `the item stays on your list until you change that page yourself, or until your report answers it "none kept" with the reason. ` +
   // On 12-06 API portal parked 16 images its notes already held in notes/dupes/, since the delete then refused binary files.
   `Remove a file only with DELETE /wiki/api/agent/page?path=<path>&author=${slug}&summary=<one line why>, or wiki.delete(path, summary) in Python, ` +
   `which keeps its bytes in the trash with a revision; never remove it on disk and never park it in a notes folder.`;
@@ -221,7 +276,7 @@ export function causeStep(agent: { id: string; slug: string }, writer: string | 
  * 0, one red `wiki_tidy` item that reaches the job's brief (duty.ts `parseRed`), one `wiki_leftover` item per page and one
  * `wiki_leftover_files` item per folder of files. `live` undefined means the wiki did not answer: every row counts, and the red item says
  * so. `fileStands` says whether a file is still on disk. An agent with no row gets no key and no item. `wiki_items_changed_since_read`
- * counts the parts and facts to keep left out because their page changed after d13 read it (`changedSinceRead`); it moves no light (c133).
+ * counts the items handed with a note to read the page first, because their page changed after d13 read it (READ_FIRST); it moves no light (c133).
  */
 export function leftoverReview(agent: { id: string; slug: string }, rows: readonly LeftoverRow[], live: LiveCore | undefined, files: readonly LeftoverFile[] = [],
   fileStands: (path: string) => boolean = () => true, parts: readonly LeftoverPart[] = []): { metrics: Record<string, number>; flagged: Flag[]; tidyLines: string } {
@@ -231,13 +286,15 @@ export function leftoverReview(agent: { id: string; slug: string }, rows: readon
   const myFiles = files.filter(file => [agent.slug, agent.id].includes(file.mover ?? "") && fileStands(file.path));
   // A part is the agent's to cut when its row names it as mover and its page still stands; with no live list every part counts.
   const partsStanding = parts.filter(part => [agent.slug, agent.id].includes(part.mover ?? "") && (!live || live.has(part.path)));
-  // A part or a fact to keep whose page changed after d13 read it is not handed: the change may be its fix. On 12-06 agent factory's
-  // review handed 21 parts that d13's own job had cut 2 to 6 minutes after the read. d13 reads the changed page again in its next round.
-  const myParts = partsStanding.filter(part => !changedSinceRead(part.path, part.read_at, live));
-  const factsDone = mine.filter(row => factsOpen({ ...row, read_at: null }, live) && !factsOpen(row, live)).length;
-  const skipped = partsStanding.length - myParts.length + factsDone;
-  const skippedMetric: Record<string, number> = skipped ? { wiki_items_changed_since_read: skipped } : {};
-  if (!mine.length && !myFiles.length && !myParts.length) return { metrics: skippedMetric, flagged: [], tidyLines: "" };
+  // A part whose page changed after d13 read it is still handed, with a note to read the page first: the change may be its fix, or only a
+  // stamp. On 12-06 a skip on any change hid vent's apps/vent/walkthrough.html part behind a wiki-dream stamp, and about 10 of devops guy's
+  // 17 skipped parts still stood; the same day 21 parts handed to agent factory had been cut by d13's own job minutes after the read.
+  const myParts = partsStanding.map(part => ({ part, changed: changedSinceRead(part.path, part.read_at, live),
+    factsChanged: !!part.keep_facts?.facts?.length && changedSinceRead(part.keep_facts.page, part.read_at, live) }));
+  const steps = new Map(standing.map(row => [row.path, stepOf(row, agent.slug, live)]));
+  const readFirst = [...steps.values()].filter(step => step.readFirst).length + myParts.filter(one => one.changed || one.factsChanged).length;
+  const readFirstMetric: Record<string, number> = readFirst ? { wiki_items_changed_since_read: readFirst } : {};
+  if (!mine.length && !myFiles.length && !myParts.length) return { metrics: {}, flagged: [], tidyLines: "" };
   const total = standing.length + myFiles.length + myParts.length;
   const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
   const what = [standing.length ? count(standing.length, "page") : "", myFiles.length ? count(myFiles.length, "file") : "", myParts.length ? count(myParts.length, "part") : ""]
@@ -250,7 +307,7 @@ export function leftoverReview(agent: { id: string; slug: string }, rows: readon
     folders.set(key, [...folders.get(key) ?? [], file]);
   }
   return {
-    metrics: { ...mine.length ? { wiki_leftovers: standing.length } : {}, ...myFiles.length ? { wiki_leftover_files: myFiles.length } : {}, ...myParts.length ? { wiki_leftover_parts: myParts.length } : {}, ...skippedMetric },
+    metrics: { ...mine.length ? { wiki_leftovers: standing.length } : {}, ...myFiles.length ? { wiki_leftover_files: myFiles.length } : {}, ...myParts.length ? { wiki_leftover_parts: myParts.length } : {}, ...readFirstMetric },
     tidyLines: total ? TIDY_LINES(agent.slug) + (myFiles.length ? FILE_LINE : "") : "",
     flagged: total ? [
       {
@@ -260,7 +317,7 @@ export function leftoverReview(agent: { id: string; slug: string }, rows: readon
       },
       ...standing.map((row): Flag => ({
         kind: "wiki_leftover", sig: `${agent.id}:leftover:${row.path}`,
-        excerpt: `${row.path}${row.why ? `: ${row.why.replace(/\.$/, "")}` : ""} (${[agent.slug, agent.id].includes(row.writer) ? "you wrote it" : `${row.writer} wrote it in a folder you own`}). ${stepOf(row, agent.slug, live)}` +
+        excerpt: `${row.path}${row.why ? `: ${row.why.replace(/\.$/, "")}` : ""} (${[agent.slug, agent.id].includes(row.writer) ? "you wrote it" : `${row.writer} wrote it in a folder you own`}). ${steps.get(row.path)!.step}` +
           causeStep(agent, row.writer, row.path, row.cause_hint, "page"),
       })),
       ...[...folders].map(([key, list]): Flag => {
@@ -276,13 +333,15 @@ export function leftoverReview(agent: { id: string; slug: string }, rows: readon
           excerpt: `${head}Move each to ${to}/ under the same name with POST /wiki/api/agent/move {path, to, author: "${agent.slug}"}; the files list of ${leftoversFile()} has each path and its move_to.`,
         };
       }),
-      ...myParts.map((part): Flag => ({
+      // The whole part goes into the item: on 12-06 a cut at 120 characters left out the second span of mcp's apps/search/mcp-endpoints.html part.
+      ...myParts.map(({ part, changed, factsChanged }): Flag => ({
         kind: "wiki_leftover_part", sig: `${agent.id}:leftover_part:${part.path}`,
-        excerpt: `${part.path} is current, but its part "${part.leftover_part.slice(0, 120)}" is a leftover${part.why ? ` (${part.why.replace(/\.$/, "")})` : ""}. ` +
+        excerpt: `${part.path} is current, but its part "${part.leftover_part}" is a leftover${part.why ? ` (${part.why.replace(/\.$/, "")})` : ""}. ` +
+          (changed ? READ_FIRST(part.path, "this item when the part is gone") : "") +
           `Cut that part from the page in place, and keep what of it a reader of the page would miss. ` +
           // On 12-06 Crawler guy's part subagents cut only the quoted span and left session-log links and commit rows of the same kind on 5 pages.
           `Cut every other part of the same kind on the page too, such as session-log links, commit rows, and dated or live counts, not only the quoted span.` +
-          (part.keep_facts?.facts?.length ? ` First put on ${part.keep_facts.page}${factsPlace(part.keep_facts)} each of these facts from it that a reader of that page would miss, starting the page when it does not exist: ${part.keep_facts.facts.join("; ")}.` : "") +
+          (part.keep_facts?.facts?.length ? ` ${factsChanged ? READ_FIRST(part.keep_facts.page, "each fact below that already stands there") : ""}First put on ${part.keep_facts.page}${factsPlace(part.keep_facts)} each of these facts from it that a reader of that page would miss, starting the page when it does not exist: ${part.keep_facts.facts.join("; ")}.` : "") +
           causeStep(agent, part.writer, part.path, part.cause_hint, "part"),
       })),
     ] : [],

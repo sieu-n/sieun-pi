@@ -23,7 +23,7 @@ import { dirname, join, posix } from "node:path";
 import { parseArgs } from "node:util";
 import { KEPT_RUNS, type Light } from "../../web/src/lib/api/shared/duty.ts";
 import { light } from "./light.ts";
-import { diskPathIn, factsOpen, type KeepFacts, revisedSince, SAME_BYTES, wikiRoots, withRevisions } from "./wiki-leftovers.ts";
+import { diskPathIn, type Edit, editsSince, factsOpen, type KeepFacts, newestOf, SAME_BYTES, wikiRoots, withRevisions } from "./wiki-leftovers.ts";
 import type { WikiRoots } from "../../../wiki/src/lib/server/mount-root.ts";
 import { isMain } from "./main-module.ts";
 
@@ -62,7 +62,8 @@ export interface Row {
 }
 /** `files` holds the non-page files' rows (`judgeFiles`), apart from `rows`, which a round's readers write and `mergeRound` prunes to indexed pages. */
 export interface Ledger { at: string; pages: number; round?: { at: string; dir: string; planned: number; read: number; missing: string[] }; rows: Row[]; files?: Row[]; files_at?: string }
-export interface LivePage { path: string; title: string | null; updated: number | undefined; stub: boolean; created?: string | null; superseded_by?: string | null }
+/** `edits` holds the page's revisions after the read window's start with their authors (`livePages`), which close a row's facts to keep (`factsOpen`). */
+export interface LivePage { path: string; title: string | null; updated: number | undefined; stub: boolean; created?: string | null; superseded_by?: string | null; edits?: readonly Edit[] }
 /**
  * A page first written this long before a round's plan is new in that round, and its reader names `covered_by`. On 12-05, asked to record
  * how a revoked API key is refused, 3 of 3 fresh agents made a new apps/api-portal page beside platform/auth-keys.html (p596).
@@ -203,9 +204,14 @@ export function chunkPaths(paths: readonly string[]): { unit: string; pages: str
 
 export interface ReadRow { path: string; title?: string | null; writer?: string; verdict?: string; kind?: string; why?: string; move_to?: Row["move_to"]; cause_hint?: string | null; last_change?: string | null; writer_raw?: string | null; mover?: string; leftover_part?: string | null; keep_facts?: KeepFacts | null; covered_by?: string | null }
 
-/** The live pages by path with their last change, as `factsOpen` reads them. */
-const updatedMap = (live: readonly LivePage[]): Map<string, number | undefined> => new Map(seen(live).map(page => [page.path, page.updated]));
-/** A leftover with facts to keep (`keep_facts`) stays listed after its page left the core wiki, until the page named for the facts changes. */
+/** The live pages by path with their last change and their revisions with authors, as `factsOpen` reads them. */
+const updatedMap = (live: readonly LivePage[]): Map<string, number | undefined> & { edits: Map<string, readonly Edit[]> } =>
+  Object.assign(new Map(seen(live).map(page => [page.path, page.updated])), { edits: new Map(seen(live).flatMap(page => page.edits?.length ? [[page.path, page.edits] as const] : [])) });
+/**
+ * A leftover with facts to keep (`keep_facts`) stays listed after its page left the core wiki, until its mover changes the page named for
+ * the facts or d13's job sets them to null on a "none kept" answer (`factsOpen`). On 12-06 a close on any change to that page pruned
+ * contact finder's platform-reveal-mechanisms row from the ledger after a wiki-dream edit, with its 4 facts on no core page.
+ */
 const keptFor = (row: Row, livePaths: ReadonlySet<string>, updated: ReadonlyMap<string, number | undefined>): boolean =>
   livePaths.has(row.path) || (row.verdict === "leftover" && factsOpen(row, updated));
 
@@ -555,11 +561,12 @@ export function changesSince(ledger: Ledger | undefined, now: number): number {
 
 /**
  * Every file under the four core folders, with a stub mark from the page head of each page that names superseded_by. With `since`, a page's
- * `updated` is the later of its front matter `updated` and its newest revision after `since` (wiki-leftovers.ts `revisedSince`), because an
+ * `updated` is the later of its front matter `updated` and its newest revision after `since` (wiki-leftovers.ts `editsSince`), because an
  * edit can leave the front matter as it was: on 12-05 domains/devops/sw-factory/how-to/release.html read 14:04:35Z after a 21:27:47Z edit.
  */
 export async function livePages(server: string, since?: number): Promise<LivePage[]> {
-  const revised = since === undefined ? new Map<string, number>() : await revisedSince(server, since);
+  const edits = since === undefined ? new Map<string, Edit[]>() : await editsSince(server, since);
+  const revised = newestOf(edits);
   const out: LivePage[] = [];
   for (const root of ROOTS) {
     const found = await getJson(`${server}/wiki/api/agent/find?glob=${root}/**`) as { results: { path: string; title?: string; updated?: string; created?: string | null; superseded_by?: string | null }[] };
@@ -569,7 +576,7 @@ export async function livePages(server: string, since?: number): Promise<LivePag
         const head = (await (await fetch(`${server}/wiki/raw/${hit.path}`, { signal: AbortSignal.timeout(60_000) })).text()).slice(0, 2000).split("-->")[0] ?? "";
         stub = head.includes('"moved_to"');
       }
-      out.push({ path: hit.path, title: hit.title ?? null, updated: withRevisions(hit.updated ? Date.parse(hit.updated) || undefined : undefined, revised.get(hit.path)), stub, created: hit.created ?? null, superseded_by: hit.superseded_by ?? null });
+      out.push({ path: hit.path, title: hit.title ?? null, updated: withRevisions(hit.updated ? Date.parse(hit.updated) || undefined : undefined, revised.get(hit.path)), stub, created: hit.created ?? null, superseded_by: hit.superseded_by ?? null, ...edits.has(hit.path) ? { edits: edits.get(hit.path)! } : {} });
     }
   }
   return out;

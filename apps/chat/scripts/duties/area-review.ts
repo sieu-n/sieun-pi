@@ -53,8 +53,9 @@
  *     light (c133). An agent with no such page gets no key and no item. wiki_leftover_files counts the files it owns there that no current
  *     page names, with one wiki_leftover_files item per folder under the same red item. The owner, c283 (#dev-api-portal p101, mx9cf0s5, 12-05): "make
  *     sure each agent has a duty setup to tidy up (“dreaming”) their relevant wiki files".
- *     wiki_items_changed_since_read counts the leftover parts and facts to keep it did not hand, because their page changed after d13 read it,
- *     so the agent gets no work that is already done (12-06: 21 of 21 parts handed to agent factory were cut before its review).
+ *     wiki_items_changed_since_read counts the items it hands with a note to read the page first, because their page changed after d13 read
+ *     it, so the agent skips work that is already done (12-06: 21 of 21 parts handed to agent factory were cut before its review) and still
+ *     gets a part a wiki-dream stamp left in place (12-06: vent's apps/vent/walkthrough.html).
  *     wiki_moved_causes counts the core pages the agent wrote that moved into an agent's folder since 12-04, by any job, and no earlier run
  *     asked about, each a red wiki_moved_cause item that asks only for the line in its brief, memory or skill that made it write there, and
  *     one such item for the files others wrote in folders it owns that it moved out.

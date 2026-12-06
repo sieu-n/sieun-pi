@@ -155,7 +155,7 @@ test("refs read root paths, wiki links and srcset, and a file's no-verdict and n
   assert.equal(noRound.lights[2]!.color, "amber");
 });
 
-test("a leftover with facts to keep stays in the ledger and the leftovers light after its page left the core wiki, until the page named for them changes (c283)", () => {
+test("a leftover with facts to keep stays in the ledger and the leftovers light after its page left the core wiki, until its mover changes the page named for them (c283)", () => {
   const facts = { facts: ["crawler-v3 runs on us-metal01"], page: "domains/devops/komodo/containers.html" };
   const read = [{ path: "domains/devops/komodo/docker-map.html", verdict: "leftover", kind: "question answer", why: "answers one question", writer: "devops-guy", mover: "devops-guy",
     move_to: { where: "writer folder", path: "agents/devops-guy/notes/docker-map.html" }, keep_facts: facts }];
@@ -169,10 +169,18 @@ test("a leftover with facts to keep stays in the ledger and the leftovers light 
   assert.match(String(lights.lights[0]!.value), /^1: devops-guy 1; 1 of them are facts to keep from pages already moved;/, "inside the leftovers light, said so (c133)");
   assert.match(lights.flagged.find(one => one.kind === "facts_to_keep")!.excerpt, /Put 1 facts on domains\/devops\/komodo\/containers\.html first\./);
   assert.equal(mergeRound(left, [], [], [page("domains/devops/komodo/containers.html", 5)], iso(0), "r2", new Set(["devops-guy"])).rows.length, 1, "no review has handed the row yet and its page is as read, so its facts stay open");
-  assert.equal(mergeRound(left, [], [], [page("domains/devops/komodo/containers.html", 0)], iso(0), "r2", new Set(["devops-guy"])).rows.length, 0, "the page named for the facts changed after the read, so the reader's finding is out of date (12-06)");
+  // On 12-06 a wiki-dream edit of the page named for the facts pruned contact finder's platform-reveal-mechanisms row, its facts on no core page.
+  const stamped = { ...page("domains/devops/komodo/containers.html", 0), edits: [{ at: now, by: "prime" }] };
+  const kept = mergeRound(left, [], [], [stamped], iso(0), "r2", new Set(["devops-guy"]));
+  assert.equal(kept.rows.length, 1, "another author's change closes no facts, and the row stays in the ledger");
+  assert.equal(coreLights(kept, [stamped], now).metrics.facts_to_keep, 1);
   const told = withToldAt(left, [{ mover: "devops-guy", at: now - 1_800_000, handed: new Set([read[0]!.path].map(path => `leftover:${path}`)) }]);
-  const held = mergeRound(told, [], [], [page("domains/devops/komodo/containers.html", 0)], iso(0), "r2", new Set(["devops-guy"]));
-  assert.deepEqual(held.rows, [], "the page named for the facts changed after the row was told");
+  const placed = { ...page("domains/devops/komodo/containers.html", 0), edits: [{ at: now - 3_600_000, by: "devops-guy" }, { at: now, by: "prime" }] };
+  assert.equal(mergeRound(told, [], [], [placed], iso(0), "r2", new Set(["devops-guy"])).rows.length, 1, "the mover's change before it was told is no answer");
+  const held = mergeRound(told, [], [], [{ ...placed, edits: [{ at: now, by: "devops-guy" }] }], iso(0), "r2", new Set(["devops-guy"]));
+  assert.deepEqual(held.rows, [], "the mover changed the page named for the facts after the row was told");
+  const d13 = mergeRound({ ...left, rows: left.rows.map(one => ({ ...one, mover: "" })) }, [], [], [{ ...placed, edits: [{ at: now, by: "agent-factory" }] }], iso(0), "r2", new Set(["devops-guy"]));
+  assert.deepEqual(d13.rows, [], "a row with no mover is d13's own job's, which writes as agent-factory");
   const bare = mergeRound(undefined, [{ ...read[0]!, keep_facts: null }], [read[0]!.path], [], at, "r", new Set(["devops-guy"]));
   assert.deepEqual(bare.rows, [], "a leftover with no facts to keep drops out once it left");
 });
@@ -340,6 +348,7 @@ test("the revision feed sets a page's change time when an edit left its front ma
     ? { changes: [{ path, ts: iso(2) }, { path, ts: iso(30) }] } : String(url).includes("domains%2F") ? { results: [{ path, status: "current", updated: iso(14) }] } : { results: [], changes: [] }))) as unknown as typeof fetch;
   const live = (await livePaths("http://127.0.0.1:1", get, now - 48 * 3_600_000))!;
   assert.equal(live.get(path), now - 2 * 3_600_000);
+  assert.deepEqual(live.edits.get(path), [{ at: now - 30 * 3_600_000, by: "unknown" }, { at: now - 2 * 3_600_000, by: "unknown" }], "each revision keeps its author, oldest first");
   assert.equal(withRevisions(now - 14 * 3_600_000, undefined), now - 14 * 3_600_000);
   const read = ledger([row(path, "current", 3, { leftover_part: "The dated readings" })]);
   assert.deepEqual(planPaths(read, [{ ...page(path, 14), updated: live.get(path) }]), [path]);

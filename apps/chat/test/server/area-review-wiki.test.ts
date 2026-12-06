@@ -149,7 +149,7 @@ test("d7 counts an agent whose review left a leftover in place a review later, a
   assert.equal(reading.counts.agents_off_pattern, 1, "it counts inside the light agents not keeping their duties");
 });
 
-test("a leftover with facts to keep says to put them on their page first, and stays open after a move until that page changes (c283)", () => {
+test("a leftover with facts to keep says to put them on their page first, and stays open after a move until its mover changes that page (c283)", () => {
   const told = "2026-12-05T06:00:00Z";
   const row: LeftoverRow = { path: "domains/devops/komodo/docker-map.html", writer: "devops-guy", why: "answers one question", told_at: told,
     move_to: { where: "writer folder", path: "agents/devops-guy/notes/docker-map.html" },
@@ -160,12 +160,21 @@ test("a leftover with facts to keep says to put them on their page first, and st
   assert.equal(standing.metrics.wiki_leftovers, 1);
   const item = standing.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt;
   assert.match(item, /Put on domains\/devops\/komodo\/containers\.html first each of these facts that a reader of that page would miss, starting the page when it does not exist, and drop the rest with one line why in your report: crawler-v3 runs on us-metal01; meilisearch runs on us-metal02\. Then move the rest to agents\/devops-guy\/notes\/docker-map\.html\. Then find the line /);
-  assert.match(standing.tidyLines, /When an item names facts to keep, put on the page it names each fact a reader of that page would miss, drop the rest with one line why, then move the rest of the page; the item stays on your list until that page changes, or until your report answers it "none kept" with the reason\./);
+  assert.match(standing.tidyLines, /When an item names facts to keep, put on the page it names each fact a reader of that page would miss, drop the rest with one line why, then move the rest of the page; the item stays on your list until you change that page yourself, or until your report answers it "none kept" with the reason\./);
   const moved = leftoverReview(agent, [row], new Map([["domains/devops/komodo/containers.html", before]]));
   assert.equal(moved.metrics.wiki_leftovers, 1, "moved whole, its facts still wait: the page named for them has not changed since the row was told");
   assert.match(moved.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt, /already left the core wiki\. Then find the line in your brief, memory or skill that made you write it in the core wiki and fix it/);
-  const held = leftoverReview(agent, [row], new Map([["domains/devops/komodo/containers.html", after]]));
-  assert.equal(held.metrics.wiki_leftovers, 0, "the page named for the facts changed after the row was told");
+  const target = "domains/devops/komodo/containers.html";
+  const changed = (by: string, at: number) => Object.assign(new Map([[target, at]]), { edits: new Map([[target, [{ at, by }]]]) });
+  // On 12-06 wiki-dream stamps closed devops guy's schema-history and example-brand rows, with their facts on no core page.
+  const stamped = leftoverReview(agent, [row], changed("prime", after));
+  assert.equal(stamped.metrics.wiki_leftovers, 1, "another author's change to the page named for the facts closes nothing");
+  assert.match(stamped.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt,
+    /^domains\/devops\/komodo\/docker-map\.html: answers one question \(you wrote it\)\. domains\/devops\/komodo\/containers\.html changed after agent factory's audit read it, so read it first and skip each fact below that already stands there\. Put on /);
+  assert.equal(stamped.metrics.wiki_items_changed_since_read, 1);
+  assert.equal(leftoverReview(agent, [row], changed("devops-guy", before)).metrics.wiki_leftovers, 1, "the mover's change before the row was told is no answer");
+  const held = leftoverReview(agent, [row], changed("devops-guy", after));
+  assert.equal(held.metrics.wiki_leftovers, 0, "the mover changed the page named for the facts after the row was told");
   assert.equal(factsOpen(row, new Set(["domains/devops/komodo/containers.html"])), true, "a set of paths knows no change time, so the facts stay open");
   assert.equal(factsOpen({ ...row, keep_facts: null }, undefined), false);
   const plain = leftoverReview(agent, [{ ...row, keep_facts: null }], new Map());
@@ -338,8 +347,8 @@ test("a leftover part with facts to keep names them and their page in its item (
     /First put on apps\/crawler-v3\/find-text-query\.html each of these facts from it that a reader of that page would miss, starting the page when it does not exist: a find splits words on spaces; a quoted phrase matches as one\. You did not write this page/);
 });
 
-test("a part or a fact to keep whose page changed after d13 read it is not handed, and the review counts it (12-06)", () => {
-  // On 12-06 agent factory's review handed 21 parts and 4 facts to keep that d13's own job had done minutes after the read.
+test("a part, a fact to keep or a page the mover changed after d13 read it is still handed, with a note to read the page first (12-06)", () => {
+  // On 12-06 a skip on any change hid vent's walkthrough part behind a wiki-dream stamp, while 21 parts handed to agent factory were already cut.
   const H = 3_600_000, read = "2026-12-05T21:22:52Z", R = Date.parse(read);
   const agent = { id: "ag_agent-factory", slug: "agent-factory" };
   const parts = [{ path: "domains/a/cut.html", leftover_part: "Dated readings", mover: "agent-factory", read_at: read },
@@ -348,12 +357,42 @@ test("a part or a fact to keep whose page changed after d13 read it is not hande
     keep_facts: { facts: ["a fact"], page: "domains/a/target.html" } }];
   const live = new Map([["domains/a/cut.html", R + 0.1 * H], ["domains/a/still.html", R - H], ["domains/a/target.html", R + 0.1 * H]]);
   const out = leftoverReview(agent, rows, live, [], () => true, parts);
-  assert.deepEqual(out.flagged.filter(flag => flag.kind.startsWith("wiki_leftover")).map(flag => flag.sig), ["ag_agent-factory:leftover_part:domains/a/still.html"]);
-  assert.equal(out.metrics.wiki_items_changed_since_read, 2);
-  assert.equal(out.metrics.wiki_leftover_parts, 1);
-  assert.equal(out.metrics.wiki_leftovers, 0);
-  const allDone = leftoverReview(agent, [], live, [], () => true, parts.slice(0, 1));
-  assert.deepEqual([allDone.flagged, allDone.metrics], [[], { wiki_items_changed_since_read: 1 }], "with everything done, no red item and only the count");
+  assert.deepEqual(out.flagged.filter(flag => flag.kind.startsWith("wiki_leftover")).map(flag => flag.sig),
+    ["ag_agent-factory:leftover:domains/a/moved.html", "ag_agent-factory:leftover_part:domains/a/cut.html", "ag_agent-factory:leftover_part:domains/a/still.html"]);
+  assert.deepEqual([out.metrics.wiki_items_changed_since_read, out.metrics.wiki_leftover_parts, out.metrics.wiki_leftovers], [2, 2, 1]);
+  const [moved, cut, still] = out.flagged.filter(flag => flag.kind.startsWith("wiki_leftover")).map(flag => flag.excerpt);
+  assert.match(cut!, /^domains\/a\/cut\.html is current, but its part "Dated readings" is a leftover\. domains\/a\/cut\.html changed after agent factory's audit read it, so read it first and skip this item when the part is gone\. Cut that part/);
+  assert.doesNotMatch(still!, /changed after/);
+  assert.match(moved!, /domains\/a\/target\.html changed after agent factory's audit read it, so read it first and skip each fact below that already stands there\./);
+  // d13's own job writes as agent-factory, and its change of the page after the read closes the facts.
+  const placed = Object.assign(new Map(live), { edits: new Map([["domains/a/target.html", [{ at: R + 0.1 * H, by: "agent-factory" }]]]) });
+  assert.equal(leftoverReview(agent, rows, placed).metrics.wiki_leftovers, 0);
+});
+
+test("a page the mover changed after d13 read it is handed with a note to read it first, and its own change before the read closes no facts (12-06)", () => {
+  // Search product cut creator-payouts/index.html at 22:15Z on 12-04, after the 19:00Z read, and its review handed a bare move.
+  const H = 3_600_000, read = "2026-12-04T19:00:00Z", R = Date.parse(read);
+  const agent = { id: "ag_search-product-misc", slug: "search-product-misc" };
+  const page = "apps/search/creator-payouts/index.html";
+  const edits = (by: string) => Object.assign(new Map([[page, R + 3 * H]]), { edits: new Map([[page, [{ at: R + 3 * H, by }]]]) });
+  const row: LeftoverRow = { path: page, writer: "search-product-misc", why: "a study", read_at: read };
+  assert.match(leftoverReview(agent, [row], edits("search-product-misc")).flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt,
+    /\(you wrote it\)\. You changed apps\/search\/creator-payouts\/index\.html after agent factory's audit read it, so read it first and skip this item when it holds no leftover any more\. Move it to /);
+  assert.doesNotMatch(leftoverReview(agent, [row], edits("prime")).flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt, /changed/, "a stamp by another author leaves a whole page as read");
+  // Its edit of design-system.html at 22:16Z came before d13's read at 01:10Z, which found the 4 facts still missing.
+  const slop: LeftoverRow = { path: "apps/search/design-system-slop-audit.html", writer: "search-product-misc", told_at: "2026-12-04T22:12:28Z", read_at: "2026-12-05T01:10:46Z",
+    keep_facts: { facts: ["f1", "f2", "f3", "f4"], page: "apps/search/design-system.html" } };
+  const before = Date.parse("2026-12-04T22:16:16Z");
+  const target = Object.assign(new Map([["apps/search/design-system.html", before]]), { edits: new Map([["apps/search/design-system.html", [{ at: before, by: "search-product-misc" }]]]) });
+  assert.equal(factsOpen(slop, target), true);
+  assert.equal(leftoverReview(agent, [slop], target).metrics.wiki_leftovers, 1);
+});
+
+test("a leftover part reaches its item whole, however long (12-06)", () => {
+  // mcp's apps/search/mcp-endpoints.html part named two spans, and a cut at 120 characters dropped the second.
+  const part = "## Example calls (\"These calls ran on prod on 2026-11-25 as the duty user of d1 and d6.\", through \"### Database tools on /mcp/insight\"), and the ## Related line \"The session log holds the token history\"";
+  const out = leftoverReview({ id: "ag_mcp", slug: "mcp" }, [], new Map([["apps/search/mcp-endpoints.html", 0]]), [], () => true, [{ path: "apps/search/mcp-endpoints.html", leftover_part: part, mover: "mcp" }]);
+  assert.ok(out.flagged.find(flag => flag.kind === "wiki_leftover_part")!.excerpt.includes(`"${part}"`));
 });
 
 test("a fact to keep names the section it goes under, or the section a part of its page cuts (12-06, Crawler guy)", () => {
