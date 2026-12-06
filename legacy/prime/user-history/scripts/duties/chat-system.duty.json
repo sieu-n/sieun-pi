@@ -1,7 +1,7 @@
 {
   "name": "Chat system",
   "ownerWords": "(10-19) your NUMBER 1 GOAL. this is your \"Chat system duty\" ... plan should be tasks all eventually clear. duties are things that need constant montiroing thus set a heartbeat. things like \"i need to keep X working\" should NOT be registered as a zombie plan. ALL PLANS SHOULD BE EPHEMERAL, and the Chat (and Chat-check-in) MUST BE DESIGNED SO THAT IT ACTIVELY PERSUES AND CLEARS ALL THE TASKS. ... keeping this compliant on it's own your duty.\n\n(10-14, c64) this is your KPI of chat system duty. look i know there are alot of checks but the fundamentals are much more important than the quantitative number of checks\n\n(10-15, c75) why is duties not all passing? this should not be considered ok, same for ALL other chats.\n\n(10-19, msg mvffndxl) Chat system은 당분간 2hourly check로 바꿔",
-  "goal": "Every chat clears its plan on its own and keeps its duties green. The owner checks this by opening a few chats: each open step has a job moving it or a For you question that links it, each plan holds only tasks that finish, and each red duty has a fix job working on it that moves its number. It runs every 2 hours for now, as the owner asked on 10-19 (msg mvffndxl). Each run also spot-audits one chat at random, quietly, for now (owner msg mvfb7zt0: \"당분간은 몰래 실사 감시도 하고\"). The verdict judges prime_duties_green_pct, the green share over the Prime chats, because d9 may never act on a :5184 chat: duties_green_pct missed 702 runs in a row from 10-19 18:29Z to 11-29 08:29Z, and in the last run 25 of its 30 reds sat in :5184 chats. duties_green_pct, the share over every chat, stays a reading each run records.",
+  "goal": "Every chat clears its plan on its own and keeps its duties green. The owner checks this by opening a few chats: each open step has a job moving it or a For you question that links it, each plan holds only tasks that finish, and each red duty has a fix job working on it that moves its number. It runs every 2 hours for now, as the owner asked on 10-19 (msg mvffndxl). Each run also spot-audits one chat at random, quietly, for now (owner msg mvfb7zt0: \"당분간은 몰래 실사 감시도 하고\"). The verdict judges prime_duties_green_pct, the green share over the Prime chats, because d9 may never act on a :5184 chat: duties_green_pct missed 702 runs in a row from 10-19 18:29Z to 11-29 08:29Z, and in the last run 25 of its 30 reds sat in :5184 chats. duties_green_pct, the share over every chat, stays a reading each run records. turns_failing_30m counts each Prime chat and each job that worked in the last 2 hours whose turns all failed on one error for 30 minutes or more, and its flagged line names the session and the error: from 12-04 16:55Z to 12-06 15:55Z slack green guy failed 393 turns on its Manual pi-pool account, and no duty saw it. stuck_duties moved to the readings on 12-06 to keep one headline and 3 more.",
   "metrics": [
     {
       "key": "stuck_steps_all",
@@ -11,8 +11,8 @@
       "headline": true
     },
     {
-      "key": "stuck_duties",
-      "label": "Red duties in any chat with no live fix job after 3 runs",
+      "key": "turns_failing_30m",
+      "label": "Prime chats and jobs whose turns all failed on one error for 30 min or more",
       "op": "<=",
       "target": 0
     },
@@ -35,6 +35,10 @@
       "key": "duties_green_pct",
       "label": "Duties green in all chats, the :5184 chats too",
       "unit": "%"
+    },
+    {
+      "key": "stuck_duties",
+      "label": "Red duties in any chat with no live fix job after 3 runs"
     }
   ],
   "schedule": {

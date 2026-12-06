@@ -33,10 +33,10 @@ test("the precheck writes the Prime share, and its red owners hold no sw factory
 
 test("the checked-in d9 duty judges the Prime share and records the all-chats share as a reading", () => {
   const file = parseDutyInput(JSON.parse(readFileSync(new URL("../scripts/duties/chat-system.duty.json", import.meta.url), "utf8")), "d9", Date.parse("2026-11-29T08:29:39Z"));
-  assert.deepEqual(file.metrics.map(metric => metric.key), ["stuck_steps_all", "stuck_duties", "fix_not_moving", PRIME_GREEN]);
-  assert.deepEqual(file.readings?.map(reading => reading.key), ["duties_green_pct"]);
+  assert.deepEqual(file.metrics.map(metric => metric.key), ["stuck_steps_all", "turns_failing_30m", "fix_not_moving", PRIME_GREEN]);
+  assert.deepEqual(file.readings?.map(reading => reading.key), ["duties_green_pct", "stuck_duties"]);
   assert.equal(readsTheShare(file), true, "d9 stays out of the share it reads");
-  const output = { metrics: { stuck_steps_all: 0, stuck_duties: 0, fix_not_moving: 0, [PRIME_GREEN]: 100, duties_green_pct: 76.1 } };
+  const output = { metrics: { stuck_steps_all: 0, stuck_duties: 0, turns_failing_30m: 0, fix_not_moving: 0, [PRIME_GREEN]: 100, duties_green_pct: 76.1 } };
   assert.equal(judge(file.metrics, output).verdict, "met", "every Prime duty green meets the verdict while :5184 reds remain");
-  assert.deepEqual(outputReadings(file.readings, output), { duties_green_pct: 76.1 });
+  assert.deepEqual(outputReadings(file.readings, output), { duties_green_pct: 76.1, stuck_duties: 0 });
 });

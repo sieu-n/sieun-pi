@@ -39,6 +39,7 @@ import { peerReach, readTailscaleStatus } from "../../src/host-reach.ts";
 import { type AwayHost, hostHolds } from "../../src/shared/host-hold.ts";
 import { stepIds } from "../../src/shared/step-ids.ts";
 import { appsFleetDuties, greenPct, linkedAppsBoards, movedPrimeChats, readAppsChats } from "./chat-system-apps.ts";
+import { FAILING_TAIL_BYTES, failingLine, failingRun, type FailingSession, RECENT_MS } from "./failing-turns.ts";
 import { trainRepo } from "../../src/checkin-load.ts";
 import { dueWaits, dueWords, landCarry, waitOnCommits } from "./due-waits.ts";
 
@@ -704,6 +705,8 @@ export interface ChatSystemFacts {
   followUps: readonly PushCheck[];
   /** The chats on the push list or the follow-ups that cannot take a turn; d9 sends them no push. */
   down?: readonly ChatDown[];
+  /** Every Prime chat and recent job whose turns all failed on one error for FAILING_MS or longer (`failingRun`), counted in turns_failing_30m. */
+  failing?: readonly FailingSession[];
   /** The pushes d9 sends straight to the root jobs of down chats' stuck steps (`downRoutes`). */
   jobPushes?: readonly JobPush[];
   /** The down chats' stuck steps no push reaches, each with the call that moves it to a new root job (`downRoutes`). */
@@ -740,6 +743,7 @@ export function actingFacts(facts: ChatSystemFacts): ChatSystemFacts {
   return { ...facts, stuck: acts(facts.stuck), upkeep: acts(facts.upkeep), fleet: { ...facts.fleet, red: acts(facts.fleet.red) },
     stuckDuties: acts(facts.stuckDuties), idleGoals: acts(facts.idleGoals), followUps: facts.followUps.filter(check => keep(check.push.chat)),
     ...facts.hostHeld ? { hostHeld: acts(facts.hostHeld) } : {}, ...facts.down ? { down: acts(facts.down) } : {},
+    ...facts.failing ? { failing: acts(facts.failing) } : {},
     ...facts.jobPushes ? { jobPushes: acts(facts.jobPushes) } : {}, ...facts.stepMoves ? { stepMoves: acts(facts.stepMoves) } : {},
     ...facts.unknownOwners ? { unknownOwners: acts(facts.unknownOwners) } : {} };
 }
@@ -770,6 +774,8 @@ export function chatSystemOutput(all: ChatSystemFacts): PrecheckOutput {
   const stuckCount = facts.stuck.reduce((sum, entry) => sum + (entry.count ?? 1), 0);
   const down = new Set((facts.down ?? []).map(entry => entry.chat));
   const flagged: FlaggedSlice[] = (facts.down ?? []).map(entry => ({ kind: "chat_down", chat: entry.chat, excerpt: `${downLine(entry, name(entry.chat))}.` }));
+  const failing = facts.failing ?? [];
+  for (const entry of failing) flagged.push({ kind: "turns_failing", chat: entry.chat, excerpt: `${failingLine(entry, name(entry.chat))}; find why it fails and fix it.` });
   for (const push of facts.jobPushes ?? []) flagged.push({ kind: "job_push", chat: push.chat, excerpt: `${jobPushLine(push, name(push.chat))}; send it nothing again.` });
   for (const move of facts.stepMoves ?? []) flagged.push({ kind: "move_step", chat: move.chat, item: move.id, excerpt: moveLine(move, name(move.chat)) });
   for (const entry of facts.unknownOwners ?? []) flagged.push({ kind: "owner_unknown", chat: entry.chat, item: entry.id, excerpt: `${unknownLine(entry, name(entry.chat))}.` });
@@ -836,7 +842,7 @@ export function chatSystemOutput(all: ChatSystemFacts): PrecheckOutput {
     `${swFactory.length === 1 ? "is" : "are"} red in :5184 chats sw factory runs and count in duties_green_pct alone; message, steer or change the board of none of them.` });
   return {
     metrics: { stuck_steps_all: stuckCount, plan_upkeep_all: facts.upkeep.length, duties_green_pct: facts.fleet.pct, stuck_duties: facts.stuckDuties.length,
-      fix_not_moving: notMoving.length, [PRIME_GREEN]: facts.fleet.primePct },
+      fix_not_moving: notMoving.length, [PRIME_GREEN]: facts.fleet.primePct, turns_failing_30m: failing.length },
     flagged,
     redOwners: { duties_green_pct: redOwners(all), [PRIME_GREEN]: redOwners(facts) },
   };
@@ -1057,6 +1063,28 @@ async function checkInSchedule(dataDir: string, now: number, chats: readonly { i
   return checkInStandings({ now, chats: owner, archived, cleanRoom, recorded, settings, planOpen });
 }
 
+/**
+ * Every Prime chat, and every job of one that worked in the last RECENT_MS, whose transcript ends in a run of failed turns (`failingRun`).
+ * A job here is any catalog row whose file sits under the chat's session artifacts or whose session a board step names (`jobsByChat`).
+ */
+async function failingSessions(chats: readonly string[], jobs: ReadonlyMap<string, readonly CatalogRow[]>, listed: ReadonlyMap<string, { file?: string }>,
+  copies: readonly string[], names: ReadonlyMap<string, string>, now: number): Promise<FailingSession[]> {
+  const out: FailingSession[] = [];
+  const read = async (chat: string, session: string, name: string, job: boolean, file: string | undefined) => {
+    const copy = localCopy(file);
+    const run = copy ? failingRun(await tail(copy.file, FAILING_TAIL_BYTES), now) : undefined;
+    if (run) out.push({ chat, session, name, job, ...run });
+  };
+  for (const chat of chats) {
+    await read(chat, chat, names.get(chat) ?? chat.slice(0, 8), false, pushedFile(listed, copies, chat));
+    for (const row of jobs.get(chat) ?? []) {
+      if (row.sessionId === chat || now - ms(row.lastActivityAt ?? row.modified) > RECENT_MS) continue;
+      await read(chat, row.sessionId, row.sessionName ?? row.sessionId.slice(0, 8), true, row.sessionFile);
+    }
+  }
+  return out;
+}
+
 async function main(): Promise<void> {
   const output = process.env.OUTPUT_FILE;
   if (!output) { process.stderr.write("chat-system: OUTPUT_FILE is not set\n"); process.exit(2); }
@@ -1187,6 +1215,7 @@ async function main(): Promise<void> {
     down.push({ chat, since: failed.since, turns: failed.turns, cause: [turnErrorCause(failed.error), manual].filter(Boolean).join(", ") });
   }
   const pushes = listedPushes.filter(entry => !down.some(item => item.chat === entry.chat));
+  const failing = await failingSessions(ids.filter(id => !moved.has(id)), jobs, listed, copies, names, now);
   const cancels = parseJobCancels(JSON.parse(await readFile(join(dataDir, JOB_CANCELS_FILE), "utf8").catch(() => "{}")));
   const hostOf = new Map<string, string | null>();
   for (const copy of parsed) for (const row of copy.rows) if (!hostOf.has(row.sessionId) || copy.host === null) hostOf.set(row.sessionId, copy.host);
@@ -1195,7 +1224,7 @@ async function main(): Promise<void> {
   const routes = downRoutes(stuck, new Set(down.map(entry => entry.chat)), routeReads, name);
   const unknown = unknownOwners(stuck, routeReads);
   const direct = routes.pushes;
-  const result = chatSystemOutput({ names, serialAsked: serialDone, now, stuck, upkeep, fleet: { ...fleetShares(fleetDuties, appsIds), red }, stuckDuties, idleGoals, followUps, down,
+  const result = chatSystemOutput({ names, serialAsked: serialDone, now, stuck, upkeep, fleet: { ...fleetShares(fleetDuties, appsIds), red }, stuckDuties, idleGoals, followUps, down, failing,
     jobPushes: direct, stepMoves: routes.moves, unknownOwners: unknown, detail, hostHeld: hostHeld.filter(counted), noPush: appsIds });
   if (apps.error) result.flagged!.push({ kind: "apps_chat_unread", excerpt: `The :5184 chat app did not answer (${apps.error.slice(0, 300)}), so its chats' duties are not in these numbers.` });
   const fleetMissing = fleet.flagged.filter(slice => slice.kind === "fleet_data_missing");
@@ -1225,8 +1254,9 @@ async function main(): Promise<void> {
   const md = [
     `# Chat system run of ${new Date(now).toISOString()}`, "",
     `stuck_steps_all ${result.metrics.stuck_steps_all}, plan_upkeep_all ${result.metrics.plan_upkeep_all}, duties_green_pct ${result.metrics.duties_green_pct}, ` +
-      `${PRIME_GREEN} ${result.metrics[PRIME_GREEN]}, stuck_duties ${result.metrics.stuck_duties}, fix_not_moving ${result.metrics.fix_not_moving}, over ${ids.length - moved.size} Prime chats and ${apps.chats.length} :5184 chats.`, "",
+      `${PRIME_GREEN} ${result.metrics[PRIME_GREEN]}, stuck_duties ${result.metrics.stuck_duties}, fix_not_moving ${result.metrics.fix_not_moving}, turns_failing_30m ${failing.length}, over ${ids.length - moved.size} Prime chats and ${apps.chats.length} :5184 chats.`, "",
     ...fleetMissing.map(slice => `${slice.excerpt}\n`),
+    section(`Prime chats and jobs whose turns all failed on one error for 30 min or more (${failing.length})`, failing.map(entry => `${failingLine(entry, name(entry.chat))}.`)),
     ...spotAuditLines({ spot, title: name(spot), host: session?.host, dataDir, jobs: jobs.get(spot) ?? [], log, asks }),
     `## Push list (${pushes.length} chats)`, "",
     ...down.map(entry => `${downLine(entry, name(entry.chat))}. Its push would have named: ${pushItems(listedPushes.find(item => item.chat === entry.chat) ?? { chat: entry.chat, goals: [], steps: [], duties: [], upkeep: [] }) || "only the last run's push"}.\n`),

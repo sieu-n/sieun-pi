@@ -27,7 +27,7 @@ test("examples spread over chats and stop at 3, while the count line names every
   assert.deepEqual(spread(items, 3).map(item => item.chat), ["a", "b", "c"]);
   const out = chatSystemOutput({ names: new Map([["a", "chat A"]]), stuck: [{ chat: "a", id: "p9", text: "Fix X" }], upkeep: items,
     fleet: { pct: 50, primePct: 50, red: [] }, stuckDuties: [], idleGoals: [], followUps: [], detail: "/tmp/d9.md" });
-  assert.deepEqual(out.metrics, { stuck_steps_all: 1, plan_upkeep_all: 5, duties_green_pct: 50, stuck_duties: 0, fix_not_moving: 0, prime_duties_green_pct: 50 });
+  assert.deepEqual(out.metrics, { stuck_steps_all: 1, plan_upkeep_all: 5, duties_green_pct: 50, stuck_duties: 0, fix_not_moving: 0, prime_duties_green_pct: 50, turns_failing_30m: 0 });
   const upkeep = out.flagged!.filter(slice => slice.kind === "plan_upkeep");
   assert.equal(upkeep.length, 4);
   assert.match(upkeep[0]!.excerpt, /^5 open plan items .* in 3 chats; every one is in \/tmp\/d9\.md\.$/);

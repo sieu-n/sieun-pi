@@ -106,7 +106,7 @@ test("an seo duty whose fix has not moved its number over 10 runs is on no list 
     followUps: [check], detail: "/tmp/d9.md", noPush: new Set(["ag_seo"]), stuckDuties: [{ chat: "ag_seo", line: "seo d1" }],
     hostHeld: [{ chat: "ag_seo", id: "p90", host: "mac" }], unknownOwners: [{ chat: "ag_seo", id: "p117", text: "x", why: "y" }] as never });
   const out = facts([seo, prime]);
-  assert.deepEqual(out.metrics, { stuck_steps_all: 0, plan_upkeep_all: 0, duties_green_pct: 50, stuck_duties: 0, fix_not_moving: 1, prime_duties_green_pct: 50 });
+  assert.deepEqual(out.metrics, { stuck_steps_all: 0, plan_upkeep_all: 0, duties_green_pct: 50, stuck_duties: 0, fix_not_moving: 1, prime_duties_green_pct: 50, turns_failing_30m: 0 });
   assert.deepEqual(out.flagged!.filter(slice => slice.chat === "ag_seo" || slice.excerpt.includes("seo")).map(slice => slice.kind), ["sw_factory_red"]);
   assert.ok(out.flagged!.some(slice => slice.kind === "fix_not_moving" && slice.chat === "c1"));
   assert.equal(facts([seo]).metrics.fix_not_moving, 0);
