@@ -142,6 +142,9 @@ export interface PrivateScratch { at: string; dir: string }
 /** The name of a test agent's own ~/scratch folder in the folder beside its agent folder (`PrivateScratch`), which `ownedInOwnScratch` maps records to too. */
 export const OWN_SCRATCH = ".scratch";
 
+/** The folder a test agent's fence shows at ~/scratch on Linux (`PrivateScratch`), beside its agent folder `dir`; none on macOS. */
+export const ownScratchDir = (dir: string, platform = process.platform): string | undefined => platform === "linux" ? join(ownFolder(dir), OWN_SCRATCH) : undefined;
+
 /** The path in the agent's own ~/scratch for `path` held by pi-host's own process, or undefined when `path` is outside it or bound as is. */
 export function scratched(fence: Pick<Fence, "scratch" | "writable">, path: string): string | undefined {
   if (!fence.scratch) return undefined;
@@ -1050,7 +1053,7 @@ export function fenceOf(agent: { agent?: string; dir: string; overlays?: readonl
   // On macOS that folder is writable at its own path; on Linux each of its folders shows at the path its readers use.
   const mine = ownFolder(agent.dir);
   // On Linux its own ~/scratch (`PrivateScratch`), made before the fence as the folders below are.
-  const own = platform === "linux" ? join(mine, OWN_SCRATCH) : undefined;
+  const own = ownScratchDir(agent.dir, platform);
   // On Linux its thread folder sits in its own ~/scratch, which every thread and job of the agent shows whole, so a work thread reads the
   // files of its job's folder, also one made after its kernel started. Before, each scope bound only its own folder at the real path, and
   // the work thread of birch-iris-759 found its job's screenshot missing there at 06:40Z 12-03 and rebuilt it from a wiki page cut at 64 KiB.

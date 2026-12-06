@@ -321,6 +321,33 @@ test("a test agent with a checkout copy gets the copy's scoped rule, named by th
   await t.harness.close(context);
 });
 
+test("a test agent's write tool write into a swap-in copy in its own ~/scratch carries the copy's rule at once", { skip: process.platform !== "linux" }, async () => {
+  // As a live test agent's thread, the fence gets the thread and conversation (threads.ts `testFence`), so ~/scratch is the agent's own
+  // folder (fence.ts `PrivateScratch`) and swap-in.mjs start, run in its kernel, wrote the copy and its manifest there.
+  const real = repo("swap-own-real");
+  const copy = join(process.env.HOME!, "work", "swap-own-copy");
+  cpSync(real, copy, { recursive: true });
+  writeFileSync(join(copy, ".claude/rules/ts.md"), "---\npaths:\n  - 'src/**/*.ts'\n---\n\nCopy rule p604.\n");
+  writeFileSync(join(copy, ".git/agent-shared-checkout"), `${copy}\n`);
+  const id = "5c0ed000-0000-4000-8000-0000000000b2";
+  const ref = { agent: "ag_swap_own", dir: join(dir, "agents", "swap-own"), role: "job", test: true, overlays: [{ real, copy }] };
+  const fence = async (scope: { cwd: string; conversationId?: number }) =>
+    fenceOf(ref, { thread: id, cwd: scope.cwd, ...(scope.conversationId === undefined ? {} : { conversation: scope.conversationId }) }, process.env.HOME!, "linux");
+  await fence({ cwd: real });
+  const shown = join(process.env.HOME!, "scratch", `${id}-1`, "swap");
+  const own = join(dir, "agents", ".swap-own", ".scratch", `${id}-1`, "swap");
+  mkdirSync(join(own, "src"), { recursive: true });
+  writeFileSync(join(own, ".swap-in.json"), `${JSON.stringify({ repo: real, base: { "src/e.ts": null } }, null, 1)}\n`);
+  assert.ok(!existsSync(shown), "the copy is in the agent's own folder, not at the real ~/scratch");
+  const t = await thread(id, real, [() => round(write(join(shown, "src/e.ts"), "export const e = 5;\n"))], { ref, fence });
+  const out = await t.ask("go");
+  assert.equal(out[0]!.isError, false, out[0]!.text);
+  assert.ok(existsSync(join(own, "src/e.ts")), "the write tool wrote the copy in the agent's own ~/scratch");
+  assert.ok(out[0]!.text.endsWith(tsRule(real, "Copy rule p604.")), out[0]!.text);
+  assert.deepEqual(await t.held(), ["ts.md"]);
+  await t.harness.close(context);
+});
+
 test("an edited rule file reaches the next context without a restart, and a running context gets the changed line alone", async () => {
   const cwd = repo("edit");
   const always = (seventh: string) => `# Always\n\n${Array.from({ length: 12 }, (_, at) => `${at + 1}. ${at === 6 ? seventh : `Fixture rule ${at + 1} says to keep step ${at + 1} of the release list as the list has it.`}`).join("\n")}\n`;

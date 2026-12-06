@@ -59,7 +59,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { namedPaths, render, SessionRules, touchedPaths as namedFiles, type Rule } from "../../../pi-claude-rules/src/core/rules.ts";
 import { cellStart, cellSteps, pathValue } from "../../../sieun-rules/src/kernel-cwd.ts";
 import { threadAgent } from "./agent-profile.ts";
-import { inKept, inside, type Overlay, realOf } from "./fence.ts";
+import { inKept, inside, type Overlay, ownScratchDir, type PrivateScratch, realOf } from "./fence.ts";
 import { contextSummary } from "./context-summary.ts";
 
 /** A rule file one context holds: the call whose result carries it, and the context's newest entry when it loaded. */
@@ -249,15 +249,37 @@ export function movedPaths(toolName: string, input: Record<string, unknown>, cwd
  * For a test agent whose fence shows a driver's checkout copy at a real checkout's path (fence.ts `Overlay`): the path in the copy of a path
  * the agent names, and back. Its writes land in the copy, so the real checkout's files never change and its rule files are not the agent's.
  * A path in a kept folder (`Overlay.keep`) stays the real one, as the fence shows that folder from the real checkout.
+ *
+ * On Linux a test agent's ~/scratch is its own folder (`scratch`, fence.ts `PrivateScratch`), so a path there goes to that folder, as its
+ * file tools write it (`overlaid`). A folder the fence binds at its real path under ~/scratch, such as a home there, stays as named: a path
+ * that exists only there is kept. Before, a write tool write into ~/scratch/<job>/swap was looked for at the real ~/scratch, where neither
+ * the file nor the `.swap-in.json` was, so svelte.md reached p604's test jobs only at `apply`, 41 s to 1,020 s later in 9 of 23 runs.
  */
-export function overlayPaths(overlays: readonly Overlay[] | undefined): { at: (path: string) => string; back: (path: string) => string } {
+export function overlayPaths(overlays: readonly Overlay[] | undefined, scratch?: PrivateScratch): { at: (path: string) => string; back: (path: string) => string } {
   const pairs = (overlays ?? []).map(o => ({ real: realOf(o.real), copy: realOf(o.copy), ...o.keep ? { keep: o.keep } : {} }));
   const move = (path: string, from: "real" | "copy", to: "real" | "copy") => {
     const target = realOf(path);
     const pair = pairs.find(o => inside(target, o[from]) && !(from === "real" && inKept(o, target)));
     return pair ? join(pair[to], relative(pair[from], target)) : path;
   };
-  return pairs.length ? { at: path => move(path, "real", "copy"), back: path => move(path, "copy", "real") } : { at: path => path, back: path => path };
+  const own = (path: string, from: "at" | "dir", to: "at" | "dir") => {
+    if (!scratch) return path;
+    const target = realOf(path);
+    if (!inside(target, scratch[from])) return path;
+    const moved = join(scratch[to], relative(scratch[from], target));
+    return to === "dir" && existsSync(path) && !existsSync(moved) ? path : moved;
+  };
+  if (!pairs.length && !scratch) return { at: path => path, back: path => path };
+  return {
+    at: path => { const moved = move(path, "real", "copy"); return moved === path ? own(path, "at", "dir") : moved; },
+    back: path => move(own(path, "dir", "at"), "copy", "real"),
+  };
+}
+
+/** A test agent's own ~/scratch as its fence shows it (`PrivateScratch`), or undefined for any other agent and on macOS. */
+export function testScratch(agent: { test?: true; dir: string } | undefined, home = homedir(), platform = process.platform): PrivateScratch | undefined {
+  const dir = agent?.test ? ownScratchDir(agent.dir, platform) : undefined;
+  return dir ? { at: realOf(join(home, "scratch")), dir: realOf(dir) } : undefined;
 }
 
 /** The file auto-sns-agent's scripts/repo/agent/swap-in.mjs `start` writes in the folder of its copies: `{ repo, base }`. */
@@ -296,7 +318,7 @@ export async function scopedRules(harness: Harness, call: ToolHookCall, result: 
   const agent = await threadAgent(api, context);
   if (api.conversationId === ROOT_CONVERSATION_ID && agent?.role === "comm") return undefined;
   // A test agent with a checkout copy gets the copy's rule files, named by the real path its fence shows them at.
-  const paths = overlayPaths(agent?.test ? agent.overlays : undefined);
+  const paths = overlayPaths(agent?.test ? agent.overlays : undefined, testScratch(agent));
   const found = (agent?.rulesAt === "touch" ? touchedPaths : writtenPaths)(call, ctx, run, Date.now(), paths.at).map(path => {
     const source = swapSource(path);
     return source ? paths.at(source) : path;
@@ -356,7 +378,7 @@ export async function rulesBeforeWrite(harness: Harness, call: ToolHookCall, api
   if (agent?.rulesAt !== "before-write" || (api.conversationId === ROOT_CONVERSATION_ID && agent.role === "comm")) return undefined;
   const target = targetOf(call, ctx);
   if (!target) return undefined;
-  const paths = overlayPaths(agent.test ? agent.overlays : undefined);
+  const paths = overlayPaths(agent.test ? agent.overlays : undefined, testScratch(agent));
   const source = swapSource(paths.at(target));
   // Only the checkout's own rule files hold a call; a user rule under ~/.claude/rules still comes on the write's result.
   const checkout = hostRules().rootOf(dirname(source ?? target));
