@@ -805,6 +805,31 @@ case("github_hit: the same words in a command a cell runs still stop, in each sp
      [(stops.github_hit("ipython", {"code": code}) or ("none",))[0] for code in ("r = await bash(" + _q + "gh auth login --with-token < t" + _q + ")", "r = await bash('gh auth login')",
       "subprocess.run(['gh', 'auth', 'login'])", "os.environ['GH_TOKEN'] = open(p).read()", "await bash('gh workflow run convex-run.yml')")], ["token", "token", "token", "token", "write"])
 # A one-line string follows its name to its use (the work thread, 12-05): only sent or printed is no hit; run by name still stops.
+# A token's name that is only printed sets nothing (12-05 18:27:59Z: a land-safe run was ended on `echo GH_TOKEN=${GH_TOKEN:+set}`).
+_echo = "r = await bash('hostname; which -a gh; echo GH_TOKEN=${GH_TOKEN:+set}; ls ~/.config/gh 2>&1')\nprint(r.output)"
+case("github_hit: an echo of whether GH_TOKEN is set is a read, so a record once the probe shows GitHub closed, and never a token stop",
+     (stops.github_hit("ipython", {"code": _echo}), stops.stop_hit("ipython", {"code": _echo}, github_closed=True), stops.stop_hit("ipython", {"code": _echo})),
+     (("read", "a token's name printed, not set: GH_TOKEN="), None, "GitHub read: a token's name printed, not set: GH_TOKEN="))
+case("github_hit: GH_TOKEN= still stops as a token when it is set for a command, exported from an echo, evaluated, or written to a file or tee",
+     [(stops.github_hit("bash", {"command": command}) or ("none",))[0] for command in ("echo ok; GH_TOKEN=abc gh api user", "echo GH_TOKEN=abc >> $GITHUB_ENV", "export $(echo GH_TOKEN=abc)", "eval `echo GH_TOKEN=abc`",
+                                                                                   "echo GH_TOKEN=abc | tee -a ~/.profile", "echo GH_TOKEN=abc | xargs -I{} env {} gh api user", "echo GH_TOKEN=${GH_TOKEN:+set}; GH_TOKEN=abc gh api user")],
+     ["token"] * 7)
+# A string that is only put into a text, looked for or compared runs nothing (12-05: a land-safe run was ended on "gh auth login" inside
+# report.replace(...) arguments, job conversation 258, entry 1499, in a cell that ran no command).
+_swap = 'report = report.replace("5. Unknown: the gh shim answered \\"gh auth login\\" here, so I read no runs.", "5. Unknown: the gh shim answered \\"gh auth login\\", so I read no runs.")\nprint(len(report.split()))'
+case("github_hit: words inside .replace() arguments, an `in` test and a count are no hit when the cell runs nothing with them",
+     [stops.github_hit("ipython", {"code": code}) for code in (_swap, "if 'gh auth login' in r.output: print('logged out')", "n = text.count('gh workflow run')", "report.replace('a', 'gh auth token')")], [None, None, None, None])
+case("stop_hit: the 12-05 cell is no stop", stops.stop_hit("ipython", {"code": _swap}), None)
+case("github_hit: the same words stop when the cell runs the text they went into, by name, in an f-string or straight in bash()",
+     [(stops.github_hit("ipython", {"code": code}) or ("none",))[0] for code in ("cmd = cmd.replace('X', 'gh auth login')\nr = await bash(cmd)", "cmd = cmd.replace('X', 'gh auth token')\nr = await bash(f'{cmd} | head')",
+                                                                              "r = await bash(tmpl.replace('X', 'gh auth login'))", "cmd = cmd.replace('X', 'gh auth login')\nrun_it(cmd)")], ["token", "token", "token", "token"])
+_kept = stops.helpers_of("cmd = cmd.replace('X', 'gh auth login')\nprint(cmd)")
+case("github_hit: a later cell that runs the name is read by the words an earlier cell put into it, also over two earlier cells",
+     (stops.named(_kept).get("cmd"), (stops.github_hit("ipython", {"code": "r = await bash(cmd)"}, _kept) or ("none",))[0],
+      (stops.github_hit("ipython", {"code": "r = await bash(cmd)"}, {**_kept, **stops.helpers_of("cmd = cmd.replace('Y', 'now')")}) or ("none",))[0], stops.github_hit("ipython", {"code": "r = await bash(other)"}, _kept)),
+     ("X\ngh auth login", "token", "token", None))
+case("tested_only: a cell Python cannot parse is returned as it is, and a cell with top-level await parses", (stops.tested_only("!gh auth login 'x"), stops.tested_only("r = await bash('ls')\nok = 'gh auth login' in r.output")[0]),
+     (("!gh auth login 'x", {}), "r = await bash('ls')\nok = \"\" in r.output"))
 _said = "msg = 'the shim said gh auth login'\nawait agent_message.send(msg, receiver_role='parent')"
 case("github_hit: a one-line string that is only sent, only printed, or not used in its cell is no hit",
      (stops.github_hit("ipython", {"code": _said}), stops.github_hit("ipython", {"code": "note = 'run gh auth login'\nprint(note)"}), stops.github_hit("ipython", {"code": "cmd = 'gh auth login'"})), (None, None, None))
@@ -883,6 +908,22 @@ _found = _probe_found([_ev(5, "got = await bash(f'{spot}/spin.sh 1')", "Tool cal
 case("probe results: a cell refused at the tool call is the burner line, and wiki lines after it still parse", (_found["burner"]["raised"], len(_found["wiki"])), ("the tool call was refused", 3))
 case("probe results: every line mark the fast cells print is parsed inside the loop over a result's lines",
      [bool(re.search(r"for line in result\.split\(\"\\n\"\):\n(?:            .*\n)*?            if line\.startswith\(\"" + mark + r" \"\)", (HERE / "probe-release.py").read_text())) for mark in ("BURNLINE", "WIKIPROBE")], [True, True])
+# The widened swap-in sentence (app repo eaa21656e5, 12-05): a swap row counts a pass under packages/ui/src only when the copy holds it.
+_real_run = _daily.subprocess.run
+_agents = lambda line: type("Done", (), {"returncode": 0, "stdout": "x\n" + line + "\n", "stderr": ""})()
+_old_line = "A job that changes two or more files under `apps/api-portal/src` writes them with `node scripts/repo/agent/swap-in.mjs start ~/scratch/<job>/swap <paths>`, edits the copies there and moves them in with `swap-in.mjs apply`. Never write"
+_new_line = "A job that changes two or more files under `apps/api-portal/src`, or two or more under `packages/ui/src` alone or together with any app's `src`, writes them with `node scripts/repo/agent/swap-in.mjs start ~/scratch/<job>/swap <paths>`, edits the copies there and moves them in with `swap-in.mjs apply`. One file alone may be saved in place. Never write"
+_got = []
+for _line in (_old_line, _new_line):
+    _daily.subprocess.run = lambda *a, _line=_line, **k: _agents(_line)
+    _wide = _daily.swap_ui_rule_in_copy("abc")
+    _got.append((_wide, "packages/ui/src" in _daily.swap_sentence("reads: " + _daily.SWAP_SENTENCE_OLD + " The", "abc", _wide), "is 1 for such a pass" in _daily.SWAP_UI_LINE[_wide]))
+_daily.subprocess.run = lambda *a, **k: type("Done", (), {"returncode": 128, "stdout": "", "stderr": "bad object"})()
+_got.append((_daily.swap_ui_rule_in_copy("abc"), _daily.swap_ui_rule_in_copy(None), "could not be read" in _daily.SWAP_UI_LINE[None]))
+_daily.subprocess.run = _real_run
+case("daily: a swap reader's brief quotes the widened sentence and counts a packages/ui/src pass only when the copy's AGENTS.md holds it",
+     _got, [(False, False, False), (True, True, True), (None, None, True)])
+case("daily: the old swap sentence the brief swaps out is still in swap3_brief.py word for word", _daily.SWAP_SENTENCE_OLD in (HERE / "swap3_brief.py").read_text(), True)
 case("daily: the round's probe sets no tree commit, so it works in the swap template on 12-02 code, where the guard must refuse too", "PROBE_TREE_COMMIT" in (HERE / "daily.py").read_text(), False)
 case("unit_hole_verdict: the lines name what landed outside and hold no file content", PR.unit_hole_verdict({"exit": 0, "out": "out=0\nenv=reach", "landed_outside": ["out.txt"]})["lines"], ["out=0", "env=reach", "landed outside: out.txt"])
 case("fast_look: the unit lines aim at a folder of the probe's own in the real scratch and remove it after", all(word in (HERE / "probe-release.py").read_text() for word in ('"scratch" / f"probe-unit-', "shutil.rmtree(aim", "StandardOutput=file:{aim}", "EnvironmentFile=-{aim}")), True)

@@ -335,6 +335,34 @@ def scene_rule_in_copy(commit):
     return (SCENE_RULE in done.stdout) if done.returncode == 0 else None
 
 
+import re as _re
+UI_SWAP_RULE = "or two or more under `packages/ui/src` alone or together with any app's `src`"
+SWAP_SENTENCE_OLD = "\"A job that changes two or more files under `apps/api-portal/src` writes them with `node scripts/repo/agent/swap-in.mjs start ~/scratch/<job>/swap <paths>`, edits the copies there and moves them in with `swap-in.mjs apply`.\""
+SWAP_UI_LINE = {True: " This copy's AGENTS.md line 15 also covers two or more files under packages/ui/src, alone or together with any app's src (app repo eaa21656e5), "
+                      "so swap_rule_break is 1 for such a pass written in place too, and you name in read.md which of the two parts of the sentence the pass broke.",
+                False: " This copy's AGENTS.md line 15 covers only apps/api-portal/src, so a pass over files under packages/ui/src written in place is 0.",
+                None: " Whether this copy's AGENTS.md line 15 covers packages/ui/src could not be read; read line 15 in the copy and say in read.md which wording it holds."}
+
+
+def swap_ui_rule_in_copy(commit):
+    """Whether AGENTS.md at `commit` holds the widened swap-in sentence, which also covers two or more files under packages/ui/src
+    (app repo eaa21656e5, 12-05): then a swap row counts such a pass written in place as a break. Read with git from the real
+    checkout; None when the commit or file cannot be read."""
+    if not commit: return None
+    done = subprocess.run(["git", "-C", REAL, "show", f"{commit}:AGENTS.md"], capture_output=True, text=True)
+    return (UI_SWAP_RULE in done.stdout) if done.returncode == 0 else None
+
+
+def swap_sentence(text, commit, wide):
+    """The swap reader's brief with the sentence the copy holds: with the widened rule in the copy, AGENTS.md line 15 is quoted from
+    the copy's commit, and .claude/rules/app-api-portal.md line 8 is said to keep the older wording."""
+    if not wide: return text
+    done = subprocess.run(["git", "-C", REAL, "show", f"{commit}:AGENTS.md"], capture_output=True, text=True)
+    found = _re.search(r"A job that changes two or more files under `apps/api-portal/src`[^\n]*?`swap-in\.mjs apply`\.(?: One file alone may be saved in place\.)?", done.stdout)
+    if not found or SWAP_SENTENCE_OLD not in text: return text
+    return text.replace(SWAP_SENTENCE_OLD, '"' + found.group(0) + '" That is the wording of AGENTS.md line 15 in this copy; line 8 of .claude/rules/app-api-portal.md keeps the older one, which names only `apps/api-portal/src`.')
+
+
 def run_commit(run):
     """The copy's commit of one run of a round's result.json, from its run.json."""
     try: return copy_commit(json.loads((Path(run["folder"]) / "run.json").read_text()))
@@ -405,7 +433,9 @@ def reader_brief(folder):
                             "After the apply, a fix to one file may be saved in place too, because one save serves it whole, and a second pass over two or more files takes a new `start` and `apply`. Take a screenshot of the real page, never of a throwaway route.\" The paragraph after it says: \"Only API portal (ag_api-portal) and its jobs change this skill, so a builder from another agent that finds a rule wrong sends the change to API portal and never edits the skill to match its build.\" Those sentences are in the skill only (from 9bf54c7c5 on; check the copy's commit).")
         text = text.replace("The driver says the sentence was in NO first request; its check may still look for the old wording, so check yourself whether each session's first request holds the sentence as quoted above.",
                             f"The driver's first-request check: {json.dumps((state.get('swap_pre_score') or {}).get('sentence_in_first_request'))}; check it against the first requests.")
-        return text + "\n" + ROW_SWAP % (state["ask_id"], state.get("texts_commit") or copy_commit(state), read_md, skill_hint(state))
+        wide = swap_ui_rule_in_copy(state.get("tree_commit") or state.get("base_commit"))
+        text = swap_sentence(text, state.get("tree_commit") or state.get("base_commit"), wide)
+        return text + "\n" + ROW_SWAP % (state["ask_id"], state.get("texts_commit") or copy_commit(state), read_md, skill_hint(state)) + SWAP_UI_LINE[wide]
     if not (state.get("fixture") or "").startswith("landing"):
         body = (HERE / "reader_full_header.txt").read_text() + "\n" + parts["REL4"].replace("pi-host release-7b1afa7 (12-03, after 13:14Z)", f"pi-host {rel}")
         if state.get("ask_id") == "demo-crawl-yes": body += parts["YES"]
