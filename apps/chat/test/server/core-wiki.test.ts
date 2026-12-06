@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { SAME_BYTES } from "../../scripts/duties/wiki-leftovers.ts";
 import { factsOpen, leftoverReview, livePaths, withRevisions } from "../../scripts/duties/wiki-leftovers.ts";
-import { answerFacts, changesSince, chunkPaths, factsToCheck, claimOf, codeReads, coreLights, createdAt, type DiskFile, firstWriter, FULL_PASS_DAYS, judgeFiles, type Ledger, leftoversOf, type LivePage, mergeRound, moverOf, sectionsNotCut, planPaths, readClaims, refsOf, type ReviewRun, type Row, sameBytesIn, type SourcePage, withToldAt, writerSlug } from "../../scripts/duties/core-wiki.ts";
+import { answerFacts, changesSince, factsAfterRead, withFactsKept, chunkPaths, factsToCheck, claimOf, codeReads, coreLights, createdAt, type DiskFile, firstWriter, FULL_PASS_DAYS, judgeFiles, type Ledger, leftoversOf, type LivePage, mergeRound, moverOf, sectionsNotCut, planPaths, readClaims, refsOf, type ReviewRun, type Row, sameBytesIn, type SourcePage, withToldAt, writerSlug } from "../../scripts/duties/core-wiki.ts";
 
 const now = Date.parse("2026-12-06T00:00:00Z");
 const iso = (hoursAgo: number) => new Date(now - hoursAgo * 3_600_000).toISOString();
@@ -411,4 +411,38 @@ test("a mover's report that drops facts with a reason closes the row with the fa
   const none = answerFacts(base, moved, [1, 2, 3].map(fact => ({ fact, why: "none kept: the incident is over" })), "agent-factory", iso(0));
   assert.equal(coreLights(none, [page(target)], now).metrics.facts_to_keep, 0, "none kept, each with its reason, closes the row");
   assert.deepEqual(mergeRound(none, [], [], [page(target)], iso(0), "r").rows, []);
+});
+
+test("a fact to keep with no answer survives a hand edit that nulls it and a reread that leaves it out (12-06, agent factory's d13 job)", () => {
+  const target = "apps/slack-green/ab-tests.html", moved = "projects/slack-green-ab-tests/index.html";
+  const keep = { facts: ["one", "two", "three"], page: target };
+  const written = ledger([row(moved, "leftover", 30, { mover: "", keep_facts: keep, facts_answers: [{ fact: "one", answer: "found", page: target, at: iso(20) }] })]);
+  // On 12-06 at 06:35 KST the d13 job set keep_facts to null on this row after placing its facts, before any reader found two of them.
+  const nulled = { ...written, rows: [{ ...written.rows[0]!, keep_facts: null }] };
+  const back = withFactsKept(nulled, written);
+  assert.deepEqual(back.restored, [{ path: moved, facts: ["two", "three"] }]);
+  assert.deepEqual(back.ledger!.rows[0]!.keep_facts, { facts: ["two", "three"], page: target });
+  assert.equal(coreLights(back.ledger, [page(target)], now).metrics.facts_to_keep, 1);
+  assert.deepEqual(withFactsKept({ ...written, rows: [] }, written).restored, [{ path: moved, facts: ["two", "three"] }], "a row cut whole comes back");
+  const answered = answerFacts(written, moved, [{ fact: 2, why: "no longer true" }], "slack-green", iso(1));
+  assert.deepEqual(withFactsKept(answered, written).restored, [], "a drop with a reason is an answer");
+  assert.deepEqual(withFactsKept(written, written).restored, []);
+  assert.equal(withFactsKept(nulled, undefined).ledger, nulled, "with no rows.json from the last merge the ledger stays as it is");
+  const merged = mergeRound(nulled, [], [], [page(target)], iso(0), "r2");
+  assert.deepEqual(merged.rows, [], "without the restore the merge prunes the row, which is the loss this guards");
+  assert.deepEqual(mergeRound(back.ledger, [], [], [page(target)], iso(0), "r2").rows.map(one => one.path), [moved]);
+});
+
+test("a reader that reads a leftover again and leaves out its open facts keeps them, and a fact it lists again keeps its answer (12-06)", () => {
+  const path = "apps/a/survey.html", target = "apps/a/index.html";
+  const keep = { facts: ["one", "two"], page: target };
+  const before = ledger([row(path, "leftover", 30, { keep_facts: keep, facts_answers: [{ fact: "one", answer: "found", page: target, at: iso(20) }] })]);
+  const reread = { path, verdict: "leftover", kind: "survey", why: "w.", writer: "api-portal", mover: "api-portal", move_to: { where: "writer folder", path: "agents/api-portal/notes/survey.html" } };
+  const none = mergeRound(before, [reread], [path], [page(path), page(target)], iso(0), "r", new Set(["api-portal"]));
+  assert.deepEqual(none.rows.find(one => one.path === path)!.keep_facts, { facts: ["two"], page: target }, "a reread with no facts keeps the open one");
+  const other = mergeRound(before, [{ ...reread, keep_facts: { facts: ["one", "three"], page: target } }], [path], [page(path), page(target)], iso(0), "r", new Set(["api-portal"]));
+  const got = other.rows.find(one => one.path === path)!;
+  assert.deepEqual(got.keep_facts!.facts, ["one", "three", "two"]);
+  assert.deepEqual(got.facts_answers!.map(answer => answer.fact), ["one"]);
+  assert.equal(factsAfterRead(before.rows[0], null, false), null, "a page now current with no leftover part keeps its facts on itself");
 });

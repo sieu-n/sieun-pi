@@ -34,7 +34,7 @@ This job moves every row whose mover is empty, plus agent factory's own rows, to
 2. `merge` records each found fact on the row and closes the row once no fact is left. It prints each closed row, and the round's `facts_closed` keeps its answers.
 3. When a mover's Area review report drops facts, with one line why for each, record them with `node --import tsx scripts/duties/core-wiki.ts answer <row path> <drops.json>`. The file holds `[{"fact": <number from 1 or the fact's text>, "why": "<line>"}]`, and `--by` names who dropped them, the row's mover by default.
 
-A "none kept" answer is a drop of every fact with its reason. A fact the mover says it placed waits for the next reader of its page. Never set `keep_facts` to null by hand.
+A "none kept" answer is a drop of every fact with its reason. A fact the mover says it placed waits for the next reader of its page. Never set `keep_facts` to null by hand. `merge` puts back every open fact that the last merge wrote and the ledger lost since, and prints each row as `facts restored`.
 
 A page with no owner goes to `archive/<old path>`, because no agent's notes folder takes it, and propose to the work thread which agent's brief should claim its folder.
 

@@ -65,7 +65,9 @@ export interface Row extends FactsAnswered {
 export interface Ledger {
   at: string; pages: number; rows: Row[]; files?: Row[]; files_at?: string;
   /** `facts_closed` names each row whose last open fact got its answer in this merge, with its answers, since a moved page's row then drops out. */
-  round?: { at: string; dir: string; planned: number; read: number; missing: string[]; facts_closed?: { path: string; page: string; answers: readonly FactAnswer[] }[] };
+  round?: { at: string; dir: string; planned: number; read: number; missing: string[]; facts_closed?: { path: string; page: string; answers: readonly FactAnswer[] }[];
+    /** `facts_restored` names each row whose open facts the ledger had lost since the last merge, put back from that merge's rows.json (`withFactsKept`). */
+    facts_restored?: { path: string; facts: string[] }[] };
 }
 export interface LivePage { path: string; title: string | null; updated: number | undefined; stub: boolean; created?: string | null; superseded_by?: string | null }
 /**
@@ -279,7 +281,8 @@ export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], pl
     const leftover = one.verdict === "leftover" || !!coveredBy;
     const wasLeftover = before?.verdict === "leftover";
     const writer = writerSlug(one.writer_raw ?? one.writer ?? before?.writer_raw);
-    const keep = (leftover || one.leftover_part?.trim()) && one.keep_facts?.page && one.keep_facts.facts?.length ? one.keep_facts : null;
+    const keep = factsAfterRead(before, (leftover || one.leftover_part?.trim()) && one.keep_facts?.page && one.keep_facts.facts?.length ? one.keep_facts : null,
+      !!(leftover || one.leftover_part?.trim()));
     // A fact the reader lists again keeps its answer, a "found" one only while it names the same page.
     const answers = keep ? (before?.facts_answers ?? []).filter(one => keep.facts.includes(one.fact) && (one.answer === "dropped" || one.page === keep.page)) : [];
     rows.set(one.path, {
@@ -301,6 +304,40 @@ export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], pl
   const kept = sectionsNotCut([...rows.values()]).filter(row => keptFor(row, livePaths)).sort((a, b) => a.path.localeCompare(b.path));
   return { at, pages: pages.length, round: { at, dir, planned: planned.length, read: got.size, missing: planned.filter(path => !got.has(path)), facts_closed: closed }, rows: kept,
     ...(old?.files ? { files: old.files, files_at: old.files_at } : {}) };
+}
+
+/**
+ * The facts to keep after a reader read the row's page again: the reader's facts, plus each fact of the row before it that had no answer and
+ * that the reader did not list again, since only a reader's find or a mover's drop closes a fact (`answerFacts`). On 12-06 (agent factory's
+ * d13 job) six rows lost every open fact and none had an answer. `applies` is false when the page is now current with no leftover part.
+ */
+export function factsAfterRead(before: Row | undefined, read: KeepFacts | null, applies: boolean): KeepFacts | null {
+  const lost = applies && before ? openFacts(before).filter(fact => !read?.facts.includes(fact)) : [];
+  if (!lost.length) return read;
+  return read ? { ...read, facts: [...read.facts, ...lost] } : { ...before!.keep_facts!, facts: lost };
+}
+
+/**
+ * The ledger with every open fact back that the last merge wrote (`written`, its round's rows.json) and the ledger lost since with no answer,
+ * and the rows it put back. A merge, `answer` and `files` never drop a fact, so a fact gone between two merges was cut by hand: on 12-06 at
+ * 06:29 and 06:35 KST agent factory's d13 job set `keep_facts` to null on six rows whose facts it had placed, before any reader found them.
+ * A row the ledger lost whole comes back too, while its facts are open.
+ */
+export function withFactsKept(old: Ledger | undefined, written: Ledger | undefined): { ledger: Ledger | undefined; restored: { path: string; facts: string[] }[] } {
+  if (!old || !written) return { ledger: old, restored: [] };
+  const rows = new Map(old.rows.map(row => [row.path, row]));
+  const restored: { path: string; facts: string[] }[] = [];
+  for (const was of written.rows) {
+    if (!was.keep_facts?.facts?.length) continue;
+    const now = rows.get(was.path);
+    const answers = now ? now.facts_answers : was.facts_answers;
+    const lost = openFacts({ keep_facts: was.keep_facts, facts_answers: answers }).filter(fact => !now?.keep_facts?.facts?.includes(fact));
+    if (!lost.length) continue;
+    const keep = now?.keep_facts?.facts?.length ? { ...now.keep_facts, facts: [...now.keep_facts.facts, ...lost] } : { ...was.keep_facts, facts: lost };
+    rows.set(was.path, { ...(now ?? was), keep_facts: keep, facts_answers: answers ?? null, facts_closed_at: null });
+    restored.push({ path: was.path, facts: lost });
+  }
+  return { ledger: restored.length ? { ...old, rows: [...rows.values()] } : old, restored };
 }
 
 /**
@@ -761,7 +798,9 @@ if (isMain(import.meta.url)) {
     const agents = new Set(list.map(agent => agent.slug));
     if (!agents.size) { process.stderr.write("core-wiki: the agent list came back empty\n"); process.exit(1); }
     const live = await livePages(server, since);
-    const next = withToldAt(await withFiles(mergeRound(ledger, read, plan.planned, live, new Date().toISOString(), roundArg, agents, readClaims(dir), plan.new_pages ?? {}, plan.at), live, agents), await reviewRuns(list));
+    const kept = withFactsKept(ledger, ledger?.round?.dir ? readJson<Ledger>(join(ledger.round.dir, "rows.json")) : undefined);
+    const merged = mergeRound(kept.ledger, read, plan.planned, live, new Date().toISOString(), roundArg, agents, readClaims(dir), plan.new_pages ?? {}, plan.at);
+    const next = withToldAt(await withFiles({ ...merged, round: { ...merged.round!, facts_restored: kept.restored } }, live, agents), await reviewRuns(list));
     writeAtomic(join(roundArg, "rows.json"), next);
     writeAtomic(ledgerFile, next);
     writeAtomic(join(dir, "audit", "by-agent.json"), { at: next.at, writers: byAgent(next, "writer"), movers: byAgent(next, "mover") });
@@ -770,6 +809,7 @@ if (isMain(import.meta.url)) {
     process.stdout.write(`${next.files!.length} files, ${next.files!.filter(row => row.verdict === "leftover").length} leftover files\n`);
     if (next.round!.missing.length) process.stdout.write(`${next.round!.missing.join("\n")}\n`);
     for (const one of next.round!.facts_closed ?? []) process.stdout.write(`facts closed: ${one.path} (${one.answers.map(answer => answer.answer).join(", ")})\n`);
+    for (const one of kept.restored) process.stdout.write(`facts restored: ${one.path} lost ${one.facts.length} open facts since the last merge with no answer\n`);
   } else if (mode === "answer") {
     // `answer <path> <drops.json>`: a mover's report dropped facts of a row, each `{fact: <number from 1 or text>, why}`, with --by naming the mover.
     const dropsFile = positionals[2];
