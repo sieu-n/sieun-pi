@@ -26,12 +26,12 @@ The API leaves each curated page read-only, so a direct write such as Python's `
 4. Append every user request, verbatim, to `requests.html` in your folder as it arrives.
 5. Present a plan, review, findings or comparison as a page in your folder (`plan.html`, `findings.html`) and link its URL, so the chat message stays a summary.
 6. When you find a stale page, fix it now. When work changes how an app works, put the new facts on that app's current page, and keep the job's report in your folder.
-7. A fact about a subject an existing core page covers goes on that page, as a new section if the page lacks it, even when your brief names a new page or says to link the old one; a page on billing owns how a refund is booked. Tell your parent which page. Place a page on a new subject by topic, with its type in `kind:`.
+7. A fact about a subject an existing core page covers goes on that page, as a new section if the page lacks it, even when the page is past 800 words or your brief names a new page or says to link the old one; a page on billing owns how a refund is booked. Tell your parent which page. Place a page on a new subject by topic, with its type in `kind:`.
 8. End every wiki update with a tree sweep: search the topic, merge or retire each overlapping page (`status: superseded`, or `archive/` with `archived_reason`), and keep one hub page per topic.
    Repoint or drop every hub link to a page before you give it a retired status, and change its meta title and first `<h1>` together, because the page API refuses either half-done write.
 9. Two pages that answer one question are a defect to fix before you close the folder.
 10. Write a core page of a kind rule 3 names with `wiki.publish` once the code or decision it describes has landed, through the gate in `references/verification-algorithm.md`.
-11. Query through the API instead of raw file reads, cite the pages you used, and put a fact the wiki lacked on the current page that should hold it, or start that page when none exists.
+11. Query through the API instead of raw file reads, cite the pages you used, and put a fact the wiki lacked on the page rule 7 names.
 12. Write pages as HTML (`<!--wiki {json}-->`, one `<h1>`, `<wiki-tldr>`, or an intro `<p>` on a documentation page) per `references/page-authoring.md`, and always set `description`.
 13. Never edit `@code/` (the read-only repo mirror), another agent's folder or a closed log. The one exception is a wiki tidy duty that moves a leftover out of the core wiki into its writer's `agents/<agent>/notes/`.
 14. Every wiki path starts at the content root, such as `sessions/...`, `agents/...` or `apps/...`, and the API answers 400 to a path with a disk prefix such as `content/`.
