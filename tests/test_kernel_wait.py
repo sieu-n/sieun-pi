@@ -83,6 +83,14 @@ class Repl:
         self.proc.stdout.close()
 
 
+def wait_for_file(path: str, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not os.path.exists(path):
+        if time.monotonic() > deadline:
+            raise AssertionError(f"{path} never appeared")
+        time.sleep(0.02)
+
+
 def kind(events: list, name: str):
     return next((e for e in events if e.get("event") == name), None)
 
@@ -97,26 +105,31 @@ class KernelWait(unittest.TestCase):
     def start(self, limit: float, before: str = "") -> Repl:
         tmp = tempfile.mkdtemp(prefix="kernel-wait-")
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", tmp]))
+        self.hold = os.path.join(tmp, "hold")
+        Path(self.hold).touch()
         repl = Repl(limit, tmp, before)
         self.addCleanup(repl.close)
         self.tmp = tmp
         return repl
 
+    def held(self, then: str) -> str:
+        """A command that runs `then` only once the test removes self.hold, so a kernel slowed by box load cannot see it end first."""
+        return f"while [ -e {self.hold} ]; do sleep 0.05; done; {then}"
+
     def test_a_long_await_hands_off_and_the_follow_up_carries_exit_code_and_output(self):
         repl = self.start(1)
-        began = time.monotonic()
-        events = repl.run("long", "r = await bash('sleep 3; echo done-xyz; exit 3')")
-        took = time.monotonic() - began
+        command = self.held("echo done-xyz; exit 3")
+        events = repl.run("long", f"r = await bash({command!r})")
         error = kind(events, "error")
         self.assertEqual(error and error["ename"], "StillRunning", events)
-        self.assertLess(took, 2.5)
         self.assertIn("keeps running", error["evalue"])
         self.assertIn("End the turn now", error["evalue"])
         pid = int(error["evalue"].split("pid ")[1].split()[0])
+        os.unlink(self.hold)
         notice = repl.completed(events, timeout=10)
         self.assertIsNotNone(notice, "no bash completion follow-up after the handoff")
         self.assertEqual((notice["pid"], notice["exitCode"]), (pid, 3))
-        self.assertTrue(notice["command"].startswith("sleep 3; echo done-xyz; exit 3\n"))
+        self.assertTrue(notice["command"].startswith(command + "\n"))
         self.assertIn("exit 3;", notice["command"])
         self.assertTrue(notice["command"].endswith("done-xyz\n"), notice["command"])
         saved = notice["command"].split("full output in ")[1].split(" and ")[0]
@@ -126,18 +139,20 @@ class KernelWait(unittest.TestCase):
 
     def test_cancelling_the_cell_inside_the_limit_kills_a_one_shot_command(self):
         repl = self.start(5)
-        marker = os.path.join(self.tmp, "marker")
-        repl.send({"type": "execute", "id": "cancel", "code": f"r = await bash('sleep 1.5 && touch {marker}')"})
-        time.sleep(0.5)
+        marker, started = os.path.join(self.tmp, "marker"), os.path.join(self.tmp, "started")
+        command = f"touch {started}; " + self.held(f"touch {marker}")
+        repl.send({"type": "execute", "id": "cancel", "code": f"r = await bash({command!r})"})
+        wait_for_file(started)
         repl.send({"type": "interrupt"})
         events = repl.until_done("cancel")
         self.assertEqual(kind(events, "error")["ename"], "KeyboardInterrupt")
+        os.unlink(self.hold)
         self.assertIsNone(repl.completed(events, timeout=2.5))
         self.assertFalse(os.path.exists(marker))
 
     def test_a_finished_handle_returns_its_result_after_the_limit(self):
         repl = self.start(0.2)
-        events = repl.run("done", "import time\nh = bash('echo hi')\ntime.sleep(0.5)\n(await h).output")
+        events = repl.run("done", "import time\nh = bash('echo hi')\nh._done.wait()\ntime.sleep(0.5)\n(await h).output")
         self.assertEqual(result(events), "'hi\\n'", events)
         self.assertIsNone(repl.completed(events, timeout=1))
 
@@ -149,18 +164,18 @@ class KernelWait(unittest.TestCase):
 
     def test_a_cell_helper_counts_as_cell_code(self):
         repl = self.start(0.5)
-        events = repl.run("cellhelper", "async def wait(handle):\n    return await handle\nawait wait(bash('sleep 2'))")
+        events = repl.run("cellhelper", f"async def wait(handle):\n    return await handle\nawait wait(bash({self.held('true')!r}))")
         self.assertEqual(kind(events, "error")["ename"], "StillRunning", events)
+        os.unlink(self.hold)
         self.assertIsNotNone(repl.completed(events, timeout=5))
 
     def test_wait_for_with_a_long_timeout_hands_off(self):
         repl = self.start(1)
-        began = time.monotonic()
-        events = repl.run("waitfor", "import asyncio\nawait asyncio.wait_for(bash('sleep 3; echo wf-xyz; exit 4'), 60)")
+        events = repl.run("waitfor", f"import asyncio\nawait asyncio.wait_for(bash({self.held('echo wf-xyz; exit 4')!r}), 60)")
         error = kind(events, "error")
         self.assertEqual(error and error["ename"], "StillRunning", events)
-        self.assertLess(time.monotonic() - began, 2.5)
         pid = int(error["evalue"].split("pid ")[1].split()[0])
+        os.unlink(self.hold)
         notice = repl.completed(events, timeout=10)
         self.assertIsNotNone(notice, "no bash completion follow-up after the handoff")
         self.assertEqual((notice["pid"], notice["exitCode"]), (pid, 4))
@@ -169,10 +184,9 @@ class KernelWait(unittest.TestCase):
 
     def test_gather_of_two_handles_hands_off_and_both_follow_ups_arrive(self):
         repl = self.start(1)
-        began = time.monotonic()
-        events = repl.run("gather", "import asyncio\nawait asyncio.gather(bash('sleep 3; echo ga'), bash('sleep 3.5; echo gb; exit 2'))")
+        events = repl.run("gather", f"import asyncio\nawait asyncio.gather(bash({self.held('echo ga')!r}), bash({self.held('echo gb; exit 2')!r}))")
         self.assertEqual(kind(events, "error")["ename"], "StillRunning", events)
-        self.assertLess(time.monotonic() - began, 2.5)
+        os.unlink(self.hold)
         first, second = repl.completed(events, timeout=10), repl.completed([], timeout=10)
         self.assertIsNotNone(first, "no follow-up for the first handle")
         self.assertIsNotNone(second, "no follow-up for the second handle")
@@ -183,15 +197,17 @@ class KernelWait(unittest.TestCase):
 
     def test_ensure_future_and_wait_hand_off(self):
         repl = self.start(1)
-        events = repl.run("wait", "import asyncio\nt = asyncio.ensure_future(bash('sleep 3'))\nawait asyncio.wait([t])\nt.result()")
+        events = repl.run("wait", f"import asyncio\nt = asyncio.ensure_future(bash({self.held('true')!r}))\nawait asyncio.wait([t])\nt.result()")
         self.assertEqual(kind(events, "error")["ename"], "StillRunning", events)
+        os.unlink(self.hold)
         self.assertIsNotNone(repl.completed(events, timeout=10))
 
     def test_wait_for_with_a_short_timeout_still_times_out_and_kills(self):
         repl = self.start(5)
         marker = os.path.join(self.tmp, "marker")
-        events = repl.run("short", f"import asyncio\nawait asyncio.wait_for(bash('sleep 1.5 && touch {marker}'), 0.5)")
+        events = repl.run("short", f"import asyncio\nawait asyncio.wait_for(bash({self.held(f'touch {marker}')!r}), 0.5)")
         self.assertEqual(kind(events, "error")["ename"], "TimeoutError", events)
+        os.unlink(self.hold)
         self.assertIsNone(repl.completed(events, timeout=2.5))
         self.assertFalse(os.path.exists(marker))
 
@@ -204,7 +220,7 @@ class KernelWait(unittest.TestCase):
     def test_a_python_without_wrap_awaitable_still_bounds_a_direct_await(self):
         """Python 3.12 dropped asyncio.tasks._wrap_awaitable, and a failed install would drop the whole default (11-04)."""
         repl = self.start(1, "import asyncio.tasks\ndel asyncio.tasks._wrap_awaitable\n")
-        events = repl.run("long", "await bash('sleep 3')")
+        events = repl.run("long", f"await bash({self.held('true')!r})")
         self.assertEqual(kind(events, "error")["ename"], "StillRunning", events)
 
     def test_sleeps_stop_once_a_cell_has_slept_the_limit(self):
