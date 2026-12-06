@@ -47,6 +47,7 @@ import { routes as piHostRoutes, sendAlert, sendHeld, sendNotice, threadEntries,
 import { recordUnloaded, writeReceipt } from "./unloaded.ts";
 import { quietMinutes } from "./quiet-minutes.ts";
 import { startTmpSweep } from "./tmp-sweep.ts";
+import { everyOutsideTakeover } from "./takeover-quiet.ts";
 import { Chats, UNKNOWN_ACTIVE } from "./chats.ts";
 import { chatDisk } from "./chat-disk.ts";
 import { extensionBuild, loadRecord } from "./chat-brief.ts";
@@ -576,7 +577,7 @@ export async function createChatBackend(options: { socketPath?: string; dataDir?
   });
   stopping = session => unloader_.stopping(session);
   let unloading = false;
-  const unloader = ownChatsOnly && !replay ? undefined : setInterval(() => {
+  const unloader = ownChatsOnly && !replay ? undefined : everyOutsideTakeover(() => {
     if (unloading) return;
     unloading = true;
     void unloader_.sweep().catch(error => dutyLog(`idle unload: ${error instanceof Error ? error.message : String(error)}`)).finally(() => { unloading = false; });

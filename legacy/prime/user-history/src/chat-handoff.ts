@@ -9,6 +9,7 @@ import { getHeapStatistics, setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { foldLatency, takeLatency, type ChatLatency } from "./chat-latency.ts";
 import type { EarlyShell } from "./early-shell.ts";
+import { takingOver, tookOver } from "./takeover-quiet.ts";
 
 /**
  * A release restart of the :5182 chat on systemd without a minute of slow reads. A restart stopped the running chat, and the new process
@@ -337,6 +338,7 @@ export class HandoffParent {
         let timer: NodeJS.Timeout | undefined;
         const waited = await Promise.race([ready.then(() => "ready" as const), new Promise<"late">(resolve => { timer = setTimeout(() => resolve("late"), takeoverMs); timer.unref(); })]);
         clearTimeout(timer);
+        takingOver();
         const settled = await settleBeforeTakeover();
         server.on("request", handler);
         server.on("upgrade", upgrade);
@@ -344,6 +346,7 @@ export class HandoffParent {
         // systemd must take this process as the main one before the running chat exits, or it reads that exit as the service's end.
         try { await notify([`MAINPID=${process.pid}`, "READY=1"]); }
         catch (error) { log(`handoff: systemd-notify: ${error instanceof Error ? error.message : String(error)}; this successor exits and the running chat stops`); process.exit(1); }
+        tookOver();
         log(`handoff: took the port ${Math.round((Date.now() - began) / 1000)} s after the server was ready, ${waited === "ready" ? "once its first pass ended" : `with its first pass still going after ${takeoverMs / 1000} s`}; ${settled}`);
         await this.ask({ kind: "taken" });
         this.channel.once("disconnect", () => { own.close(); });

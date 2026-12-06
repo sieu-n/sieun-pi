@@ -17,6 +17,7 @@ import { CHECK_IN_PREFIX } from "./shared/chat-feed.ts";
 import { agedOut, closedUntil, pushMisses, readsParts } from "./duty-push.ts";
 import { intervalMs, STUCK_MAX_MS, STUCK_MIN_MS, stuckAfterMs } from "./duty-stuck.ts";
 import { transientTurnError } from "./turn-error.ts";
+import { everyOutsideTakeover } from "./takeover-quiet.ts";
 import type { TellSource } from "./clean-room-subjects.ts";
 import type { PrimeUpdate } from "./prime-update.ts";
 import { closedFixes, dutyFixes, type FixLiveness, missedKeys, verifyNoteOps } from "./shared/duty-fixes.ts";
@@ -387,7 +388,7 @@ export class Duties {
     this.now = host.now ?? Date.now;
     const tickMs = host.tickMs ?? DUTY_TICK_MS;
     if (tickMs > 0) {
-      this.timer = setInterval(() => { void this.tick(); }, tickMs);
+      this.timer = everyOutsideTakeover(() => { void this.tick(); }, tickMs);
       this.timer.unref();
     }
   }
