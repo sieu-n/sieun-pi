@@ -41,7 +41,7 @@ Agent names are made here from plain words and are kept only in run.json, never 
 from __future__ import annotations
 
 import sys as _sys0; _sys0.dont_write_bytecode = True   # no __pycache__ in the checkout
-import argparse, calendar, hashlib, importlib.util, json, os, random, re, shutil, sqlite3, subprocess, sys, time, urllib.request
+import argparse, calendar, hashlib, importlib.util, json, os, random, re, shutil, sqlite3, subprocess, sys, time, traceback, urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -2814,7 +2814,12 @@ def one(ask, folder, scratch, arm=None, rules_at=None):
                     return finish(state, ask, folder, "no task of it open and no post for 10 minutes; read as it stands")
             save(state, folder)
         except Exception as error:
-            log("step failed", state["ask_id"], repr(error)[:300])
+            # A failed look names its file and line, and the run keeps a record of it, because repr() of an OSError drops the
+            # path: on 12-06 two dm-d1 looks logged only FileNotFoundError(2, ...) and no one could tell which file was gone.
+            where = traceback.extract_tb(error.__traceback__)[-1]
+            said = f"{repr(error)[:300]} path={getattr(error, 'filename', None)} at {os.path.basename(where.filename)}:{where.lineno} {where.name}"
+            state.setdefault("step_errors", []).append({"at": time.time(), "error": said})
+            log("step failed", state["ask_id"], said)
 
 def wait_turn():
     """One run at a time on the box: waits while a unit of this command that started earlier still runs. Unit names end in their start time."""
