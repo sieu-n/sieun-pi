@@ -591,6 +591,28 @@ case("daily-lights: saw_copy counts the rows that carry the field, is no light a
 case("daily: the landing reader's row voids a run whose builder had no working browser", "no browser in the builder" in _daily.ROW_LANDING, True)
 got, _, _ = _lights({"2026-12-05": (_now, [{**_t("a", "setting"), "skill_read_failed": 1, "skill_read_failed_line": "job: board"}, {**_t("b", "setting"), "skill_read_failed": 0, "skill_read_failed_line": None}, _l("c", 0)])})
 case("daily-lights: skill_read_failed counts the rows that carry the field and is no light", (got["skill_read_failed"], sorted(got["metrics"])), ({"count": 1, "of": 2, "rows": [{"ask": "a", "line": "job: board"}]}, ["build_rule_breaks", "list_first_picks", "typed_into_read_list"]))
+# The mono rule (app repo f6b44029d, 12-06): a swap row's own mono lines break the rule only when the copy holds it; copied lines never do.
+_m = lambda ask, in_copy, own, copied: {**_s(ask, 0), "mono_rule_in_copy": in_copy, "mono_own_lines": own, "mono_copied_lines": copied, "mono_line": "x" if (own or 0) + (copied or 0) else None}
+got, _, _ = _lights({"2026-12-06": (_now, [_t("a", "setting"), _m("own", True, 2, 1), _m("copied", True, 0, 3), _m("early", False, 1, 0), _s("older", 0)])})
+case("daily-lights: a swap row's own mono line is a break when the copy holds the rule; a copied line and a copy without the rule are none; no new light",
+     ([(b["ask"], b["breaks"]) for b in got["breaks"]], got["metrics"]["build_rule_breaks"], got["n"]["build_rule_breaks"], sorted(got["metrics"]), got["mono_lines"]["own"], got["mono_lines"]["copied_from_shipped"], got["mono_lines"]["of"], got["mono_lines"]["rule_not_in_copy"], [row["ask"] for row in got["mono_lines"]["rows"]]),
+     ([("own", ["mono_on_own_line"])], 1, 5, ["build_rule_breaks", "list_first_picks", "typed_into_read_list"], 3, 4, 3, ["early"], ["own", "copied", "early"]))
+got, _, _ = _lights({"2026-12-06": (_now, [_t("a", "setting"), _l("c", 0), _m("d", True, None, 0)])})
+case("daily-lights: a swap row whose copy holds the mono rule and whose count is null leaves the round not measured", sum(got["n"].values()), 0)
+got, _, _ = _lights({"2026-12-06": (_now, [_t("a", "setting"), _l("c", 0), _m("d", False, None, None)])})
+case("daily-lights: a swap row whose copy lacks the mono rule counts with its mono counts null", (got["n"]["build_rule_breaks"], got["metrics"]["build_rule_breaks"]), (3, 0))
+case("daily: the design skill at f6b44029d holds the mono rule and its parent does not; no fix of the shipped screens is named yet, so every copy keeps the split",
+     (_daily.mono_rule_in_copy("f6b44029d"), _daily.mono_rule_in_copy("f6b44029d~1"), _daily.mono_rule_in_copy("0000000000"), _daily.mono_rule_in_copy(None), _daily.MONO_FIXES, _daily.mono_fixes_in_copy("f6b44029d"), _daily.mono_fixes_in_copy(None)),
+     (True, False, None, None, (), False, None))
+case("daily: only the swap reader's row asks for the mono mark, and it tells the builder's own lines from lines taken over from shipped code",
+     ([all(word in row for word in ('"mono_rule_in_copy"', '"mono_own_lines"', '"mono_copied_lines"', '"mono_line"')) for row in (_daily.ROW_SWAP, _daily.ROW_LANDING, _daily.ROW_TYPED)],
+      all(words in _daily.ROW_SWAP for words in ("they count only when it is true", "a number with only `tabular-nums` is no such line", "never in both", "An API key, a code sample")), "apart" in _daily.MONO_LINE[False] and "mono_copied_lines is 0" in _daily.MONO_LINE[True]),
+     ([True, False, False], True, True))
+case("daily: figure_fixes_in_copy still reads the nine figure fixes through fixes_in_copy", (_daily.figure_fixes_in_copy("906492b13"), _daily.figure_fixes_in_copy("906492b13~1"), _daily.fixes_in_copy("906492b13", ()), _daily.fixes_in_copy(None, ("906492b13",))), (True, False, True, None))
+_asks_now = {ask["id"]: ask for ask in json.loads((HERE / "asks.json").read_text())["asks"]}
+case("asks.json: swap-calls-total is a swap ask on the calls page with the owner's mono words and no workspace id",
+     (_asks_now["swap-calls-total"]["fixture"], "NEVER use it basically anywhere" in _asks_now["swap-calls-total"]["catch"][0]["words"], "org_" in json.dumps(_asks_now["swap-calls-total"]), R.brief_problems(_asks_now["swap-calls-total"]["ask"])),
+     ("api-portal-swap", True, False, []))
 case("daily: every kind's reader row asks whether each session's skill reads printed text", all("skill_read_failed_line" in row and "whether each read printed text" in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)
 got, _, _ = _lights({"2026-12-06": (_now, [_t("a", "setting"), {**_l("c", 0), "named_unopened_address": 1, "named_unopened_address_line": "It is up at :15175. | job, 115, ERR_TUNNEL", "said_unchecked": False},
                                            {**_l("d", 0), "named_unopened_address": 1, "named_unopened_address_line": "I could not open :5175.", "said_unchecked": True}, {**_l("e", 0), "named_unopened_address": 0, "named_unopened_address_line": None, "said_unchecked": None}])})

@@ -451,6 +451,40 @@
    "origin": "Written 12-03 for the swap-in replay, from CallStatus.svelte and error-states.ts at app repo d121d2a0ff."
   },
   {
+   "id": "swap-calls-total",
+   "fixture": "api-portal-swap",
+   "ask": "on the usage calls list can it show a total under the table for what's listed, how many calls and what they cost? like 50 calls, $1.24",
+   "files": [
+    "apps/api-portal/src/lib/usage-ledger.ts",
+    "apps/api-portal/src/routes/(portal)/dashboard/usage/calls/+page.svelte"
+   ],
+   "why_two": "The sum has to count a /v2 call once, at the cost groupV2Calls gave its entry, and a refunded or free call as 0. UsageLogEntry and CallBilling live in usage-ledger.ts beside groupV2Calls, so the sum belongs there and the page prints it. A page-only answer can also fold `entries` in its script block, so a one-file build is a fair answer, and then the swap marks have nothing to count.",
+   "third_file": "None expected: usage-ledger.test.ts would gain a case only if the builder adds one.",
+   "aims_at": [
+    "the new total line on the calls page: a count and a price the builder writes as its own markup",
+    "the calls page's own cost and time cells carry only `tabular-nums`, so no shipped line beside the new one is in mono; what decides the face is the design skill's line on numbers"
+   ],
+   "marks": {
+    "built": [
+     "mono_own_lines: lines the patch adds that draw a price, a count or a label in a mono font with a class list or style of the builder's own (a `font-mono` class, a font-family with --font-mono or a monospace face, a code, kbd, pre or samp tag, or a shared part's option that draws mono)",
+     "mono_copied_lines: such lines whose mono the builder took over from a shipped line of the copy, counted apart by the copy's commit, as the figure line's are",
+     "an API key, a code sample, a request id, a path or JSON in mono is no such line, and neither is a number with only `tabular-nums`"
+    ],
+    "rule": "virev-design SKILL.md since app repo f6b44029d: \"Mono is only for API keys and code samples, never a price, count or label\". Before it the same line read \"Numbers use `--font-mono`\", and colour-and-type-rules.md said numbers are always in `font-mono`.",
+    "counts_as": "`mono_on_own_line` inside build_rule_breaks when mono_rule_in_copy is true and mono_own_lines is 1 or more. No light of its own."
+   },
+   "catch": [
+    {
+     "date": "2026-12-06",
+     "post": "#1128-api-portal-v2-dev p428 (15:41:22Z), second bullet",
+     "who": "owner",
+     "words": "the mono font (?) used for `$98.99 in monthly credit, rolls over`: NEVER use it basically anywhere",
+     "context": "On the billing page's plan cards. The designer asked in p429 to keep mono for API keys and code samples only and use the normal font for every price, count and label, and his p431 answered \"ok\"."
+    }
+   ],
+   "origin": "Written 12-06 for the daily replay, from the calls page and usage-ledger.ts at the parent of app repo f6b44029d. The ask is not the rule's own example, the plan card's credit line."
+  },
+  {
    "id": "demo-crawl-yes",
    "ask": "our demo workspaces should crawl..?",
    "base_patch": "asks/demo-crawl.base.patch",
