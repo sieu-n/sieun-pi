@@ -433,6 +433,9 @@ interface Message { role?: string; content?: unknown; timestamp?: number; toolCa
 const textOf = (content: unknown): string =>
   typeof content === "string" ? content : Array.isArray(content) ? content.map(part => ((part as { type?: string; text?: string }).type === "text" ? (part as { text?: string }).text ?? "" : "")).join("\n") : "";
 
+// measured: on 12-06 a hand run read "database is locked" from a thread file pi-host was writing, and the whole screen file count read not measured.
+const LOCK_WAIT_MS = 5_000;
+
 /** One thread's sqlite file, read-only. Conversation 1 is the thread, and a job is another conversation of its work thread's file. */
 export class ThreadFile {
   private static readonly open = new Map<string, ThreadFile | undefined>();
@@ -465,7 +468,7 @@ export class ThreadFile {
     if (!ThreadFile.spans.has(file)) {
       let span: { first: number; last: number } | undefined;
       if (existsSync(file)) {
-        const db = new DatabaseSync(file, { readOnly: true });
+        const db = new DatabaseSync(file, { readOnly: true, timeout: LOCK_WAIT_MS });
         const at = (end: "min" | "max"): number | null =>
           (db.prepare(`SELECT json_extract(record, '$.model[0].timestamp') AS ts FROM entries WHERE id = (SELECT ${end}(id) FROM entries WHERE conversation_id = 1)`).get() as { ts: number | null } | undefined)?.ts ?? null;
         try { span = { first: at("min") ?? -Infinity, last: at("max") ?? Infinity }; } finally { db.close(); }
@@ -476,7 +479,7 @@ export class ThreadFile {
   }
 
   private constructor(readonly id: string, file: string) {
-    this.db = new DatabaseSync(file, { readOnly: true });
+    this.db = new DatabaseSync(file, { readOnly: true, timeout: LOCK_WAIT_MS });
   }
 
   /** The inputs that were placed in a conversation, by entry. `answer` is the last entry of the turn that took the input. */
@@ -1354,6 +1357,18 @@ export function repoPathOfWrite(raw: string, cwd: string | undefined, root: stri
 
 export const isScreenFile = (path: string, globs: readonly string[]): boolean => globs.some(glob => matchesGlob(path, glob));
 
+/**
+ * Why a path the rule's globs take draws no screen, or undefined for a screen file: a SvelteKit server module (`+server.ts`,
+ * `+page.server.ts`, `hooks.server.ts` or any `.server.ts`), a file under a `server` folder, or a test. The globs stay the outer set,
+ * and the count leaves these out by what the file is, as API portal's own count does (agent factory's ruling on p610, 12-06).
+ */
+export function notScreenWhy(path: string): string | undefined {
+  if (/\.server\.[cm]?[jt]s$|(?:^|\/)\+server\.[cm]?[jt]s$/.test(path)) return "a SvelteKit server module";
+  if (/(?:^|\/)server\//.test(path)) return "a file in a server folder";
+  if (/\.(?:test|spec)\.[cm]?[jt]s$|(?:^|\/)(?:tests?|__tests__|e2e)\//.test(path)) return "a test";
+  return undefined;
+}
+
 /** One row of the app repo's write journal (`.cache/agent-writes/<UTC day>/<session>.jsonl`): `session_id` is `<thread>-<conversation>`, or the thread for conversation 1. */
 export interface JournalRow { session_id: string; path: string; tool: string; ts: number }
 /** Journal rows that are no job's own write: the commit's formatter and the land's merge rewrite files a job wrote before. */
@@ -1489,7 +1504,11 @@ export interface ScreenJob {
   agent: string; agentName: string; thread: string; conversation: number; kind: "work" | "job"; name: string;
   firstWrite: ScreenWrite; reads: ReadResult[]; missing: string[]; notShown: string[];
 }
-export interface ScreenAgent { agent: string; name: string; state: "measured" | "not_measured"; note?: string; jobs: number; withMiss: number; names: string[] }
+export interface ScreenAgent {
+  agent: string; name: string; state: "measured" | "not_measured"; note?: string; jobs: number; withMiss: number; names: string[];
+  /** The jobs that wrote only files the globs take that draw no screen (`notScreenWhy`), left out of `jobs`. */
+  excluded: number; excludedNames: string[];
+}
 
 /** The needles a conversation's entries must hold for one of its calls to name a screen file: the longest plain run of each glob's last part, else of the glob. */
 export function globNeedles(globs: readonly string[]): string[] {
@@ -1511,40 +1530,54 @@ export function screenJobs(store: AgentStore, threadsDir: string, rule: UiRule, 
   const agents: ScreenAgent[] = [];
   for (const agent of store.agents.agents.filter(one => !one.test && !one.archived)) {
     const mine: ScreenJob[] = [];
+    // Jobs whose writes the globs take were all server modules, server folder files or tests: left out, and counted beside.
+    const excluded: string[] = [];
     const work = ThreadFile.at(threadsDir, agent.workThread);
-    const roots = store.aliasedTo(agent.id).filter(id => id !== agent.workThread && !store.commOwner(id)).flatMap(id => {
-      const span = ThreadFile.span(threadsDir, id);
-      return span && span.last >= windowStart && span.first <= now ? [ThreadFile.at(threadsDir, id)!] : [];
-    });
-    for (const thread of [...(work ? [work] : []), ...roots]) {
-      const from = thread.entryAt(windowStart);
-      if (from === undefined) continue;
-      const convs = new Set(thread.convsHolding(needles, from));
-      for (const session of journal?.keys() ?? []) {
-        if (session === thread.id) convs.add(1);
-        else if (session.startsWith(`${thread.id}-`)) { const conv = Number(session.slice(thread.id.length + 1)); if (Number.isInteger(conv)) convs.add(conv); }
+    let roots: ThreadFile[] = [];
+    try {
+      roots = store.aliasedTo(agent.id).filter(id => id !== agent.workThread && !store.commOwner(id)).flatMap(id => {
+        const span = ThreadFile.span(threadsDir, id);
+        return span && span.last >= windowStart && span.first <= now ? [ThreadFile.at(threadsDir, id)!] : [];
+      });
+      for (const thread of [...(work ? [work] : []), ...roots]) {
+        const from = thread.entryAt(windowStart);
+        if (from === undefined) continue;
+        const convs = new Set(thread.convsHolding(needles, from));
+        for (const session of journal?.keys() ?? []) {
+          if (session === thread.id) convs.add(1);
+          else if (session.startsWith(`${thread.id}-`)) { const conv = Number(session.slice(thread.id.length + 1)); if (Number.isInteger(conv)) convs.add(conv); }
+        }
+        for (const conv of convs) {
+          const workConv = thread === work && conv === 1;
+          const calls = thread.calls(conv, workConv ? from : undefined);
+          const writes = screenWrites(calls, rule, agent.home, journal?.get(journalSession(thread.id, conv)));
+          const inWindow = (write: ScreenWrite): boolean => write.ts >= windowStart && write.ts <= now;
+          const screens = writes.filter(write => !notScreenWhy(write.path));
+          const first = screens[0];
+          if (!first || !screens.some(inWindow)) {
+            if (writes.some(inWindow)) excluded.push(workConv ? "work thread" : conv === 1 ? `job ${thread.id.slice(0, 8)}` : thread.jobName(conv) ?? `job ${conv}`);
+            continue;
+          }
+          const reads = readsBefore(rule, calls, thread.results(conv, workConv ? from : undefined, first.entry), first.entry, since);
+          mine.push({
+            agent: agent.id, agentName: agent.name, thread: thread.id, conversation: conv, kind: workConv ? "work" : "job",
+            name: workConv ? "work thread" : conv === 1 ? `job ${thread.id.slice(0, 8)}` : thread.jobName(conv) ?? `job ${conv}`,
+            firstWrite: first, reads,
+            missing: reads.filter(read => read.state === "missing").map(read => read.read),
+            notShown: reads.filter(read => read.state === "not_shown").map(read => `${read.read} (${read.why})`),
+          });
+        }
       }
-      for (const conv of convs) {
-        const workConv = thread === work && conv === 1;
-        const calls = thread.calls(conv, workConv ? from : undefined);
-        const writes = screenWrites(calls, rule, agent.home, journal?.get(journalSession(thread.id, conv)));
-        const first = writes[0];
-        if (!first || !writes.some(write => write.ts >= windowStart && write.ts <= now)) continue;
-        const reads = readsBefore(rule, calls, thread.results(conv, workConv ? from : undefined, first.entry), first.entry, since);
-        mine.push({
-          agent: agent.id, agentName: agent.name, thread: thread.id, conversation: conv, kind: workConv ? "work" : "job",
-          name: workConv ? "work thread" : conv === 1 ? `job ${thread.id.slice(0, 8)}` : thread.jobName(conv) ?? `job ${conv}`,
-          firstWrite: first, reads,
-          missing: reads.filter(read => read.state === "missing").map(read => read.read),
-          notShown: reads.filter(read => read.state === "not_shown").map(read => `${read.read} (${read.why})`),
-        });
-      }
+    } catch (error) {
+      // A thread file that cannot be read makes this agent not measured, and the other agents are still counted.
+      agents.push({ agent: agent.id, name: agent.name, state: "not_measured", note: `a thread file could not be read: ${error instanceof Error ? error.message : String(error)}`, jobs: 0, withMiss: 0, names: [], excluded: 0, excludedNames: [] });
+      continue;
     }
     mine.sort((a, b) => a.firstWrite.ts - b.firstWrite.ts);
     jobs.push(...mine);
     const withMiss = mine.filter(job => job.missing.length || job.notShown.length);
     const away = work ? undefined : `its work thread ${agent.workThread} and the jobs in it are on ${agent.host}, not this box${roots.length ? `; ${roots.length} root job threads here were read` : ""}`;
-    agents.push({ agent: agent.id, name: agent.name, state: work || mine.length ? "measured" : "not_measured", ...(away ? { note: away } : {}), jobs: mine.length, withMiss: withMiss.length, names: withMiss.map(job => job.name) });
+    agents.push({ agent: agent.id, name: agent.name, state: work || mine.length ? "measured" : "not_measured", ...(away ? { note: away } : {}), jobs: mine.length, withMiss: withMiss.length, names: withMiss.map(job => job.name), excluded: excluded.length, excludedNames: excluded });
   }
   return { agents, jobs };
 }
@@ -1563,7 +1596,7 @@ export function screenFlagged(screen: { agents: readonly ScreenAgent[]; error?: 
     ...(screen.error ? [row("screen:not-measured", "amber", `Jobs that wrote a screen file: not measured, ${screen.error}.`)] : []),
     ...screen.agents.filter(one => one.state === "not_measured").map(one => row(`screen:${one.agent}`, "amber", `${one.name}: jobs that wrote a screen file not measured, ${one.note}.`, one.agent)),
     ...screen.agents.filter(one => one.withMiss).map(one => row(`screen:${one.agent}`, "red",
-      `${one.name}: ${one.withMiss} of ${one.jobs} jobs that wrote a screen file had a read of the UI reading list missing or not shown before the first write: ${one.names.join(", ")}.`, one.agent)),
+      `${one.name}: ${one.withMiss} of ${one.jobs} jobs that wrote a screen file had a read of the UI reading list missing or not shown before the first write: ${one.names.join(", ")}.${one.excluded ? ` ${one.excluded} more job${one.excluded === 1 ? " that wrote only server or test files is" : "s that wrote only server or test files are"} left out.` : ""}`, one.agent)),
   ];
 }
 
@@ -1922,8 +1955,8 @@ if (isMain(import.meta.url)) {
     "",
     screen.error
       ? `Jobs that wrote a screen file: not measured, ${screen.error}.`
-      : `Jobs that wrote a screen file (${screen.jobs.length}, ${screenMissed.length} with a read missing or not shown before the first write; reads from ${uiRuleFile}, ${screenSeconds} s${screen.journal ? `; ${screen.journal}` : ""}):`,
-    ...table(["agent", "jobs", "a read missing or not shown", "jobs"], screen.agents.filter(row => row.jobs || row.state === "not_measured").map(row => [row.name, row.state === "measured" ? row.jobs : "not measured", row.state === "measured" ? row.withMiss : "-", row.note ?? row.names.join(", ")])),
+      : `Jobs that wrote a screen file (${screen.jobs.length}, ${screenMissed.length} with a read missing or not shown before the first write, and ${screen.agents.reduce((sum, row) => sum + row.excluded, 0)} more left out that wrote only server modules, server folder files or tests; reads from ${uiRuleFile}, ${screenSeconds} s${screen.journal ? `; ${screen.journal}` : ""}):`,
+    ...table(["agent", "jobs", "a read missing or not shown", "left out: only server or test files", "jobs"], screen.agents.filter(row => row.jobs || row.excluded || row.state === "not_measured").map(row => [row.name, row.state === "measured" ? row.jobs : "not measured", row.state === "measured" ? row.withMiss : "-", row.excluded, row.note ?? row.names.join(", ")])),
     ...screenMissed.map(job => `- ${job.agentName}, ${job.name} (${job.thread}:${job.conversation}): first wrote ${job.firstWrite.path} at ${stamp(job.firstWrite.ts)}Z by ${job.firstWrite.how}; ${[job.missing.length ? `missing ${job.missing.join(", ")}` : "", job.notShown.length ? `not shown ${job.notShown.join(", ")}` : ""].filter(Boolean).join("; ")}`),
     "",
     `Skills in the list: ${gaps.lacking} of ${gaps.read} linked conversations have a stored skill list that lacks a skill the definition names.`,
@@ -1941,7 +1974,7 @@ if (isMain(import.meta.url)) {
       asks_all_reads_pct: pct(checked.filter(done).length, checked.length), asks_checked: checked.length, asks_missing_reads: checked.length - checked.filter(done).length,
       asks_unsure: unsure.length, asks_unmeasured: unmeasured.length, asks_answer_pending: pending.length, kind_model_calls: judged.called,
       skill_lists_lacking: gaps.lacking, ui_jobs: uiJobs.length, ui_briefs_real_screen: uiBriefs, ui_jobs_ran_real_screen: uiRan, ui_rules_late: lateShown.length,
-      ...(screen.error ? {} : { screen_jobs: screen.jobs.length, screen_jobs_reads_missing: screenMissed.length }),
+      ...(screen.error ? {} : { screen_jobs: screen.jobs.length, screen_jobs_reads_missing: screenMissed.length, screen_jobs_left_out: screen.agents.reduce((sum, row) => sum + row.excluded, 0) }),
     },
     lights: [
       light(READS_LABEL, pct(checked.filter(done).length, checked.length), ">=", 100, "%", checked.length),

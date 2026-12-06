@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { AgentStore } from "../../server/agent-store.ts";
-import { allParts, codeWrites, holdsWhole, notShownWhy, skillFile, parseUiRule, readJournal, screenFlagged, screenJobs, type Call } from "../../scripts/duties/ask-reads.ts";
+import { allParts, codeWrites, holdsWhole, notScreenWhy, notShownWhy, skillFile, parseUiRule, readJournal, screenFlagged, screenJobs, type Call } from "../../scripts/duties/ask-reads.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "apps-chat-ask-reads-screen-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -79,6 +79,8 @@ job(10, "swap-by-variable", [
   { name: "ipython", args: { code: "for p_, fn in P.items():\n    fp = os.path.join(SW, p_); t = open(fp).read(); open(fp, 'w').write(fn(t))" }, result: "" },
   screen, design, build,
 ]);
+job(11, "server-only", [write(join(repo, "packages/ui/src/server/x.ts")), write(join(repo, "packages/ui/src/a.test.ts"))]);
+job(12, "server-then-screen", [write(join(repo, "packages/ui/src/server/y.ts")), screen, design, build, write(join(repo, "apps/api-portal/src/E.svelte"))]);
 job(8, "cut-read", [screen, { ...design, args: { command: `${design.args.command} | head -40` }, result: design.result.slice(0, 1500) }, build, write(join(repo, "packages/ui/src/theme.css"))]);
 job(9, "other-repo", [write("/home/someone/src/sieun-pi/apps/chat/web/src/App.svelte")]);
 db.close();
@@ -87,7 +89,9 @@ test("each job that wrote a screen file in the window is listed, with the reads 
   const store = new AgentStore(data);
   const { agents, jobs } = screenJobs(store, threads, rule, undefined, DAY, DAY + 24 * 60 * MIN);
   const byName = new Map(jobs.map(one => [one.name, one]));
-  assert.deepEqual([...byName.keys()].sort(), ["cut-read", "reads-first", "swap-by-variable", "swap-copy", "writes-first"]);
+  assert.deepEqual([...byName.keys()].sort(), ["cut-read", "reads-first", "server-then-screen", "swap-by-variable", "swap-copy", "writes-first"]);
+  assert.equal(byName.get("server-then-screen")!.firstWrite.path, "apps/api-portal/src/E.svelte", "a server module write before it is no first screen write");
+  assert.deepEqual(byName.get("server-then-screen")!.missing, []);
   assert.equal(byName.get("swap-by-variable")!.firstWrite.path, "apps/api-portal/src/D.svelte", "a write through a variable in a cell that names the copy folder counts");
   const first = byName.get("reads-first")!;
   assert.deepEqual([first.missing, first.notShown], [[], []]);
@@ -102,7 +106,8 @@ test("each job that wrote a screen file in the window is listed, with the reads 
   const cut = byName.get("cut-read")!;
   assert.deepEqual(cut.missing, []);
   assert.deepEqual(cut.notShown, ["workflows/virev-design (piped into head)", "workflows/virev-design/references/components.md (piped into head)"]);
-  assert.deepEqual(agents.map(row => [row.name, row.state, row.jobs, row.withMiss]), [["API portal", "measured", 5, 4]]);
+  assert.deepEqual(agents.map(row => [row.name, row.state, row.jobs, row.withMiss]), [["API portal", "measured", 6, 4]]);
+  assert.deepEqual([agents[0]!.excluded, agents[0]!.excludedNames], [1, ["server-only"]], "a job that wrote only a server folder file and a test is left out and counted beside");
   assert.deepEqual(agents[0]!.names, ["writes-first", "swap-copy", "swap-by-variable", "cut-read"]);
 });
 
@@ -113,7 +118,7 @@ test("a day with no owner ask still gives one red row per agent with a miss, und
   assert.equal(rows.length, 1);
   assert.equal(rows[0]!.color, "red");
   assert.equal(rows[0]!.kind, "screen_write_before_reads");
-  assert.match(rows[0]!.excerpt, /^API portal: 4 of 5 jobs .*writes-first, swap-copy, swap-by-variable, cut-read\.$/);
+  assert.match(rows[0]!.excerpt, /^API portal: 4 of 6 jobs .*writes-first, swap-copy, swap-by-variable, cut-read\. 1 more job that wrote only server or test files is left out\.$/);
 });
 
 test("a job outside the window or an agent whose work thread is on another box reads as not counted or not measured, never 0", () => {
@@ -134,6 +139,11 @@ test("a kernel write the journal holds is placed on the call that ran it", () =>
   const first = jobs.find(one => one.name === "reads-first")!.firstWrite;
   assert.deepEqual([first.path, first.how], ["apps/api-portal/src/Z.svelte", "the write journal (prime-kernel)"]);
   assert.deepEqual(jobs.find(one => one.name === "reads-first")!.missing, ["real-screen.mjs", "workflows/virev-design", "workflows/virev-design/references/components.md", "workflows/frontend-implementation", "stack/sveltekit"]);
+});
+
+test("a server module, a server folder file or a test the globs take is no screen file", () => {
+  assert.deepEqual(["apps/a/src/routes/x/+server.ts", "apps/a/src/routes/x/+page.server.ts", "apps/a/src/hooks.server.ts", "apps/a/src/lib/server/db.ts", "packages/ui/src/money.test.ts", "apps/a/src/lib/X.svelte", "packages/ui/src/range-pick.ts", "apps/a/src/routes/x/+page.ts"].map(notScreenWhy),
+    ["a SvelteKit server module", "a SvelteKit server module", "a SvelteKit server module", "a file in a server folder", "a test", undefined, undefined, undefined]);
 });
 
 test("the paths a cell or a command writes", () => {

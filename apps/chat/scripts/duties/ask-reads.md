@@ -142,7 +142,7 @@ From: c283, c20, c243.
 
 He wrote "LOOK, @agent factory MAKE SURE FRONTEND RELATED SKILLS ARE READ AUTOMAGICALLY." (#1128-api-portal-v2-dev p66, mx22nth3, 11-30, c259). On 12-06 API portal asked for one number per job with the job names, target 0 a day (its step p404, board step p610). This count needs no ask of his, so it runs on a day with none.
 
-The app repo's `.claude/rules/svelte.md` says what a screen file is and what to run before the first write of one. A screen file is a repo path its `paths:` globs match. The reads are the three command lines of its `sh` block, the same three as the UI reading list of the repo's AGENTS.md. The helper reads both from that file at each run, so this page holds no copy of either.
+The app repo's `.claude/rules/svelte.md` says what a screen file is and what to run before the first write of one. A screen file is a repo path its `paths:` globs match. The reads are the three command lines of its `sh` block, the same three as the UI reading list of the repo's AGENTS.md. The helper reads both from that file at each run, so this page holds no copy of either. The globs are the outer set. A file inside them that draws no screen is left out by what it is: a SvelteKit server module such as `+server.ts`, `+page.server.ts` or `hooks.server.ts`, a file in a `server` folder, or a test. Each agent's row counts the jobs left out this way beside its count.
 
 The check covers each job, root job thread and work thread of a real agent that wrote a screen file in the run's window. It reads the reads before that job's first screen file write, which can be before the window.
 
