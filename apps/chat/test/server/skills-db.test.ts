@@ -19,7 +19,7 @@ const IDLE: SkillScan = { running: false, startedAt: null, endedAt: null, error:
 type Rig = { fixture: SkillsDbFixture; db: SkillsDb; review: SkillsReview; scan: () => void; present: (path: string) => boolean };
 
 const macCopy = (path: string) => ({ box: "mac", path, realPath: path, linkTarget: null, exists: true, name: "deploy-notes", source: "user-dir", root: "/Users/o/.claude/skills", runtimes: ["claude"], hash: "h1", text: "x" });
-const macScan = (at: string, copies: unknown[], ok = true) => ({ generatedAt: at, boxes: [{ box: "mac", scannedAt: at, ok, ...(ok ? {} : { error: "ssh exit 255" }) }], copies, usage: {} });
+const macScan = (at: string, copies: unknown[], ok = true) => ({ generatedAt: at, finished: true, boxes: [{ box: "mac", scannedAt: at, ok, ...(ok ? {} : { error: "ssh exit 255" }) }], copies, usage: {} });
 
 /** A skills DB over a fake disk, for steps a test box cannot take, such as the Mac's. */
 function fakeDisk(t: { after: (fn: () => void) => void }, answer: { run: (steps: DiskStep[]) => DiskResult[]; undo: () => DiskResult[] }) {
@@ -347,7 +347,7 @@ test("rules: a clear merge read by the kept skill's runtimes and an unused skill
   const src = "/home/x/src/kit/.agents/skills/ship";
   const checkout = { root: "/home/x/src/kit", remote: "git@github.com:o/kit.git", branch: "main", headAt: at, upstreamAt: at, behind: 0, fetchedAt: at, tracked: true, dirty: 0, unpushed: 0 };
   db.ingest({
-    generatedAt: at, usageCounted: true, usage: { ship: { uses30d: 4, sessions30d: 2, lastUse: at, byKind: {} } },
+    generatedAt: at, finished: true, usageCounted: true, usage: { ship: { uses30d: 4, sessions30d: 2, lastUse: at, byKind: {} } },
     boxes: [{ box: BOX, scannedAt: at, ok: true }],
     copies: [
       copy(src, "ship", body("ship"), ["claude", "codex"], { source: "repo:kit", checkout }),
@@ -483,8 +483,8 @@ test("a box whose scan fails keeps its last good copies and says since when", t 
   const db = new SkillsDb({ file: join(dir, "chat.sqlite"), box: BOX, home: "/home/x", piHostPrompt: null }, { run: async () => [], undo: async () => [] });
   t.after(() => db.close());
   const copy = { box: "mac", path: "/Users/o/.claude/skills/a", realPath: "/Users/o/.claude/skills/a", linkTarget: null, exists: true, name: "a", source: "user-dir", root: "/Users/o/.claude/skills", runtimes: ["claude"], hash: "h1", text: "x" };
-  db.ingest({ generatedAt: "2026-11-21T03:00:00Z", boxes: [{ box: "mac", scannedAt: "2026-11-21T03:00:00Z", ok: true }], copies: [copy], usage: {} });
-  db.ingest({ generatedAt: "2026-11-21T04:00:00Z", boxes: [{ box: "mac", scannedAt: "2026-11-21T04:00:00Z", ok: false, error: "ssh exit 255: timed out" }], copies: [], usage: {} });
+  db.ingest({ generatedAt: "2026-11-21T03:00:00Z", finished: true, boxes: [{ box: "mac", scannedAt: "2026-11-21T03:00:00Z", ok: true }], copies: [copy], usage: {} });
+  db.ingest({ generatedAt: "2026-11-21T04:00:00Z", finished: true, boxes: [{ box: "mac", scannedAt: "2026-11-21T04:00:00Z", ok: false, error: "ssh exit 255: timed out" }], copies: [], usage: {} });
   const mac = db.view(IDLE).boxes.find(b => b.box === "mac")!;
   assert.equal(mac.state, "offline");
   assert.equal(mac.since, "2026-11-21T04:00:00Z");
@@ -668,7 +668,7 @@ test("a name two skills share credits each thread kind's use to the copy that ki
   const forked = "/home/x/src/sieun-pi/packages/pi-rlm/skills/agent-message";
   const copy = (path: string, source: string, hash: string) => ({ box: BOX, path, realPath: path, linkTarget: null, exists: true, name: "agent-message", source, root: dirname(path), runtimes: [], hash, text: "x" });
   db.ingest({
-    generatedAt: at, boxes: [{ box: BOX, scannedAt: at, ok: true }], usageCounted: true,
+    generatedAt: at, finished: true, boxes: [{ box: BOX, scannedAt: at, ok: true }], usageCounted: true,
     copies: [copy(bundled, "prime-release", "h1"), copy(forked, "sieun-pi-package", "h2")],
     usage: { "agent-message": { uses30d: 45, sessions30d: 30, lastUse: at, byKind: { "prime-chat": { uses: 20, sessions: 10 }, "sw-work": { uses: 15, sessions: 12 }, claude: { uses: 10, sessions: 8 } } } },
   });
@@ -696,7 +696,7 @@ test("a SKILL.md read that names a path credits the copy at that path, and only 
     checkout: { root: repo(name), remote: `git@github.com:o/${name}.git`, branch: "main", headAt: at, upstreamAt: at, behind: 0, fetchedAt: at, tracked: true },
   });
   db.ingest({
-    generatedAt: at, usageCounted: true, boxes: [{ box: BOX, scannedAt: at, ok: true, settings: { repos: { [repo("auto-sns-agent")]: ["!../../.agents/skills/**"] } } }],
+    generatedAt: at, finished: true, usageCounted: true, boxes: [{ box: BOX, scannedAt: at, ok: true, settings: { repos: { [repo("auto-sns-agent")]: ["!../../.agents/skills/**"] } } }],
     copies: [copy("auto-sns-agent", "one guide"), copy("slack-green", "another guide")],
     usage: {
       "frontend-implementation": {
@@ -728,7 +728,7 @@ test("a box whose scan fails keeps its last use counts in the totals, and its ne
   const copy = { box: BOX, path: "/home/x/.claude/skills/notes", realPath: "/home/x/.claude/skills/notes", linkTarget: null, exists: true, name: "notes", source: "user-dir", root: "/home/x/.claude/skills", runtimes: ["claude"], hash: "h1", text: "x" };
   const use = (uses: number, at: string) => ({ notes: { uses30d: uses, sessions30d: uses, lastUse: at, byKind: { claude: { uses, sessions: uses } }, byPath: [] } });
   const scan = (at: string, mac: boolean, metalUses: number, macUses: number) => db.ingest({
-    generatedAt: at, usageCounted: true, copies: [copy],
+    generatedAt: at, finished: true, usageCounted: true, copies: [copy],
     boxes: [{ box: BOX, scannedAt: at, ok: true }, { box: "mac", scannedAt: at, ok: mac, ...(mac ? {} : { error: "ssh exit 255" }) }],
     usage: {}, usageByBox: { [BOX]: use(metalUses, at), ...(mac ? { mac: use(macUses, at) } : {}) },
   });
@@ -760,7 +760,7 @@ test("duplicates: a pair is flagged once on the copy that is not canonical, two 
   const vendored = "/home/x/src/sieun-pi/packages/pi-rlm/skills/edit";
   const control = (name: string) => `/home/x/.codex/plugins/cache/openai/${name}/1.0/skills/${name}`;
   db.ingest({
-    generatedAt: at, usageCounted: false, usage: {},
+    generatedAt: at, finished: true, usageCounted: false, usage: {},
     boxes: [{ box: BOX, scannedAt: at, ok: true }, { box: "mac", scannedAt: at, ok: true }],
     copies: [
       copy(BOX, bundle, "edit", "prime-release", body("edit")),
@@ -807,7 +807,7 @@ test("headline counts leave skills only old clones hold out and count them apart
   const vendored = "/home/x/src/sieun-pi/packages/pi-rlm/skills/edit";
   const use = (uses: number, kind: string) => ({ uses30d: uses, sessions30d: uses, lastUse: at, byKind: { [kind]: { uses, sessions: uses } }, byPath: [] });
   db.ingest({
-    generatedAt: at, usageCounted: true,
+    generatedAt: at, finished: true, usageCounted: true,
     boxes: [{ box: BOX, scannedAt: at, ok: true }, { box: "mac", scannedAt: at, ok: true }],
     copies: [
       copy(BOX, bundle, "edit", "prime-release", body("edit"), ["prime", "pi-host"]),
@@ -1028,7 +1028,7 @@ test("an agent's own harness skills and subagents are skills of their own, owned
     box: BOX, path: `harness:${kind}:${at}`, realPath: `harness:${kind}:${at}`, linkTarget: null, exists: true, name, source: `harness-${kind}`,
     root: "/home/x/.pi/agent/agents/tester/harness/harness_state.json", runtimes: ["pi-host"], hash: `h-${at}`, text: null, skillMd: `harness:${kind}:${at}`, harnessKind: kind,
   });
-  const scan = (at: string, copies: unknown[]) => ({ generatedAt: at, coverage: 2, boxes: [{ box: BOX, scannedAt: at, ok: true }], copies, usage: {} });
+  const scan = (at: string, copies: unknown[]) => ({ generatedAt: at, finished: true, coverage: 2, boxes: [{ box: BOX, scannedAt: at, ok: true }], copies, usage: {} });
   const first = [entry("skill", "release_notes", "release_notes"), entry("skill", "tester/release_notes", "release_notes"), entry("subagent", "tester/pr_reviewer", "pr_reviewer")];
   db.ingest(scan("2026-11-25T01:00:00Z", first));
   const harness = db.view(IDLE).skills.filter(s => s.source.kind === "harness").map(s => [s.id, s.owner.kind === "agent" ? s.owner.id : "owner"]).sort();

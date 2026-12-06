@@ -30,7 +30,7 @@ test("rules: a skill only old clones hold is never paired as a duplicate, near-d
   const inRepo = (repo: string, root: string, rel: string, name: string, text: string, old: boolean) =>
     copy(`${root}/${rel}`, name, text, { source: `repo:${repo}`, checkout: checkout(repo, root, old) });
   db.ingest({
-    generatedAt: now, usageCounted: false, usage: {},
+    generatedAt: now, finished: true, usageCounted: false, usage: {},
     boxes: [{ box: BOX, scannedAt: now, ok: true }],
     copies: [
       inRepo("asa", "/home/x/code/asa-old", ".agents/skills/symphony/commit", "commit", body("commit"), true),

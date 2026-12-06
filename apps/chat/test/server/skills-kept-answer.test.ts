@@ -195,12 +195,12 @@ test("a view built in a worker thread is the inline view, and a change builds it
     rmSync(dir, { recursive: true, force: true });
   });
   const copy = (path: string) => ({ box: "mac", path, realPath: path, linkTarget: null, exists: true, name: "deploy-notes", source: "user-dir", root: "/Users/o/.claude/skills", runtimes: ["claude"], hash: "h1", text: "x" });
-  db.ingest({ generatedAt: "2026-11-23T00:00:00Z", boxes: [{ box: "mac", scannedAt: "2026-11-23T00:00:00Z", ok: true }], copies: [copy("/Users/o/.claude/skills/deploy-notes")], usage: {} });
+  db.ingest({ generatedAt: "2026-11-23T00:00:00Z", finished: true, boxes: [{ box: "mac", scannedAt: "2026-11-23T00:00:00Z", ok: true }], copies: [copy("/Users/o/.claude/skills/deploy-notes")], usage: {} });
   db.viewsOffThread = true;
   const built = await db.viewListed();
   assert.deepEqual(built, listedView(db.viewWithoutScan()));
   assert.equal(await db.viewListed(), built, "an unchanged DB answers the same texts");
-  db.ingest({ generatedAt: "2026-11-23T01:00:00Z", boxes: [{ box: "mac", scannedAt: "2026-11-23T01:00:00Z", ok: true }], copies: [copy("/Users/o/.claude/skills/deploy-notes"), copy("/Users/o/.claude/skills/other")], usage: {} });
+  db.ingest({ generatedAt: "2026-11-23T01:00:00Z", finished: true, boxes: [{ box: "mac", scannedAt: "2026-11-23T01:00:00Z", ok: true }], copies: [copy("/Users/o/.claude/skills/deploy-notes"), copy("/Users/o/.claude/skills/other")], usage: {} });
   const next = await db.viewListed();
   assert.notEqual(next, built);
   assert.deepEqual(next, listedView(db.viewWithoutScan()));

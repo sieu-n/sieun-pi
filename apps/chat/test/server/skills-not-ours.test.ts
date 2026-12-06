@@ -42,7 +42,7 @@ test("a package's folder at another version on another box is not outdated, and 
   const metal = `${HOME}/.codex/skills/.system/imagegen`;
   const mac = "/Users/y/.codex/skills/.system/imagegen";
   db.ingest({
-    generatedAt: now, usageCounted: false, usage: {},
+    generatedAt: now, finished: true, usageCounted: false, usage: {},
     boxes: [{ box: BOX, scannedAt: now, ok: true }, { box: "mac", scannedAt: now, ok: true }],
     copies: [
       copy(BOX, metal, "imagegen", body("imagegen 2"), { source: "codex", runtimes: ["codex"], deadRefs: ["references/api_docs.md"] }),
@@ -66,7 +66,7 @@ test("a tracked copy on another branch is not outdated, also when its checkout i
     copy(box, `${root}/skills/board`, "board", text, { source: "repo:sieun-pi", root: `${root}/skills`, checkout: pi(root, branch, behind) });
   const runtime = "/Users/y/.local/share/sieun-pi-runtime/releases/abc123/skills/board";
   db.ingest({
-    generatedAt: now, usageCounted: false, usage: {},
+    generatedAt: now, finished: true, usageCounted: false, usage: {},
     boxes: [{ box: BOX, scannedAt: now, ok: true }, { box: "mac", scannedAt: now, ok: true }],
     copies: [
       tracked(BOX, `${HOME}/src/sieun-pi`, "main", body("board")),
@@ -80,7 +80,7 @@ test("a tracked copy on another branch is not outdated, also when its checkout i
 test("two skills of one name clash only where one thread can list both", t => {
   const db = open(t);
   db.ingest({
-    generatedAt: now, usageCounted: false, usage: {},
+    generatedAt: now, finished: true, usageCounted: false, usage: {},
     boxes: [{ box: BOX, scannedAt: now, ok: true }],
     copies: [
       copy(BOX, `${HOME}/.claude/skills/synced/a_b/pdf`, "pdf", body("claude pdf"), { source: "claude-user", root: `${HOME}/.claude/skills`, runtimes: ["claude"] }),
@@ -121,7 +121,7 @@ test("after a scan the server removes a folder in a clean old clone that no skil
   });
   const old = (root: string, dirty: number) => ({ root, remote: "git@github.com:o/app.git", branch: "fix/x", tracked: true, dirty, unpushed: 0, headAt: "2026-09-01T00:00:00Z", upstreamAt: null, fetchedAt: null, behind: 0 });
   const live = copy(BOX, `${HOME}/src/app/skills/keep`, "keep", body("keep"), { source: "repo:app", checkout: checkout(`${HOME}/src/app`, "main") });
-  const scan = (at: string, copies: unknown[]) => db.ingest({ generatedAt: at, usageCounted: false, usage: {}, boxes: [{ box: BOX, scannedAt: at, ok: true }], copies });
+  const scan = (at: string, copies: unknown[]) => db.ingest({ generatedAt: at, finished: true, usageCounted: false, usage: {}, boxes: [{ box: BOX, scannedAt: at, ok: true }], copies });
   scan("2026-11-29T00:00:00Z", [live]);
   await db.autoAct();
   const clean = copy(BOX, `${HOME}/src/wt-old/skills/dropped`, "dropped", body("dropped"), { source: "repo:app", checkout: old(`${HOME}/src/wt-old`, 0) });
@@ -148,7 +148,7 @@ test("after a scan the server drops the row of a skill its repo's main dropped o
   const main = (name: string) => copy(BOX, `${HOME}/src/app/skills/${name}`, name, body(name), { source: "repo:app", checkout: checkout(`${HOME}/src/app`, "main") });
   const wip = { root: `${HOME}/code/app-wip`, remote: "git@github.com:o/app.git", branch: "fix/x", tracked: true, dirty: 3, unpushed: 0, headAt: "2026-09-01T00:00:00Z", upstreamAt: null, fetchedAt: null, behind: 0 };
   const inClone = copy(BOX, `${wip.root}/skills/dropped`, "dropped", body("dropped"), { source: "repo:app", checkout: wip });
-  const scan = (at: string, copies: unknown[]) => db.ingest({ generatedAt: at, usageCounted: false, usage: {}, boxes: [{ box: BOX, scannedAt: at, ok: true }], copies });
+  const scan = (at: string, copies: unknown[]) => db.ingest({ generatedAt: at, finished: true, usageCounted: false, usage: {}, boxes: [{ box: BOX, scannedAt: at, ok: true }], copies });
   scan("2026-11-29T00:00:00Z", [main("keep"), main("dropped"), inClone]);
   await db.autoAct();
   const id = "git:app/skills/dropped";
@@ -182,9 +182,9 @@ test("a box's working copies are no old clones while level with their own branch
     at("mac", "/Users/y/src/other", "pull-me", { remote: "https://github.com/o/other", branch: "main", ownBehind: 40, ownUpstreamAt: now }),
   ];
   const boxes = [{ box: BOX, scannedAt: now, ok: true }, { box: "mac", scannedAt: now, ok: true }];
-  db.ingest({ generatedAt: now, usageCounted: false, usage: {}, boxes, copies });
+  db.ingest({ generatedAt: now, finished: true, usageCounted: false, usage: {}, boxes, copies });
   // The branch gains a folder main never had, or still holds one main dropped: no row covers it.
-  db.ingest({ generatedAt: now, usageCounted: false, usage: {}, boxes, copies: [...copies, at("mac", "/Users/y/src/app", "dropped-on-main")] });
+  db.ingest({ generatedAt: now, finished: true, usageCounted: false, usage: {}, boxes, copies: [...copies, at("mac", "/Users/y/src/app", "dropped-on-main")] });
   const view = db.view(IDLE);
   const staleAt = (path: string) => [...view.skills.flatMap(s => s.copies), ...view.unowned].find(c => c.path === path)!.checkout!.stale;
   assert.equal(staleAt("/Users/y/src/app/skills/keep"), false, "level with its own branch, however far main moved on");
@@ -204,7 +204,7 @@ test("a package's new folder gets its row at the scan that first sees it, and a 
     const path = `/Users/y/.claude/plugins/cache/official/vercel/${version}/skills/${name}`;
     return copy("mac", path, name, body(`${name} ${version}`), { source: "claude-plugin", root: dirname(path), runtimes: ["claude"] });
   };
-  const scan = (at: string, copies: unknown[]) => db.ingest({ generatedAt: at, usageCounted: false, usage: {}, boxes: [{ box: BOX, scannedAt: at, ok: true }, { box: "mac", scannedAt: at, ok: true }], copies });
+  const scan = (at: string, copies: unknown[]) => db.ingest({ generatedAt: at, finished: true, usageCounted: false, usage: {}, boxes: [{ box: BOX, scannedAt: at, ok: true }, { box: "mac", scannedAt: at, ok: true }], copies });
   scan("2026-11-29T00:00:00Z", [plugin("0.50.0", "deploy")]);
   const mine = copy(BOX, `${HOME}/.claude/skills/notes`, "notes", body("notes"), { runtimes: ["claude"] });
   scan("2026-11-30T00:00:00Z", [plugin("0.50.0", "deploy"), plugin("0.56.0", "deploy"), plugin("0.56.0", "botid"), mine]);
@@ -226,7 +226,7 @@ test("a skill only a linked worktree beside the clone keeps gets no bloated, mis
     });
   };
   db.ingest({
-    generatedAt: now, usageCounted: false, usage: {},
+    generatedAt: now, finished: true, usageCounted: false, usage: {},
     boxes: [{ box: BOX, scannedAt: now, ok: true }, { box: "mac", scannedAt: now, ok: true }],
     copies: [
       long(BOX, `${HOME}/src/app`, "ours-today"),
@@ -250,7 +250,7 @@ test("the seen-by rows of sw factory threads follow pi-host's two skill lists", 
   const names = [...new Set([...COMM_LISTED, ...WORK_UNLISTED, "why", "edit"])];
   const imports = new Set(["edit", "goal", "agent-message"]);
   db.ingest({
-    generatedAt: now, usageCounted: false, usage: {}, boxes: [{ box: BOX, scannedAt: now, ok: true }],
+    generatedAt: now, finished: true, usageCounted: false, usage: {}, boxes: [{ box: BOX, scannedAt: now, ok: true }],
     copies: names.map(name => {
       const path = `${HOME}/.local/share/prime-agent/releases/1.0/skills/${name}`;
       return copy(BOX, path, name, body(name), { source: "prime-release", root: dirname(path), runtimes: ["prime", "pi-host"], pythonImport: imports.has(name) ? name.replace("-", "_") : null });

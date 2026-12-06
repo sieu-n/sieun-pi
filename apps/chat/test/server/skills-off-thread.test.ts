@@ -27,7 +27,7 @@ function inventoryOf(count: number, mark: string): Record<string, unknown> {
     description: `skill ${n} ${mark}`, uses: [{ at: "2026-11-28T00:00:00Z" }], uses30d: n, useful: { verdict: null }, duplicateOf: [],
     ...(n % 2 ? { text: `# s${n} ${mark}\n${"한 줄 of text\n".repeat(40)}` } : {}),
   }));
-  return { generatedAt: `2026-11-29T00:00:0${mark.length}Z`, definition: "what a skill is", boxes: [{ box: "box1", scannedAt: "2026-11-29T00:00:00Z", ok: true }], skills, copies: skills.map(s => ({ ...s })) };
+  return { generatedAt: `2026-11-29T00:00:0${mark.length}Z`, finished: true, definition: "what a skill is", boxes: [{ box: "box1", scannedAt: "2026-11-29T00:00:00Z", ok: true }], skills, copies: skills.map(s => ({ ...s })) };
 }
 
 type Hooked = { json: number; files: string[] };
@@ -122,7 +122,7 @@ test("a large file that is no JSON, holds no skills list or is gone reads as a s
 
 test("the skills DB's ingest of the inventory file in its worker stores what an ingest of the parsed inventory stores", async () => {
   const copy = (path: string) => ({ box: "mac", path, realPath: path, linkTarget: null, exists: true, name: "deploy-notes", source: "user-dir", root: "/Users/o/.claude/skills", runtimes: ["claude"], hash: "h1", text: "x" });
-  const inventory = { generatedAt: "2026-11-23T00:00:00Z", boxes: [{ box: "mac", scannedAt: "2026-11-23T00:00:00Z", ok: true }], copies: [copy("/Users/o/.claude/skills/deploy-notes"), copy("/Users/o/.claude/skills/other")], usage: {} };
+  const inventory = { generatedAt: "2026-11-23T00:00:00Z", finished: true, boxes: [{ box: "mac", scannedAt: "2026-11-23T00:00:00Z", ok: true }], copies: [copy("/Users/o/.claude/skills/deploy-notes"), copy("/Users/o/.claude/skills/other")], usage: {} };
   const file = join(dir, "db-inventory.json");
   writeFileSync(file, JSON.stringify(inventory));
   const made = (name: string) => new SkillsDb({ file: join(dir, `${name}.sqlite`), box: "us-metal02", home: "/home/x", piHostPrompt: null }, { run: async () => [], undo: async () => [] });

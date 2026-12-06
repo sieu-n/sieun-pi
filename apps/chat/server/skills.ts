@@ -8,7 +8,8 @@
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { Worker } from "node:worker_threads";
 import { NotFound } from "./app.ts";
 import type { ParsedOffThread } from "./skills-parse-worker.ts";
@@ -34,6 +35,18 @@ export type SkillsHooks = {
   /** Each box's install paths, which the scanner also reads where they sit outside every folder it walks, such as a scratch path. */
   installPaths?: () => Record<string, string[]>;
 };
+
+/** The live inventory, which only the live chat server's scan writes (config.ts `skillsConfig`). */
+export const LIVE_SKILLS_INVENTORY = join(homedir(), "work/skills-health/inventory.json");
+
+/** Whether this process runs node:test tests: a file the runner started in its own process, or one run in the runner (`--test-isolation=none`). */
+const underTest = (): boolean =>
+  !!process.env.NODE_TEST_CONTEXT || process.execArgv.includes("--test") || /\.(test|spec)\.[cm]?[jt]s$/.test(process.argv[1] ?? "");
+
+/** The test file on the stack, else the script this process runs. */
+function testFile(stack = new Error().stack ?? ""): string {
+  return /(?:file:\/\/)?(\/[^\s:()]+\.(?:test|spec)\.[cm]?[jt]s)/.exec(stack)?.[1] ?? process.argv[1] ?? "an unknown test";
+}
 
 /**
  * The scan runs every hour inside the chat server. A full scan of both boxes took 72 s on metal and 72 s on the Mac when its use caches were
@@ -76,6 +89,11 @@ export class Skills {
     private readonly log: (line: string) => void = () => {},
     private readonly onScan: (scan: SkillScan) => void = () => {},
   ) {
+    // On 12-05 and 12-06 test servers built on the live config scanned into the live inventory: 12 scans outlived their servers with 34 GB,
+    // and one that read none of metal's Prime transcripts became the live skills DB's use counts. A test server's scanner writes elsewhere.
+    if (config.scanner && underTest() && resolve(config.inventory) === LIVE_SKILLS_INVENTORY) {
+      throw new Error(`skills: ${testFile()} started a server whose skills scan writes the live ${LIVE_SKILLS_INVENTORY}; build its config with fixtureConfig (server/config.ts).`);
+    }
     void this.read();
   }
 
@@ -96,9 +114,11 @@ export class Skills {
     this.hooks = hooks;
     void this.read().then(() => this.ingestCurrent());
     if (!schedule || !this.config.scanner) return;
-    const tick = () => {
-      const last = hooks.lastAttempt();
-      if (!this.running && (last === null || Date.now() - last >= SCAN_EVERY_MS)) void this.start();
+    // A DB that never took a scan, such as a new data dir's, counts the inventory file's own time instead, so a server that starts beside a
+    // fresh file takes that file and scans at the hour like the rest: on 12-05 each test server on the live config scanned at its start.
+    const tick = async () => {
+      const last = hooks.lastAttempt() ?? (await stat(this.config.inventory).then(file => file.mtimeMs, () => null));
+      if (!this.running && !this.stopped && (last === null || Date.now() - last >= SCAN_EVERY_MS)) void this.start();
     };
     this.timer = setInterval(tick, SCAN_CHECK_MS);
     this.timer.unref();
@@ -108,13 +128,20 @@ export class Skills {
   /**
    * Ends the schedule and kills the scan that runs now. A test server deletes its data dir once it stopped, and a scanner it left running
    * wrote into that dir's skills-db folder while the delete ran, which failed with ENOTEMPTY (dm-threads.test.ts at a box load of 150 on 11-23).
+   * The kill goes to the scan's whole process group (`start`).
    */
   stop(): void {
     this.stopped = true;
     if (this.timer) clearInterval(this.timer);
     if (this.firstTick) clearTimeout(this.firstTick);
     this.timer = this.firstTick = null;
-    this.child?.kill();
+    const pid = this.child?.pid;
+    if (pid === undefined) return;
+    try {
+      process.kill(-pid, "SIGTERM");
+    } catch {
+      this.child?.kill();
+    }
   }
 
   /** Settles once the scan that runs now, if any, ended and its inventory was read. */
@@ -199,7 +226,9 @@ export class Skills {
         resolve();
       };
       if (this.stopped) return void finish("the server stopped before the scan started");
-      const child = (this.child = spawn(scanner.command, [...scanner.args, ...extra], { cwd: scanner.cwd, stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, ...scanner.env } }));
+      // Its own process group, so `stop` ends the workers the scan forks too: on 12-05 a test server's close killed only the scanner, and
+      // 12 scans' workers lived on after their servers.
+      const child = (this.child = spawn(scanner.command, [...scanner.args, ...extra], { cwd: scanner.cwd, stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, ...scanner.env }, detached: true }));
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
         stderr = (stderr + chunk).slice(-4000);
       });

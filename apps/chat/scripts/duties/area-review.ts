@@ -47,6 +47,8 @@
  *   unjudged_commands_24h, for agent factory only, with a light of its own placed first among this role's: the commands of the last 24 h on
  *     this box and the Mac that ran with no auto-sns-agent repo rule judging them, because the repo guard did not load (unjudged-commands.ts).
  *     From 16:59Z on 12-04 every kernel git command ran so with only a stderr line to show it (p572). A count above 0 is one flagged item.
+ *   skills_scans_refused, for agent factory only, with a light of its own placed first among this role's: 1 while the skills DB refused its
+ *     last inventory as no whole scan (server/skills-db.ts `SkillsScanRefused`), with one red skills_scan_refused item (`skillsScanReview`).
  *   wiki_leftovers, for an agent that wrote, or owns the folder of, a core wiki page agent factory's d13 marks as a leftover (a one-off study, survey, answer or
  *     report in apps/, domains/, projects/ or experiments/): how many such pages still stand there, with one red wiki_tidy item for the
  *     job's brief, one wiki_leftover item per page, and the tidy's steps added to the area_review item (wiki-leftovers.ts). It moves no
@@ -308,13 +310,49 @@ export const OWN_CHECKS: OwnChecks = {
     // Commands no repo rule judged because the auto-sns-agent guard did not load (p572), on this box and the Mac. Its light comes first of
     // this role's, so among lights of one colour the card keeps it.
     const unjudged = unjudgedReview(agentId, await readUnjudged());
+    // The skills DB's ingest refuses an inventory that is no whole scan (server/skills-db.ts `SkillsScanRefused`), and only this shows it.
+    const skillsScan = skillsScanReview(agentId, readRefusedScan());
     return {
-      metrics: { ...web.metrics, ...specs.metrics, ...kernels.metrics, ...tests.metrics, ...emails.metrics, ...pool429s.metrics, ...unjudged.metrics },
-      flagged: [...web.flagged, ...specs.flagged, ...kernels.flagged, ...tests.flagged, ...emails.flagged, ...pool429s.flagged, ...unjudged.flagged],
-      lights: [...unjudged.lights, ...specs.lights, ...tests.lights, ...emails.lights],
+      metrics: { ...web.metrics, ...specs.metrics, ...kernels.metrics, ...tests.metrics, ...emails.metrics, ...pool429s.metrics, ...unjudged.metrics, ...skillsScan.metrics },
+      flagged: [...web.flagged, ...specs.flagged, ...kernels.flagged, ...tests.flagged, ...emails.flagged, ...pool429s.flagged, ...unjudged.flagged, ...skillsScan.flagged],
+      lights: [...skillsScan.lights, ...unjudged.lights, ...specs.lights, ...tests.lights, ...emails.lights],
     };
   },
 };
+
+/** The inventory the skills DB last refused as no whole scan, from meta's `scanRefused` row in chat.sqlite; null when it took the last one. */
+export type RefusedScan = { generatedAt: string | null; at: string; gaps: string[] };
+
+export function readRefusedScan(db = join(process.env.APPS_CHAT_DATA_DIR ?? join(homedir(), ".pi/agent/chat"), "chat.sqlite")): RefusedScan | null | Error {
+  try {
+    const open = new DatabaseSync(db, { readOnly: true });
+    try {
+      const row = open.prepare("SELECT value FROM meta WHERE key = 'scanRefused'").get() as { value: string } | undefined;
+      return row ? (JSON.parse(row.value) as RefusedScan) : null;
+    } finally {
+      open.close();
+    }
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error));
+  }
+}
+
+/**
+ * skills_scans_refused, for the platform agent only, with a light placed first among this role's: 1 while the skills DB's last ingest refused
+ * the inventory as no whole scan, with one red skills_scan_refused item that names the file and its gaps. On 12-06 a test server's scan in a
+ * job's environment read none of metal's Prime transcripts, and the DB took the file and dropped 18 skills' use. A DB that does not read
+ * leaves the key out, so the light reads not measured, with one item that names the reason.
+ */
+export function skillsScanReview(agentId: string, refused: RefusedScan | null | Error): { metrics: Record<string, number>; flagged: Flag[]; lights: Light[] } {
+  if (refused instanceof Error) {
+    return { metrics: {}, lights: [light("skills scans refused", undefined, "<=", 0)], flagged: [{ kind: "source_error", sig: `${agentId}:skills_scan`, excerpt: `the skills DB's meta did not read: ${refused.message.slice(0, 200)}` }] };
+  }
+  const n = refused ? 1 : 0;
+  const flagged: Flag[] = refused
+    ? [{ kind: "skills_scan_refused", at: Date.parse(refused.at), sig: `${agentId}:skills_scan:${refused.generatedAt}`, excerpt: `The skills DB refused the scan of ${refused.generatedAt ?? "an unknown time"} at ${refused.at} and kept its last rows: ${refused.gaps.join("; ").slice(0, 600)}. Find what started that scan and run sw skills scan once it is fixed.` }]
+    : [];
+  return { metrics: { skills_scans_refused: n }, flagged, lights: [light("skills scans refused", n, "<=", 0)] };
+}
 
 /**
  * The whole review of one agent, as the script runs it: reads the agent and its rooms' posts from chat.sqlite, its folder on its own box

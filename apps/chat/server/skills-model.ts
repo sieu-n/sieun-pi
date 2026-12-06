@@ -69,7 +69,14 @@ export type BoxSettings = {
   repos: Record<string, string[]>;
 };
 
-export type FactBox = { box: string; scannedAt: string | null; ok: boolean; error: string | null; seconds: number | null; settings: BoxSettings | null };
+/** One transcript folder a box's scan counted use from, and how many of its files it could not read. */
+export type UsageStore = { path: string; kind: string; files: number; unreadFiles: number; firstError: string | null };
+
+/** `roots` are the fixed folders the box's scan tried, present or not, or null in a file from a scanner before 6d23cea72. */
+export type FactBox = {
+  box: string; scannedAt: string | null; ok: boolean; error: string | null; seconds: number | null; settings: BoxSettings | null; usageStores: UsageStore[];
+  roots: string[] | null;
+};
 
 /** One SKILL.md path a use opened, per thread kind, as the transcript wrote it (absolute, `~/...` or relative to the thread's folder). */
 export type PathUse = { box: string; path: string; kind: ThreadKind; uses: number; sessions: number };
@@ -95,6 +102,8 @@ export type FactUse = { uses30d: number; sessions30d: number; lastUse: string | 
 export type Facts = {
   generatedAt: string | null; coverage: number; boxes: FactBox[]; copies: FactCopy[]; usage: Map<string, FactUse>; usageByBox: Map<string, Map<string, FactUse>>;
   usageCounted: boolean;
+  /** Whether the scanner marked the file finished, which it does only once every box was tried, right before it writes the file. */
+  finished: boolean;
 };
 
 type Json = Record<string, unknown>;
@@ -165,14 +174,49 @@ export function parseFacts(raw: unknown): Facts | null {
   if (!isObject(raw) || !Array.isArray(raw.copies)) return null;
   const boxes = (Array.isArray(raw.boxes) ? raw.boxes : []).filter(isObject).flatMap(b => {
     const box = str(b.box);
-    return box ? [{ box, scannedAt: str(b.scannedAt), ok: b.ok !== false, error: str(b.error), seconds: num(b.seconds), settings: parseSettings(b.settings) }] : [];
+    const usageStores = (Array.isArray(b.usageStores) ? b.usageStores : []).filter(isObject).map(u => ({
+      path: str(u.path) ?? "", kind: str(u.kind) ?? "", files: num(u.files) ?? 0, unreadFiles: num(u.unreadFiles) ?? 0, firstError: str(u.firstError),
+    }));
+    const roots = Array.isArray(b.roots) ? strings(b.roots) : null;
+    return box ? [{ box, scannedAt: str(b.scannedAt), ok: b.ok !== false, error: str(b.error), seconds: num(b.seconds), settings: parseSettings(b.settings), usageStores, roots }] : [];
   });
   const uses = (from: unknown) => new Map(Object.entries(isObject(from) ? from : {}).flatMap(([name, use]) => (isObject(use) ? [[name, parseUse(use)] as const] : [])));
   const usageByBox = new Map(Object.entries(isObject(raw.usageByBox) ? raw.usageByBox : {}).map(([box, byName]) => [box, uses(byName)] as const));
   return {
     generatedAt: str(raw.generatedAt), coverage: num(raw.coverage) ?? 1, boxes, copies: raw.copies.filter(isObject).flatMap(c => parseCopy(c) ?? []), usage: uses(raw.usage),
-    usageByBox, usageCounted: raw.usageCounted === true,
+    usageByBox, usageCounted: raw.usageCounted === true, finished: raw.finished === true,
   };
+}
+
+/**
+ * The share of a transcript folder's files a scan may leave unread and still count use for that box. Whole scans read every file: on 12-06
+ * at 00:30Z metal's scan read all 22,765 Prime transcripts. The scan of 00:08Z, which a test's server started in a job's environment, where
+ * global-rules refuses another session's transcripts, read none of 22,744, and its ingest dropped 18 skills' use and marked 2 more unused.
+ * Prime skill uses on metal in the DB were 72,242 on 12-05 at 19:30Z, 0 after that ingest and 72,761 after the next whole scan.
+ */
+export const UNREAD_SHARE = 0.1;
+
+/** The roots the DB last took for a box, at the scanner coverage they came with (meta `roots:<box>`). */
+export type AcceptedRoots = { coverage: number; roots: string[] };
+
+/**
+ * Why an inventory is no whole scan, one line per gap, or none when the DB may take it: the scanner did not mark it finished, a box that
+ * scanned left out a root its last taken scan at the same coverage tried, or it left over UNREAD_SHARE of a transcript folder unread. A box
+ * whose scan failed is no gap, because the ingest keeps that box's last good rows. A scanner that drops a root on purpose raises coverage.
+ */
+export function scanGaps(facts: Facts, accepted: ReadonlyMap<string, AcceptedRoots>): string[] {
+  const gaps = facts.finished ? [] : ["the scanner did not mark the file finished"];
+  for (const box of facts.boxes.filter(b => b.ok)) {
+    const last = accepted.get(box.box);
+    if (last && last.coverage === facts.coverage) {
+      const missing = last.roots.filter(root => !(box.roots ?? []).includes(root));
+      if (missing.length) gaps.push(`${box.box}'s scan tried ${missing.length} fewer of the ${last.roots.length} roots its last taken scan tried, such as ${missing.slice(0, 3).join(", ")}`);
+    }
+    for (const u of box.usageStores.filter(u => u.files > 0 && u.unreadFiles > u.files * UNREAD_SHARE)) {
+      gaps.push(`${box.box}'s scan left ${Math.round((u.unreadFiles / u.files) * 100)}% of ${u.path} unread, ${u.unreadFiles.toLocaleString("en-US")} of ${u.files.toLocaleString("en-US")} files, over the ${UNREAD_SHARE * 100}% a whole scan may leave${u.firstError ? ` (${u.firstError.slice(0, 160)})` : ""}`);
+    }
+  }
+  return gaps;
 }
 
 // Which skill a folder belongs to

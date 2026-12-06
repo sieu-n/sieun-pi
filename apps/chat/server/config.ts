@@ -150,6 +150,15 @@ export function fixtureFolders(dataDir: string): Pick<Config, "home" | "projects
   };
 }
 
+/**
+ * A test server's config: the fixture's config on `dataDir` with port 0, the box "test-box", the fixture's folders and a hosts file of its
+ * own, then `over`. It reads no live path the fixture leaves out, such as the live skills inventory, whose scan a test server on the live
+ * config started at boot on 12-05: 12 such scans outlived their servers with 34 GB, and one became the live skills DB's use counts.
+ */
+export function fixtureConfig(dataDir: string, over: Partial<Config> = {}): Config {
+  return { ...readConfig(["--fixture", "--data-dir", dataDir, "--port", "0"]), box: "test-box", ...fixtureFolders(dataDir), hostsFile: join(dataDir, "hosts.json"), ...over };
+}
+
 export function readConfig(argv = process.argv.slice(2), env = process.env): Config {
   const { values } = parseArgs({
     args: argv,

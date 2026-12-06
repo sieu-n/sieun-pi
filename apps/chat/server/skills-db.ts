@@ -21,8 +21,8 @@ import {
   type SkillScan, type SkillSource, type SkillsChange, type SkillsCheck, type SkillsView, type SkillThresholds, type ThreadKind, type SkillVerdictRow, type UndoBody, skillTexts, toWire,
 } from "../web/src/lib/api/shared/skills.ts";
 import {
-  canonical, changedLines, copyId, deepSections, drift, extraCopies, goneSkills, identifyFolder, installState, lineSet, listings, onOtherBoxBranch, skillBody, ownerText, parseFacts, parseOwner, plan, roleOf, sameLink, seedOwner, sees, staleCheckouts, staleOrphans, sumUse,
-  thresholds, tree, verdicts, type BoxScan, type CopyFact, type FactCopy, type Facts, type FactUse, type InstallRecord, type PathUse, type SkillRecord,
+  canonical, changedLines, copyId, deepSections, drift, extraCopies, goneSkills, identifyFolder, installState, lineSet, listings, onOtherBoxBranch, skillBody, ownerText, parseFacts, parseOwner, plan, roleOf, sameLink, scanGaps, seedOwner, sees, staleCheckouts, staleOrphans, sumUse,
+  thresholds, tree, verdicts, type AcceptedRoots, type BoxScan, type CopyFact, type FactCopy, type Facts, type FactUse, type InstallRecord, type PathUse, type SkillRecord,
 } from "./skills-model.ts";
 
 export type SkillsDbConfig = {
@@ -55,6 +55,12 @@ export interface DiskSteps {
 
 /** A caller's mistake, such as an unknown skill or a path another skill holds; http.ts answers it 400. */
 export class SkillsRefused extends Error {}
+
+/**
+ * An inventory the ingest refused because it is no whole scan (skills-model.ts `scanGaps`). The DB keeps its rows as they were, and meta's
+ * `scanRefused` row names the file and its gaps, which the platform agent's Area review shows as a red item (scripts/duties/area-review.ts).
+ */
+export class SkillsScanRefused extends Error {}
 
 /** A write that found chat.sqlite's write lock held, mostly by a scan's ingest in the worker, for its whole wait (`SkillsDb.write`). */
 export class SkillsBusy extends SkillsRefused {}
@@ -407,9 +413,24 @@ export class SkillsDb {
     return out;
   }
 
-    lastAttempt(): number | null {
+  lastAttempt(): number | null {
     const row = this.db.prepare("SELECT max(attempted_at) AS at FROM skill_scans").get() as Row | undefined;
-    return row?.at ? Date.parse(s(row.at)) : null;
+    // A refused scan counts as tried, so the schedule waits its hour instead of scanning again at its next look ten minutes later.
+    const refused = this.refusedScan()?.generatedAt;
+    const times = [row?.at ? Date.parse(s(row.at)) : NaN, refused ? Date.parse(refused) : NaN].filter(Number.isFinite);
+    return times.length ? Math.max(...times) : null;
+  }
+
+  /** Each box's roots as the last taken scan of it listed them (`take`), which a later scan must not leave out (skills-model.ts `scanGaps`). */
+  private acceptedRoots(): Map<string, AcceptedRoots> {
+    const rows = this.db.prepare("SELECT key, value FROM meta WHERE key LIKE 'roots:%'").all() as Row[];
+    return new Map(rows.map(r => [s(r.key).slice("roots:".length), JSON.parse(s(r.value)) as AcceptedRoots]));
+  }
+
+  /** The last inventory the ingest refused as no whole scan, until a later one is taken. */
+  refusedScan(): { generatedAt: string | null; at: string; gaps: string[] } | null {
+    const text = this.meta("scanRefused");
+    return text ? (JSON.parse(text) as { generatedAt: string | null; at: string; gaps: string[] }) : null;
   }
 
   /** The inventory a scan wrote that this DB already ingested, so a restart does not ingest the same file twice. */
@@ -436,6 +457,12 @@ export class SkillsDb {
     // Each start takes the inventory again, and a hand-over's successor does it while the old server still serves from the same DB. An
     // inventory this DB took already changes nothing, so it is left out before any work.
     if (facts.generatedAt && this.meta("ingested") === facts.generatedAt) return { seeded: false, copies: facts.copies.length };
+    const gaps = scanGaps(facts, this.acceptedRoots());
+    if (gaps.length) {
+      const refused = { generatedAt: facts.generatedAt, at: now(), gaps };
+      this.tx(() => this.setMeta("scanRefused", JSON.stringify(refused)), "refusal");
+      throw new SkillsScanRefused(`refused the scan of ${facts.generatedAt ?? "an unknown time"}, which is no whole scan: ${gaps.join("; ")}`);
+    }
     let seeded = false;
     for (;;) {
       const plan = this.planIngest(facts);
@@ -584,6 +611,8 @@ export class SkillsDb {
         if (at?.linkTarget && at.linkTarget !== install.target && sameLink(at.linkTarget, install.target)) this.db.prepare("UPDATE skill_installs SET target = ? WHERE id = ?").run(at.linkTarget, install.id);
       }
       this.rules(this.storeUse(facts), facts.usageCounted);
+      for (const box of facts.boxes) if (box.ok && box.roots) this.setMeta(`roots:${box.box}`, JSON.stringify({ coverage: facts.coverage, roots: box.roots } satisfies AcceptedRoots));
+      this.db.prepare("DELETE FROM meta WHERE key = 'scanRefused'").run();
       this.setMeta("ingested", facts.generatedAt ?? now());
     }, "ingest");
     return seeded;
