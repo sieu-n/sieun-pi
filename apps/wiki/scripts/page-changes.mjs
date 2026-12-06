@@ -2,9 +2,9 @@
  * What a wiki dream page writer reads before it judges a page that the stale report flagged: for each `source_refs` entry, the
  * commits since the page's check that change what the page states, by the rules the stale report applies (refBehind in
  * behind-commits.mjs) for a `path::name` ref and every commit that changed the code of a whole-file or folder ref, the diff of
- * that code from the check to HEAD, each repo's HEAD, the shas a write summary names, the time
- * to stamp and the cited files with uncommitted changes. One command gives the writer what it read with its own git log, show
- * and status calls before. In the 7.6 days to 2026-11-30 14:41Z a Wiki dream writer made 12.4 calls ($0.88) on a page it only
+ * that code from the check to HEAD, each repo's HEAD, the shas a write summary names, the time to stamp, the cited files with
+ * uncommitted changes and the refs whose stated part those changes touch. One command gives the writer what it read with its
+ * own git log, show and status calls before. In the 7.6 days to 2026-11-30 14:41Z a Wiki dream writer made 12.4 calls ($0.88) on a page it only
  * stamped and 19.7 ($1.28) on a page it rewrote, every call cost about $0.056 more after a $0.22 start, and 2,668 writers cost
  * $2,905 of the duty's $3,162 (~/work/d4-dream-waste-261201/measure.md).
  *
@@ -79,6 +79,28 @@ function codeChanged(html, ref, c, read) {
 const minute = (at) => new Date(at).toISOString().slice(0, 16) + 'Z';
 
 /**
+ * Whether the commit from `before` to `after` added the definition `symbol` names. refBehind reads no definition before a commit
+ * as no change, which suits the gates, while the stale report (definitionDates in wiki-stale.ts) flags it: auto-sns-agent
+ * d26c11228d added billStop to convex/apiPortal/keyRefs.ts after apps/api-portal/platform/billing.html was checked, and this
+ * report listed the page's convex/apiPortal/keyRefs.ts::billStop ref as touching nothing the page states.
+ */
+const added = (symbol, before, after, read) =>
+	definitionCode(read(before, symbol.file), symbol.name, symbol.file) === null &&
+	definitionCode(read(after, symbol.file), symbol.name, symbol.file) !== null;
+
+/** The `read` rev that stands for the checkout's working tree, whose parent `${WORKTREE}^1` reads as HEAD. */
+const WORKTREE = 'WORKTREE';
+
+/** The text of `file` in the checkout at `root`, or null for a folder or a missing file. */
+function worktreeText(root, file) {
+	try {
+		return readFileSync(path.join(root, file), 'utf8');
+	} catch {
+		return null;
+	}
+}
+
+/**
  * The report for the page at wiki path `page` with text `html`, read from `repos` (repo name to checkout) at their HEADs, with
  * `codeRepo` the repo of a ref with no repo name and `now` the time the read starts, which the writer stamps.
  * @param {{ page: string, html: string, repos: Map<string, string>, codeRepo: string, now?: Date }} input
@@ -105,12 +127,14 @@ export function pageChanges({ page, html, repos, codeRepo, now = new Date() }) {
 	const dirty = [];
 	const quiet = [];
 	const unchanged = [];
+	const pending = [];
 	let behind = 0;
 	for (const [repo, list] of byRepo) {
 		const root = repos.get(repo);
 		const tip = git(root, ['rev-parse', 'HEAD']).trim();
 		heads.push(`${repo} HEAD ${tip}`);
 		const files = [...new Set(list.map(({ ref }) => fileOf(ref)))];
+		const onDisk = new Map(files.map((file) => [file, worktreeText(root, file)]));
 		const commits = git(root, ['log', tip, '--first-parent', '--no-renames', '--format=%x1e%ct %H %s', '--name-only',
 			`--since-as-filter=${Math.floor(checked / 1000)}`, '--', ...files])
 			.split('\x1e')
@@ -124,10 +148,14 @@ export function pageChanges({ page, html, repos, codeRepo, now = new Date() }) {
 		const texts = blobsAt(root, [
 			...new Set([
 				...list.flatMap(({ ref }) => (symbolRef(ref) ? [`${tip}:${symbolRef(ref).file}`] : [])),
+				...files.filter((file) => onDisk.get(file) !== null).map((file) => `${tip}:${file}`),
 				...commits.flatMap((c) => c.files.flatMap((file) => [`${c.sha}^1:${file}`, `${c.sha}:${file}`])),
 			]),
 		]);
-		const read = (rev, file) => texts.get(`${rev}:${file}`) ?? null;
+		const read = (rev, file) => {
+			if (rev === WORKTREE) return onDisk.get(file) ?? null;
+			return texts.get(`${rev === `${WORKTREE}^1` ? tip : rev}:${file}`) ?? null;
+		};
 		const staging = repo === codeRepo && gitOk(root, ['rev-parse', '--verify', '-q', 'origin/staging']);
 		let landOf;
 		const onStaging = (sha) => {
@@ -142,10 +170,19 @@ export function pageChanges({ page, html, repos, codeRepo, now = new Date() }) {
 			const touching = commits.filter((c) => c.files.some((changed) => under(file, changed)));
 			const symbol = symbolRef(ref);
 			const states = touching.filter((c) =>
-				symbol ? refBehind(html, ref, c.files, `${c.sha}^1`, c.sha, read) : codeChanged(html, ref, c, read),
+				symbol
+					? refBehind(html, ref, c.files, `${c.sha}^1`, c.sha, read) || added(symbol, `${c.sha}^1`, c.sha, read)
+					: codeChanged(html, ref, c, read),
 			);
+			const pendingChange =
+				onDisk.get(file) !== null &&
+				read(tip, file) !== onDisk.get(file) &&
+				(symbol
+					? refBehind(html, ref, [file], tip, WORKTREE, read) || added(symbol, tip, WORKTREE, read)
+					: codeChanged(html, ref, { sha: WORKTREE, files: [file] }, read));
+			if (pendingChange) pending.push(cited);
 			if (!states.length) {
-				(touching.length ? quiet : unchanged).push(cited);
+				if (!pendingChange) (touching.length ? quiet : unchanged).push(cited);
 				continue;
 			}
 			const lines = [`## ${cited}`, ''];
@@ -177,6 +214,11 @@ export function pageChanges({ page, html, repos, codeRepo, now = new Date() }) {
 			: `No ref changed what the page states since the check, so the page needs only its last_verified stamp unless it is wrong for another reason.`,
 	);
 	if (dirty.length) out.push('', 'Cited files with uncommitted changes, so judge them with `git show HEAD:<file>`:', ...dirty.map((line) => `- ${line}`));
+	if (pending.length)
+		out.push(
+			'',
+			`Uncommitted changes in the checkout change what the page states through these refs, so a commit may land them while you work: ${pending.join(', ')}. Run the git log line above before the write, and judge each new commit's diff.`,
+		);
 	if (quiet.length) out.push('', `Commits touched these refs and nothing the page states, or for a whole file only comments: ${quiet.join(', ')}`);
 	if (unchanged.length) out.push('', `Unchanged since the check: ${unchanged.join(', ')}`);
 	if (skipped.length) out.push('', `Not read here (URL, wiki content or a repo this box lacks): ${skipped.join(', ')}`);

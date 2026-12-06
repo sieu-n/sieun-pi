@@ -106,3 +106,49 @@ test('a dev commit that a staging land carries reads as on origin/staging via th
 	assert.match(out, new RegExp(`- ${landed.slice(0, 10)} 2026-11-30T10:20Z, on origin/staging via land ${land.slice(0, 10)}: raise the gate to 20`));
 	assert.match(out, new RegExp(`- ${later.slice(0, 10)} 2026-11-30T10:40Z, not on origin/staging yet: raise the gate to 30`));
 });
+
+// 2026-12-05: auto-sns-agent d26c11228d added billStop to convex/apiPortal/keyRefs.ts after apps/api-portal/platform/billing.html
+// was checked, and the page already cited convex/apiPortal/keyRefs.ts::billStop. This listed the ref as touching nothing the page
+// states, because the rule read no definition before the commit as no change, while the stale report flags it.
+test('a commit that adds a definition the page cites changes what the page states', (t) => {
+	const code_ = pageRepo(t, 'page-changes-added-');
+	code_.init();
+	code_.write('src/keys.ts', 'export function rowStop(row) {\n  return row.revoked;\n}\n');
+	code_.commit('2026-11-30T10:00:00Z', 'rowStop');
+	const html =
+		`<!--wiki ${JSON.stringify({ title: 't', last_verified: '2026-11-30T10:05:00Z', source_refs: ['src/keys.ts::billStop'] })}-->\n` +
+		'<h1>t</h1>\n<p>Only dataset walks stop on a revoked key, see <code>billStop</code>.</p>\n';
+	code_.write('src/keys.ts', 'export function billStop(job) {\n  return job.key.revoked || job.member.left;\n}\n');
+	const sha = code_.commit('2026-11-30T10:20:00Z', 'one billStop for every job kind').slice(0, 10);
+	const out = pageChanges({ page: 'apps/t.html', html, repos: new Map([['auto-sns-agent', code_.dir]]), codeRepo: 'auto-sns-agent' });
+	assert.match(out, new RegExp(`1 of 1 refs changed what the page states[^\\n]*: ${sha}\\.`));
+	assert.match(out, /## src\/keys\.ts::billStop[\s\S]*\+export function billStop\(job\) \{/);
+	assert.doesNotMatch(out, /Commits touched these refs/);
+});
+
+// 2026-12-05: commit.mjs wrote auto-sns-agent 14ce15357b's README Checks edit into the checkout and moved dev/sieun at 23:55:38Z,
+// 26 s after a wiki dream writer ran this on apps/crawler-v3/crm-jobs.html. The report listed apps/crm-jobs/README.md::Checks as
+// touching nothing the page states and named the README only as a file with uncommitted changes, so the writer stamped the page
+// and learned of the change from the write warning.
+test('an uncommitted change inside a cited Markdown section is named with its ref', (t) => {
+	const code_ = pageRepo(t, 'page-changes-pending-');
+	code_.init();
+	const readme = (checks) => `# jobs\n\n## Passes\n\nThe runner scans the queue.\n\n## Checks\n\n\`\`\`bash\n${checks}\n\`\`\`\n`;
+	code_.write('README.md', readme('uv run ruff check <file>'));
+	code_.commit('2026-11-30T10:00:00Z', 'readme');
+	const html =
+		`<!--wiki ${JSON.stringify({ title: 't', last_verified: '2026-11-30T10:05:00Z', source_refs: ['README.md::Passes', 'README.md::Checks'] })}-->\n` +
+		'<h1>t</h1>\n<p>The runner scans the queue.</p>\n<pre><code>uv run ruff check &lt;file&gt;\n</code></pre>\n';
+	const input = { page: 'apps/t.html', html, repos: new Map([['auto-sns-agent', code_.dir]]), codeRepo: 'auto-sns-agent' };
+	assert.match(pageChanges(input), /Unchanged since the check: README\.md::Passes, README\.md::Checks/);
+
+	code_.write('README.md', readme('uv run ruff check <file>\nuv run ruff format --check <file>'));
+	const pending = pageChanges(input);
+	assert.match(pending, /Uncommitted changes in the checkout change what the page states through these refs[^\n]*: README\.md::Checks\./);
+	assert.match(pending, /Unchanged since the check: README\.md::Passes\n/);
+
+	const sha = code_.commit('2026-11-30T10:20:00Z', 'Checks lists the format check').slice(0, 10);
+	const landed = pageChanges(input);
+	assert.match(landed, new RegExp(`## README\\.md::Checks\\n\\n- ${sha} 2026-11-30T10:20Z: Checks lists the format check`));
+	assert.doesNotMatch(landed, /Uncommitted changes/);
+});
