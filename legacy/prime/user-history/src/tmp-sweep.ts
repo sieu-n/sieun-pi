@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import { type InsideProcess, leftoverSource, SHARED_TMP } from "./job-leftovers.ts";
 import { hostExecFile } from "./spawn-host.ts";
 import { removeTree } from "./walk-tree.ts";
@@ -63,8 +63,11 @@ function escaped(text: string): string { return text.replace(/[.*+?^${}()|[\]\\]
  * longer and a missed one deletes a live job's file: in a JSONL line a path at the start of a line follows an escaped `\n`.
  */
 export function namedIn(text: string, root: string): Set<string> {
-  return new Set([...text.matchAll(new RegExp(`${escaped(root)}/(${TMP_NAME})`, "g"))].map(match => match[1]!));
+  return new Set([...text.matchAll(new RegExp(namedPattern(root), "g"))].map(match => match[1]!));
 }
+
+/** The pattern `namedIn` matches, whose first group is the entry's name. */
+function namedPattern(root: string): string { return `${escaped(root)}/(${TMP_NAME})`; }
 
 /** One sweep: returns what it deleted and why each idle entry it left stays. With idle eviction off, nothing goes. */
 export async function sweepTmp(source: TmpSweepSource): Promise<TmpSweep> {
@@ -255,28 +258,32 @@ export function ftsPhrase(path: string): string | null {
   return words && words.length > 1 ? `"${words.join(" ")}"` : null;
 }
 
+const PI_HOST_NAMED_SQL = `SELECT thread, text FROM entries WHERE entries MATCH ? AND at >= ?
+  AND thread IN (SELECT id FROM threads WHERE updated_at >= ? OR wake_active = 1 OR wake_at IS NOT NULL)`;
+
 /**
  * The names of `entries` that a live pi-host thread (`PI_HOST_LIVE_MS`) names since the entry's birth, each with the first such thread's id.
- * One FTS5 phrase query per entry finds the candidate rows, and `namedIn` on each row's text decides, so `/tmp/ab` never keeps `/tmp/ab.c`.
- * Each query runs between two turns of the event loop, since node:sqlite blocks it: 20,758 such queries over the index took 17 s on 12-02.
+ * One FTS5 phrase query per entry finds the candidate rows, and `namedIn`'s pattern on each row's text decides, so `/tmp/ab` never keeps
+ * `/tmp/ab.c`. The queries run on a worker thread (pi-host-named-worker.mjs), because node:sqlite blocks its thread while it reads pages: on
+ * 12-06 single queries waited up to 2.4 s on the disk with 21 ms of CPU, and at 00:45Z and 00:55Z they stalled the chat's event loop 2.8 s and 1.6 s.
  */
 export async function piHostNamed(file: string, entries: readonly TmpEntry[], root: string, now: number): Promise<Map<string, string>> {
-  const found = new Map<string, string>();
-  if (!entries.length || !existsSync(file)) return found;
-  const db = new DatabaseSync(file, { readOnly: true });
-  try {
-    const rows = db.prepare(`SELECT thread, text FROM entries WHERE entries MATCH ? AND at >= ?
-      AND thread IN (SELECT id FROM threads WHERE updated_at >= ? OR wake_active = 1 OR wake_at IS NOT NULL)`);
-    for (const entry of entries) {
-      const phrase = ftsPhrase(`${root}/${entry.name}`);
-      if (!phrase) continue;
-      for (const row of rows.iterate(phrase, entry.bornMs - PI_HOST_BIRTH_SLACK_MS, now - PI_HOST_LIVE_MS) as Iterable<{ thread: string; text: string }>) {
-        if (namedIn(row.text, root).has(entry.name)) { found.set(entry.name, row.thread); break; }
-      }
-      await new Promise(resolve => setImmediate(resolve));
-    }
-  } finally { db.close(); }
-  return found;
+  if (!entries.length || !existsSync(file)) return new Map();
+  const queries = entries.flatMap(entry => {
+    const phrase = ftsPhrase(`${root}/${entry.name}`);
+    return phrase ? [{ name: entry.name, phrase, since: entry.bornMs - PI_HOST_BIRTH_SLACK_MS }] : [];
+  });
+  if (!queries.length) return new Map();
+  const workerData = { file, sql: PI_HOST_NAMED_SQL, queries, liveSince: now - PI_HOST_LIVE_MS, pattern: namedPattern(root) };
+  return new Map(await new Promise<[string, string][]>((resolve, reject) => {
+    const worker = new Worker(new URL("./pi-host-named-worker.mjs", import.meta.url), { workerData });
+    worker.once("message", (reply: { found: [string, string][] } | { error: string }) => {
+      if ("found" in reply) resolve(reply.found);
+      else reject(new Error(`pi-host index: ${reply.error}`));
+    });
+    worker.once("error", reject);
+    worker.once("exit", code => reject(new Error(`the pi-host index worker exited with code ${code} before it replied`)));
+  }));
 }
 
 /** The disk bytes of the tree at `path` from `du`, which runs outside the chat's thread pool as `removeTree` does; 0 when it fails. */

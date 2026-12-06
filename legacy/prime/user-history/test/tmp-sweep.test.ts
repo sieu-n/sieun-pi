@@ -3,7 +3,7 @@
 // it and no process holds it, and keeps one with a live socket. It signals no process (10-19 02:06Z: a job's end SIGTERMed four release processes
 // of other jobs that only named a shared helper's folder).
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -108,6 +108,25 @@ test("a live pi-host thread that names an entry since its birth keeps it, throug
   assert.deepEqual(swept.removed.map(entry => entry.path.slice(root.length + 1)).sort(), ["api-portal-landing", "nobody", "old-thread", "reborn"],
     "a name that only starts the same, a thread that wrote nothing in a day and a mention hours before the entry's birth keep nothing");
   assert.equal(existsSync(join(root, "api-portal-landing.git")), true);
+});
+
+// 12-06 00:45Z and 00:55Z: one FTS5 query over pi-host's 5.8 GB index waited up to 2.4 s on the disk with 21 ms of CPU, and since node:sqlite
+// blocks its thread, the chat's event loop stalled 2.8 s and 1.6 s. A FIFO stands in for the slow disk: SQLite's open blocks until a writer comes.
+test("the pi-host index queries leave the event loop free while SQLite waits on the file", { skip: process.platform !== "linux" }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), "tmp-sweep-fifo-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fifo = join(dir, "index.sqlite");
+  assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+  const writer = spawn("sh", ["-c", `sleep 0.6; printf 'not a database' > '${fifo}'`], { stdio: "ignore" });
+  t.after(() => writer.kill());
+  let last = performance.now();
+  let longest = 0;
+  const ticks = setInterval(() => { const at = performance.now(); longest = Math.max(longest, at - last); last = at; }, 20);
+  const entry: TmpEntry = { path: "/tmp/fixture.git", name: "fixture.git", bornMs: Date.now() - HOUR, changedMs: Date.now() - HOUR, liveSocket: false };
+  await assert.rejects(piHostNamed(fifo, [entry], "/tmp", Date.now()));
+  clearInterval(ticks);
+  longest = Math.max(longest, performance.now() - last);
+  assert.ok(longest < 300, `the event loop stalled ${Math.round(longest)} ms while SQLite waited on the index`);
 });
 
 // worker-footprint.py `--inside` reads each process's cwd, open files, mapped files, arguments and environment from /proc, so a test run whose
