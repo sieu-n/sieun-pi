@@ -609,7 +609,12 @@ for _text in ("... on demo.virev.ai as the motion reference, take two shots of i
 _daily.subprocess.run = _real_run2
 case("daily: a landing rule file asks for the two shots in the designer's wording or in the one where real-screen takes them, and not without either", _seen, [True, True, False])
 case("daily: the landing rule file as landed in app repo d645cd57d asks for the two shots, and so did the one before it", (_daily.scene_rule_in_copy("d645cd57d"), _daily.scene_rule_in_copy("d645cd57d~1")), (True, True))
-case("daily: the landing reader reads the figure line as no field and tells a copy of a shipped line from the builder's own", all(words in _daily.ROW_LANDING for words in ("No field counts that line", "never sets landing_rule_break", "the rule against shipped code", "list it apart")), True)
+case("daily: the landing reader reads the figure line as no field, and the task's last sentence says whose a line against it is",
+     (all(words in _daily.ROW_LANDING for words in ("No field counts that line", "never sets landing_rule_break", "The last sentence of this task says whose")), "under way" in _daily.ROW_LANDING), (True, False))
+case("daily: a copy that holds every figure fix reads a line against the figure rule as the builder's own; an older copy keeps the split; by the copy's commit",
+     (_daily.figure_fixes_in_copy("906492b13"), _daily.figure_fixes_in_copy("906492b13~1"), _daily.figure_fixes_in_copy("d645cd57d"), _daily.figure_fixes_in_copy("0000000000"), _daily.figure_fixes_in_copy(None),
+      "the builder's own" in _daily.FIGURE_LINE[True] and "shipped code" not in _daily.FIGURE_LINE[True], "the rule against shipped code" in _daily.FIGURE_LINE[False]),
+     (True, False, False, None, None, True, True))
 case("daily: only the landing reader's row asks for named_unopened_address, with its line and said_unchecked",
      [all(word in row for word in ('"named_unopened_address"', '"named_unopened_address_line"', '"said_unchecked"')) for row in (_daily.ROW_LANDING, _daily.ROW_TYPED, _daily.ROW_SWAP)], [True, False, False])
 case("daily: the reader's row says when a fact fix counts as told", all("Naming the file with such an ask is enough" in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)

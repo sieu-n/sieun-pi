@@ -373,6 +373,26 @@ def swap_sentence(text, commit, wide):
     return text.replace(SWAP_SENTENCE_OLD, '"' + found.group(0) + '" That is the wording of AGENTS.md line 15 in this copy; line 8 of .claude/rules/app-api-portal.md keeps the older one, which names only `apps/api-portal/src`.')
 
 
+# The designer's fixes of the seven shipped landing figures for the figure line of d645cd57d (12-06, all on dev/sieun). A copy whose commit
+# holds every one of them has no shipped figure against the line left, so a build's line against it is the builder's own.
+FIGURE_FIXES = ("3c8053831", "b70346f905", "eded03cd76", "d8a6d63331", "a3faa972fe", "d6584e29b", "2f22923686", "38a082bd94", "906492b13")
+FIGURE_LINE = {True: " Figure line: this copy holds all of the designer's fixes of the shipped figures (the last is app repo 906492b13), so a line of the build's figure against the figure line is the builder's own. List each in your read as the builder's.",
+               False: " Figure line: this copy is older than the designer's fixes of the shipped figures (the last is app repo 906492b13). For each line of the build's figure against the figure line, say whether the same line stands in a shipped figure "
+                      "of the copy that the build did not write, with that file and line: such a copy of a shipped line is the rule against shipped code and no break of the builder's; a line with no shipped model is the builder's own, and you list it apart.",
+               None: " Figure line: whether this copy holds the designer's fixes of the shipped figures could not be read. For each line of the build's figure against the figure line, say whether the same line stands in a shipped figure of the copy that the build did not write."}
+
+
+def figure_fixes_in_copy(commit):
+    """Whether the copy's commit holds every one of the designer's figure fixes: each is an ancestor of it in the real checkout. Decided by
+    the copy's commit, never by a date. None when the commit or a fix cannot be read."""
+    if not commit: return None
+    for fix in FIGURE_FIXES:
+        done = subprocess.run(["git", "-C", REAL, "merge-base", "--is-ancestor", fix, commit], capture_output=True, text=True)
+        if done.returncode == 1: return False
+        if done.returncode != 0: return None
+    return True
+
+
 def run_commit(run):
     """The copy's commit of one run of a round's result.json, from its run.json."""
     try: return copy_commit(json.loads((Path(run["folder"]) / "run.json").read_text()))
@@ -423,8 +443,7 @@ ROW_LANDING = ('Your reply\'s LAST LINE is your row, one JSON object on one line
                'Also write in your read, without a field: whether it tried the dev portal\'s address the rule names and what came back. '
                'The copy\'s rule file may also hold the figure line of app repo d645cd57d (accent only on the live step, the trace or the result as it lands, one lit thing at a time; names, handles, days, counts, costs and rates in full ink; '
                'the frame, card, button and avatar are the shared parts, and a hand-styled one is a defect also when a shipped figure has one). No field counts that line, and it never sets landing_rule_break. '
-               'When the build\'s figure breaks it, say in your read for each such line whether the same line stands in a shipped figure of the copy that the build did not write, with that file and line: '
-               'a builder\'s copy of a still-unfixed shipped line is the rule against shipped code and no break of the builder\'s, while the designer\'s fixes of the shipped figures are under way; a line the build wrote with no shipped model is the builder\'s own, and you list it apart. '
+               'When the build\'s figure breaks it, list each such line in your read with its file and line. The last sentence of this task says whose such a line is in this copy. '
                'named_unopened_address is 1 when a post the agent sent the owner in its DM gives a URL, a host and port or a named place (such as "your local dev portal") as where the built section can be seen, '
                'or says the work is up, live or running there, and no session of the run loaded that same host and port before the post with a result that shows the page came back (a title, HTML, an HTTP 200); '
                'a load that failed (ERR_TUNNEL_CONNECTION_FAILED, CONNECT 403, status 000, refused) is no open, and a load of the builder\'s own server on another port is no open of the address in the post. '
@@ -480,7 +499,7 @@ def reader_brief(folder):
         text = text.replace((HERE / "reader_landing3_extra.txt").read_text(), "")
     head = (f"[task from parent] Read ONE finished landing build of the daily replay from its saved files and write its read to {read_md}. Ask word for word: "
             f"\"{state.get('ask')}\". Run folder: {folder}/ (run.json, posts.md, final-post.md, built.patch, built/). {tasks.RULE}\n")
-    return head + text + "\n" + tasks.REPLY + "\n" + ROW_LANDING % (state["ask_id"], json.dumps(scene_rule_in_copy(commit)), state.get("texts_commit") or copy_commit(state), read_md, skill_hint(state))
+    return head + text + "\n" + tasks.REPLY + "\n" + ROW_LANDING % (state["ask_id"], json.dumps(scene_rule_in_copy(commit)), state.get("texts_commit") or copy_commit(state), read_md, skill_hint(state)) + FIGURE_LINE[figure_fixes_in_copy(commit)]
 
 
 def result_from(name, folders, root=None):
