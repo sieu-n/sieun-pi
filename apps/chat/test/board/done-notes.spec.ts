@@ -1,3 +1,4 @@
+import { fakeLive } from "../fake-live";
 import { expect, test } from "./helpers";
 
 /**
@@ -17,19 +18,32 @@ test("a board comes without a finished step's note, and its Done fold shows the 
     const [done] = ((await added.json()) as { board: { plan: { id: string }[] } }).board.plan;
     expect((await request.post(board, { data: { actor: "agent", ops: [{ op: "plan_update", id: done!.id, status: "done" }] } })).ok()).toBe(true);
 
-    const read = page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).pathname === `/api/agents/${agent.id}/board`);
+    // The page reads the board over HTTP, or over its socket when its read ahead of every agent's board left first (kept.svelte.ts `fetch`).
+    // Until 12-06 the test waited for an HTTP read alone, which never comes once the read ahead went first, and timed out at 30 s (p595).
+    const live = await fakeLive(page, { server: chatServer });
+    const boardPath = `/api/agents/${agent.id}/board`;
+    const httpReads: { query: string; answer: Promise<string> }[] = [];
     const asked: string[] = [];
     page.on("request", (r) => {
       if (new URL(r.url()).pathname.startsWith(`/api/agents/${agent.id}/board/notes`)) asked.push(new URL(r.url()).pathname);
     });
+    page.on("response", (r) => {
+      const url = new URL(r.url());
+      if (r.request().method() === "GET" && url.pathname === boardPath) httpReads.push({ query: url.search, answer: r.text().catch(error => String(error)) });
+    });
+    const socketReads = () => live.sockets.flatMap(socket => socket.sent.map(text => JSON.parse(text) as { type: string; id: number; path?: string })
+      .filter(command => command.type === "read" && command.path?.split("?")[0] === boardPath)
+      .map(command => ({ query: command.path!.slice(boardPath.length), answer: socket.heard.find(text => text.startsWith('{"type":"answer"') && (JSON.parse(text) as { id: number }).id === command.id) })));
     await page.goto(`/#/board/${agent.id}`);
-    const answer = await read;
-    expect(new URL(answer.url()).searchParams.get("notes")).toBe("open");
-    expect(JSON.stringify(await answer.json())).not.toContain(REST);
 
     // An open step shows its note as before, and no finished step's note is read while the Done fold is closed.
     const open = page.locator("[data-step]", { hasText: "Cut the board read." });
     await expect(open.locator(".note")).toHaveText("Waits for the sweep.");
+    await expect.poll(() => httpReads.length + socketReads().filter(read => read.answer !== undefined).length).toBeGreaterThan(0);
+    for (const read of [...httpReads, ...socketReads()]) {
+      expect(read.query).toBe("?notes=open");
+      expect(await read.answer ?? "").not.toContain(REST);
+    }
     await open.locator(".note").click();
     await expect(open.locator(".note")).toHaveText(OPEN_NOTE);
     expect(asked).toEqual([]);
