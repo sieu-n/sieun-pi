@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { light } from "../../../../../apps/chat/scripts/duties/light.ts";
 import type { Light } from "../../../../../apps/chat/web/src/lib/api/shared/duty.ts";
 import { pathToFileURL } from "node:url";
-import type { FlaggedSlice, PrecheckOutput } from "../../src/shared/chat-duties.ts";
+import { type FlaggedSlice, HOST_AWAY, type PrecheckOutput } from "../../src/shared/chat-duties.ts";
 import { loadHosts, roleUrl } from "../../src/hosts.ts";
 import { treeMb, treePids } from "./demo-sandbox.ts";
 import type { MemoryGroupId } from "../../src/shared/types.ts";
@@ -39,7 +39,8 @@ import { macSilent } from "./mac-reach.ts";
  * (measureDevNode).
  * The output's `lights` (`uptimeLights`) are the five numbers the card shows. A number the run could not read is amber "not measured":
  * its unusable minutes when the watch holds no Mac minute, the store box's swap when ssh fails. The Mac's servers are the one exception
- * (`macServersLight`): a run that cannot read them shows how many days ago they were last read, kept in STATE_FILE, red from MAC_UNREAD_DAYS.
+ * (`macServersLight`): a run that finds the Mac away shows amber "Mac away since <time>", and any other run that cannot read them shows how
+ * many days ago they were last read, kept in STATE_FILE, red from MAC_UNREAD_DAYS.
  * local-dev-uptime.duty.json holds the duty's name, text and helper line.
  */
 
@@ -462,22 +463,38 @@ export type Exec = (file: string, args: readonly string[], env?: Record<string, 
 export interface UptimeDeps { fetch: typeof fetch; exec: Exec; read: (path: string) => Promise<string>; platform: NodeJS.Platform; now: () => number; watch: () => Promise<WatchLine[]>; wait: (ms: number) => Promise<void>;
   pm2: { bin: string; home: string }; env: Record<string, string>; wiki: string;
   /** The `host_away` item when the Mac ssh could not reach answers no tailscale ping either (mac-reach.ts `macSilent`); absent in tests that fake no Tailscale. */
-  macAway?: (what: string, at: number) => Promise<FlaggedSlice | undefined> }
+  macAway?: (what: string, at: number) => Promise<FlaggedSlice | undefined>;
+  /** The newest time from `since` on that the Mac usable watch holds a Mac reading (`macLastSeen`), which dates "Mac away since" on the Mac servers light. */
+  macSeen?: (since: number) => Promise<number | undefined> }
 /** The restart count per pm2 process name or systemd unit, kept between runs; a unit also keeps its InvocationID, which changes at each start. */
 export interface UptimeState { restarts: Record<string, { restartTime: number; at: number; invocation?: string }>;
   /** The newest run that read the Mac's dev servers and how many gave no 200 then; absent until one did. */
   mac?: MacLastRead }
 /** When a run last read the Mac's dev servers, and how many of them gave no 200 then. */
 export interface MacLastRead { at: number; down: number }
-/** What the helper writes: the precheck output, plus the Mac's last read for the Mac servers light. */
-export type UptimeOutput = PrecheckOutput & { macLastRead?: MacLastRead };
+/**
+ * What the helper writes: the precheck output, plus the Mac's last read for the Mac servers light, and `macAway` when this run found the Mac
+ * away (a `host_away` item) and left its servers unread, with `since` the newest minute the Mac usable watch saw it awake after that read.
+ */
+export type UptimeOutput = PrecheckOutput & { macLastRead?: MacLastRead; macAway?: { since?: number } };
+
+/** The newest watch line that carries a reading of the Mac itself, as macUnusableMinutes counts one, or undefined. */
+export function macLastSeen(lines: readonly WatchLine[]): number | undefined {
+  let seen: number | undefined;
+  for (const line of lines) {
+    const usable = hostViews(line).find(candidate => candidate.name === MAC_HOST)?.usable;
+    if (usable && !isLinuxReading(usable)) seen = Math.max(seen ?? 0, Date.parse(line.at));
+  }
+  return seen;
+}
 
 /**
  * Days with no read of the Mac's dev servers before their light turns red. The duty runs once a day at 08:08 KST, and until 12-05 sw
  * factory's runner (apps/chat) started no rerun when the Mac woke, unlike the Prime chat's host-back rerun. The Mac was asleep at all 8
  * scheduled runs from 11-28 to 12-04, while the Mac usable watch saw it awake on 25 of the 27 days from 11-08 to 12-04. So the light read
  * "not measured" from 11-28 17:14 KST to 12-05 and nobody saw that its servers went unread. The runner reruns such a run now
- * (`hostBackDue` in apps/chat/server/boards.ts), and this light still turns red when the Mac stays unread.
+ * (`hostBackDue` in apps/chat/server/boards.ts). A run that finds the Mac away reads amber "Mac away since <time>" instead, and only a
+ * run that reached the Mac and still could not read its servers turns red from this many days.
  */
 export const MAC_UNREAD_DAYS = 3;
 /** The Mac servers light's labels, newest first: it read "mac servers not answering" until 11-30. */
@@ -636,28 +653,38 @@ export async function devServerCause(deps: Pick<UptimeDeps, "read" | "exec" | "p
   return `${line}; importer ${status ? `has uncommitted work (git status '${status.slice(0, 2)}')` : "matches HEAD"}`;
 }
 
+/** A time as `2026-12-05 17:41 KST`, or its date alone. */
+const kst = (at: number, minutes = false): string => new Date(at + 9 * 3_600_000).toISOString().slice(0, minutes ? 16 : 10).replace("T", " ") + " KST";
+
 /**
- * The Mac servers light: the count when this run read them, else how long ago a run last did (`MacLastRead`), amber for under
- * MAC_UNREAD_DAYS days and red from then on, or red when no run on record read them.
+ * The Mac servers light: the count when this run read them. A run that found the Mac away (`macAway`) shows amber "Mac away since <time>"
+ * with the last read, however long ago, because a read skipped on a sleeping Mac says nothing about its servers: from 11-28 to 12-06 the
+ * light read red "not read for 7 days, 0 on 2026-11-28" on 20 runs, each of which found the Mac asleep or in a dark wake (fable auditor,
+ * 12-06). Any other unread run shows how long ago a run last read them (`MacLastRead`), amber for under MAC_UNREAD_DAYS days and red from
+ * then on, or red when no run on record read them, because then the read itself is broken.
  */
-export function macServersLight({ metrics, n, macLastRead }: Pick<UptimeOutput, "metrics" | "n" | "macLastRead">, now: number): Light {
+export function macServersLight({ metrics, n, macLastRead, macAway }: Pick<UptimeOutput, "metrics" | "n" | "macLastRead" | "macAway">, now: number): Light {
   const label = MAC_SERVERS_LABELS[0]!;
   const read = light(label, metrics.mac_servers_not_answering, "<=", 0, "", typeof n === "object" ? (n as Record<string, number>).mac_servers_not_answering : undefined);
   if (read.value !== "not measured") return read;
   const target = `at most 0, read within ${MAC_UNREAD_DAYS} days`;
+  if (macAway) {
+    const since = macAway.since ?? macLastRead?.at;
+    const last = macLastRead ? `last read ${macLastRead.down} on ${kst(macLastRead.at)}` : "no read on record";
+    return { label, value: `Mac away${since === undefined ? "" : ` since ${kst(since, true)}`}, ${last}`, target, color: "amber" };
+  }
   if (!macLastRead) return { label, value: "no read on record", target, color: "red" };
   const days = Math.floor((now - macLastRead.at) / 86_400_000);
-  return { label, value: `not read for ${days} day${days === 1 ? "" : "s"}, ${macLastRead.down} on ${new Date(macLastRead.at + 9 * 3_600_000).toISOString().slice(0, 10)} KST`, target,
-    color: days >= MAC_UNREAD_DAYS ? "red" : "amber" };
+  return { label, value: `not read for ${days} day${days === 1 ? "" : "s"}, ${macLastRead.down} on ${kst(macLastRead.at)}`, target, color: days >= MAC_UNREAD_DAYS ? "red" : "amber" };
 }
 
 /** The card's lights, headline first. A number the run left out, or read over 0 things, is amber "not measured". */
-export function uptimeLights({ metrics, n, macLastRead }: UptimeOutput, now = Date.now()): Light[] {
+export function uptimeLights({ metrics, n, macLastRead, macAway }: UptimeOutput, now = Date.now()): Light[] {
   const count = (key: string): number | undefined => typeof n === "object" ? (n as Record<string, number>)[key] : undefined;
   return [
     light("local servers not answering", metrics.servers_not_answering, "<=", 0, "", count("servers_not_answering")),
     light("minutes his Mac was unusable, 24 h", metrics.mac_unusable_min, "<=", 0, " min", count("mac_unusable_min")),
-    macServersLight({ metrics, ...n === undefined ? {} : { n }, ...macLastRead ? { macLastRead } : {} }, now),
+    macServersLight({ metrics, ...n === undefined ? {} : { n }, ...macLastRead ? { macLastRead } : {}, ...macAway ? { macAway } : {} }, now),
     light("swap used on the M2 Air store box", metrics.store_box_swap_used_mb, "<=", 6000, " MB", count("store_box_swap_used_mb")),
     light("dev servers off the .node-version Node", metrics.dev_node_off_pin, "<=", 0, "", count("dev_node_off_pin")),
   ];
@@ -696,11 +723,19 @@ export async function measureUptime(deps: UptimeDeps, previous: UptimeState | un
   Object.assign(metrics, macMetrics);
   flagged.push(...macFlagged);
   const macRead: MacLastRead | undefined = typeof macMetrics.mac_servers_not_answering === "number" ? { at, down: macMetrics.mac_servers_not_answering } : previous?.mac;
+  let macAway: UptimeOutput["macAway"];
   if (typeof macMetrics.mac_servers_not_answering !== "number") {
+    if (macFlagged.some(item => item.kind === HOST_AWAY && item.host === MAC_HOST)) {
+      const seen = await deps.macSeen?.(macRead?.at ?? at - MAC_WINDOW_MS).catch(() => undefined);
+      const since = Math.max(seen ?? 0, macRead?.at ?? 0);
+      macAway = since ? { since } : {};
+    }
+    const away = macAway ? `the Mac is away${macAway.since ? ` since ${new Date(macAway.since).toISOString()}` : ""}` : "";
     flagged.push({ at, kind: "mac_unread", excerpt: macRead
-      ? `Mac dev servers were last read at ${new Date(macRead.at).toISOString()} (${macRead.down} not answering); the runner reruns this duty once the Mac is back`
-      : "Mac dev servers: no run on record read them" });
+      ? `Mac dev servers were last read at ${new Date(macRead.at).toISOString()} (${macRead.down} not answering); ${away ? `${away}, so ` : ""}the runner reruns this duty once the Mac is back`
+      : `Mac dev servers: no run on record read them${away ? `; ${away}` : ""}` });
   }
+  const extra = { ...macRead ? { macLastRead: macRead } : {}, ...macAway ? { macAway } : {} };
   const storeResult = await store;
   Object.assign(metrics, storeResult.metrics);
   flagged.push(...storeResult.flagged);
@@ -757,14 +792,14 @@ export async function measureUptime(deps: UptimeDeps, previous: UptimeState | un
 
   // A pm2 call where no pm2 daemon runs starts an empty one: on 11-22 at 05:07Z this precheck's jlist started one on us-metal02.
   const pm2Names = PM2_NAMES.filter(name => !(name === "llm-wiki" && unit) && !(name === "search" && searchUnit));
-  if (!pm2Names.length) return { output: { metrics, n, flagged, ...windows, ...macRead ? { macLastRead: macRead } : {} }, state };
+  if (!pm2Names.length) return { output: { metrics, n, flagged, ...windows, ...extra }, state };
   let list: Pm2Process[];
   try {
     const text = await deps.exec(deps.pm2.bin, ["jlist"], { PM2_HOME: deps.pm2.home });
     list = JSON.parse(text.trim().split("\n").at(-1) ?? "") as Pm2Process[];
   } catch (error) {
     flagged.push({ at, kind: "pm2", excerpt: `pm2 (PM2_HOME ${deps.pm2.home}): pm2 jlist failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) });
-    return { output: { metrics, n, flagged, ...windows, ...macRead ? { macLastRead: macRead } : {} }, state };
+    return { output: { metrics, n, flagged, ...windows, ...extra }, state };
   }
   for (const name of pm2Names) {
     const proc = list.find(candidate => candidate.name === name);
@@ -781,7 +816,7 @@ export async function measureUptime(deps: UptimeDeps, previous: UptimeState | un
       flagged.push({ at, kind: "wiki_memory", excerpt: `pm2 ${name}: memory read failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) });
     }
   }
-  return { output: { metrics, n, flagged, ...windows, ...macRead ? { macLastRead: macRead } : {} }, state };
+  return { output: { metrics, n, flagged, ...windows, ...extra }, state };
 }
 
 const exec: Exec = (file, args, env) => new Promise((resolve, reject) => {
@@ -800,7 +835,8 @@ async function main(): Promise<void> {
   const watch = () => readWatch(chatDataDir(), Date.now() - MAC_WINDOW_MS, Date.now());
   const lastRuns = process.env.LAST_RUNS_FILE ? await readFile(process.env.LAST_RUNS_FILE, "utf8").then(text => JSON.parse(text) as unknown, () => undefined) : undefined;
   const seeded: UptimeState | undefined = previous?.mac ? previous : (macLastReadOf(lastRuns) ? { restarts: {}, ...previous, mac: macLastReadOf(lastRuns)! } : previous);
-  const result = await measureUptime({ fetch, exec, read: path => readFile(path, "utf8"), platform: process.platform, now: Date.now, watch, wait: ms => delay(ms), macAway: (what, at) => macSilent(MAC_HOST, what, at), env, wiki, pm2: { bin: join(REPO, "node_modules/.bin/pm2"), home: join(REPO, ".cache/pm2-dev") } },
+  const macSeen = (since: number) => readWatch(chatDataDir(), since, Date.now()).then(macLastSeen);
+  const result = await measureUptime({ fetch, exec, read: path => readFile(path, "utf8"), platform: process.platform, now: Date.now, watch, wait: ms => delay(ms), macAway: (what, at) => macSilent(MAC_HOST, what, at), macSeen, env, wiki, pm2: { bin: join(REPO, "node_modules/.bin/pm2"), home: join(REPO, ".cache/pm2-dev") } },
     seeded?.restarts ? seeded : undefined);
   await writeFile(output, JSON.stringify({ lights: uptimeLights(result.output), ...result.output }, null, 2) + "\n");
   if (stateFile && result.state) await writeFile(stateFile, JSON.stringify(result.state) + "\n");

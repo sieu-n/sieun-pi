@@ -12,7 +12,7 @@ import { join } from "node:path";
 import type { WatchLine } from "../src/mac-usable-watch.ts";
 import { hostAwayOf, judge, type DutyMetric, type FlaggedSlice } from "../src/shared/chat-duties.ts";
 import { type UptimeDeps, measureUptime } from "../scripts/duties/local-dev-uptime.ts";
-import { convexCommand, convexPushStale, crawlerHeld, LOCAL_CONVEX_COMMAND, MAC_COMMAND, measureLocalConvex, MAC_RETRY_MS, MAC_WINDOW_MS, MAC_PORTS, macDown, macLastReadOf, macRedHolders, macUnusableMinutes, MAC_UNREAD_DAYS, measureMac, measureStoreBox, parseConvexReading, parseMacReading, parseStoreBox, STORE_BOX, STORE_COMMAND, STORE_VM_IO_FULL_PCT, uptimeLights } from "../scripts/duties/local-dev-uptime.ts";
+import { convexCommand, convexPushStale, crawlerHeld, LOCAL_CONVEX_COMMAND, MAC_COMMAND, measureLocalConvex, MAC_RETRY_MS, MAC_WINDOW_MS, MAC_PORTS, macDown, macLastReadOf, macLastSeen, macRedHolders, macUnusableMinutes, MAC_UNREAD_DAYS, measureMac, measureStoreBox, parseConvexReading, parseMacReading, parseStoreBox, STORE_BOX, STORE_COMMAND, STORE_VM_IO_FULL_PCT, uptimeLights } from "../scripts/duties/local-dev-uptime.ts";
 
 const push = (outcome: string, at: string, lastGoodAt: string | null) =>
   `convex-push {  "count": 1,  "watchers": [],  "push": {    "outcome": "${outcome}",    "at": "${at}",    "reason": ${outcome === "failed" ? '"schema eval timed out (1s)"' : "null"},    "lastGoodAt": ${lastGoodAt ? `"${lastGoodAt}"` : "null"}  }}\n`;
@@ -284,7 +284,7 @@ test("the lights read a sleeping Mac's servers and an unread store box as not me
 
 // From 11-28 17:14 KST to 12-05 the Mac slept at every 08:08 run of d12, sw factory started no rerun when it woke, and the light read an
 // amber "not measured" for a week (agent factory's d7 run 261205-061510, light_quiet).
-test("a sleeping Mac's servers light shows how long ago they were read, amber at first and red from MAC_UNREAD_DAYS", () => {
+test("a Mac servers light the run could not read on a Mac that is not away shows how long ago they were read, amber at first and red from MAC_UNREAD_DAYS", () => {
   const now = Date.parse("2026-12-05T06:15:00+09:00");
   const lastRead = Date.parse("2026-11-28T17:14:43+09:00");
   const asleep = (at: number) => uptimeLights({ metrics: { servers_not_answering: 0, mac_unreachable: 1 }, n: { mac_servers_not_answering: 0 }, flagged: [],
@@ -329,4 +329,42 @@ test("a run keeps the Mac's last read in its state: a read sets it, and a run th
   const never = await measureUptime(deps(false), undefined);
   assert.equal(never.output.macLastRead, undefined);
   assert.equal(uptimeLights(never.output, at)[2]!.value, "no read on record");
+});
+
+// From 11-28 to 12-06 the light read red "not read for 7 days, 0 on 2026-11-28 KST" on 20 runs of d12, and every one of them found the Mac
+// asleep or in a dark wake: ssh timed out and tailscale ping got no pong (fable auditor's sweep, 12-06 12:49 KST).
+test("a run that finds the Mac away reads amber Mac away since the newest minute the watch saw it awake, never red with the stale count", async () => {
+  const at = Date.parse("2026-12-06T12:31:46+09:00");
+  const lastRead = Date.parse("2026-11-28T17:14:43+09:00");
+  const awake = Date.parse("2026-12-05T17:41:30+09:00");
+  const asked: number[] = [];
+  const deps = (seen: number | undefined, away = true): UptimeDeps => ({
+    fetch: (async () => new Response("ok")) as typeof fetch, now: () => at, platform: "linux", env: {},
+    wiki: "https://us-metal02-dev.tail0c093d.ts.net:5176", pm2: { bin: "pm2", home: "/pm2" }, watch: async () => [], wait: async () => {},
+    read: async path => { throw new Error(`ENOENT: ${path}`); },
+    exec: async file => { throw Object.assign(new Error(`Command failed: ${file}`), { code: 255 }); },
+    macAway: async () => away ? { at, kind: "host_away", host: "mac", excerpt: "the Mac answered no ssh and no tailscale ping" } : undefined,
+    macSeen: async since => { asked.push(since); return seen; },
+  });
+  const run = await measureUptime(deps(awake), { restarts: {}, mac: { at: lastRead, down: 0 } });
+  assert.deepEqual(asked, [lastRead], "the watch is read from the last read on");
+  assert.deepEqual(run.output.macAway, { since: awake });
+  assert.deepEqual(run.state?.mac, { at: lastRead, down: 0 });
+  assert.deepEqual(uptimeLights(run.output, at)[2], { label: "Mac dev servers not answering", value: "Mac away since 2026-12-05 17:41 KST, last read 0 on 2026-11-28 KST",
+    target: `at most 0, read within ${MAC_UNREAD_DAYS} days`, color: "amber" });
+  assert.match(run.output.flagged?.find(item => item.kind === "mac_unread")?.excerpt ?? "", /the Mac is away since 2026-12-05T08:41:30\.000Z, so the runner reruns/);
+  const unseen = await measureUptime(deps(undefined), { restarts: {}, mac: { at: lastRead, down: 0 } });
+  assert.equal(uptimeLights(unseen.output, at)[2]!.value, "Mac away since 2026-11-28 17:14 KST, last read 0 on 2026-11-28 KST");
+  const never = await measureUptime(deps(undefined), undefined);
+  assert.deepEqual([uptimeLights(never.output, at)[2]!.value, uptimeLights(never.output, at)[2]!.color], ["Mac away, no read on record", "amber"]);
+  const reached = await measureUptime(deps(awake, false), { restarts: {}, mac: { at: lastRead, down: 0 } });
+  assert.equal(reached.output.macAway, undefined);
+  assert.deepEqual([uptimeLights(reached.output, at)[2]!.value, uptimeLights(reached.output, at)[2]!.color], ["not read for 7 days, 0 on 2026-11-28 KST", "red"]);
+});
+
+test("the Mac was last seen at the newest watch line with a Mac reading, and a Linux reading named the Mac or an offline Mac line is not one", () => {
+  const offline = { host: "us-metal02", at: "2026-12-06T03:00:00.000Z", usable: null, workers: 0, workerGb: 0, top: [],
+    hosts: [{ name: "mac", usable: null, offline: true, workers: 0, workerGb: 0, top: [] }] } as unknown as WatchLine;
+  assert.equal(macLastSeen([minute(25, 0, "2026-12-05T08:41:30.000Z"), minute(25, 0, "2026-12-04T18:00:00.000Z"), offline]), Date.parse("2026-12-05T08:41:30.000Z"));
+  assert.equal(macLastSeen([offline]), undefined);
 });
