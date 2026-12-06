@@ -1,7 +1,7 @@
 // scripts/pi-host-release-tests.mjs on temp git repos: which pi-rlm Python and sieun-rules test files a range picks, and red files in test-reds.json.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -92,7 +92,7 @@ function pythonProject(root, tests) {
   for (const [name, text] of Object.entries(tests)) writeFileSync(join(dir, "test", name), text);
 }
 
-test("a named red Python test file reaches test-reds-named.json and the live line, and no test inherits an ignored SIGINT or a PYTHONPATH", () => {
+test("a named red Python test file reaches a test-reds-named file beside the journal and the live line, and no test inherits an ignored SIGINT or a PYTHONPATH", () => {
   const { dir, commit } = repo();
   pythonProject(dir, { "test_red.py": RED, "test_signal.py": SIGNAL });
   const sha = commit({}, "pi-rlm tests");
@@ -115,14 +115,43 @@ test("a named red Python test file reaches test-reds-named.json and the live lin
   assert.deepEqual(reds.failedAlone.map(({ load: _load, ...red }) => red), [{ file: `${PY}/test/test_red.py`, test: "Red.test_fails", testLastChangedBy: sha.slice(0, 7), testLastSubject: "pi-rlm tests",
     importsChangedBy: [sha.slice(0, 7)], since: "range" }]);
   assert.deepEqual([reds.passedAlone, reds.flaked], [[], []]);
-  const written = JSON.parse(readFileSync(join(dir, "test-reds-named.json"), "utf8"));
+  const [name] = readdirSync(dirname(journal)).filter(name => name.startsWith("test-reds-named-"));
+  const written = JSON.parse(readFileSync(join(dirname(journal), name), "utf8"));
   assert.deepEqual([written.done, written.failedAlone], [true, reds.failedAlone]);
+  assert.ok(!existsSync(join(dir, "test-reds-named.json")) && !existsSync(join(dir, "test-reds.json")), "a named run writes no reds file into the release");
   assert.equal(liveLine("release-abc1234", written), `release-abc1234 is live, with 1 red test file(s) and 0 that flaked: ${PY}/test/test_red.py red from this range`);
   assert.match(ran.stderr, /FAIL: test_fails \(test_red\.Red\.test_fails\)/);
   assert.match(ran.stderr, /test_sigint_is_default \(test_signal\.Signal\.test_sigint_is_default\) \.\.\. ok/);
   assert.match(ran.stderr, /test_no_pythonpath \(test_signal\.Signal\.test_no_pythonpath\) \.\.\. ok/);
   assert.ok(ran.stderr.includes(`\n  ${PY}/test/test_red.py, red from this range: Red.test_fails`), ran.stderr);
   assert.ok(ran.stderr.includes(`is live, with 1 red test file(s) and 0 that flaked: ${PY}/test/test_red.py red from this range\n`), ran.stderr);
+});
+
+test("two named runs on one release at once keep both results", async () => {
+  const { dir, commit } = repo();
+  pythonProject(dir, { "test_red.py": RED, "test_signal.py": SIGNAL });
+  const sha = commit({}, "pi-rlm tests");
+  writeFileSync(join(dir, "release.json"), JSON.stringify({ sha }));
+  const before = mkdtempSync(join(tmpdir(), "pi-host-release-tests-before-"));
+  dirs.push(before);
+  pythonProject(before, {});
+  writeFileSync(join(before, "release.json"), JSON.stringify({ sha }));
+  const journal = join(before, "journal/last.jsonl");
+  const named = ["test_red.py", "test_signal.py"].map(name => `${PY}/test/${name}`);
+  const run = file => new Promise(done => {
+    const child = spawn(process.execPath, [...IMPORTS, SCRIPT.pathname, "--release", dir, "--before", before, "--repo", dir, "--tests", file, "--journal", journal], { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    child.on("close", status => done({ status, stderr }));
+  });
+  const ran = await Promise.all(named.map(run));
+  for (const each of ran) assert.equal(each.status, 0, each.stderr);
+  const files = ran.map(each => each.stderr.match(/^named test reds: (.+)$/m)?.[1]);
+  assert.equal(new Set(files).size, 2, ran.map(each => each.stderr).join("\n"));
+  const written = files.map(file => JSON.parse(readFileSync(file, "utf8")));
+  assert.deepEqual(written.map(reds => [reds.done, reds.files]), [[true, [named[0]]], [true, [named[1]]]]);
+  assert.deepEqual(written.map(reds => reds.failedAlone.map(red => red.file)), [[named[0]], []]);
+  assert.deepEqual(readdirSync(dirname(journal)).filter(name => name.startsWith("test-reds-named-")).sort(), files.map(file => file.split("/").at(-1)).sort());
 });
 
 const ROOT_RED_MJS = 'import { readFileSync } from "node:fs";\nimport { test } from "node:test";\n' +
