@@ -404,7 +404,8 @@ export class Kernel {
       this.clearBusy();
       options.onExit?.(reason);
     });
-    createInterface({ input: link.stdout }).on("line", line => {
+    // readline re-emits its input's errors, such as EPIPE from a write to a relay that just closed; onClose above handles the close.
+    createInterface({ input: link.stdout }).on("error", () => {}).on("line", line => {
       const event = parseEvent(line);
       if (!event) return;
       if (event.event === "ready") {
