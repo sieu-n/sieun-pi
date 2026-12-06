@@ -2,7 +2,7 @@
   import { tick, untrack } from "svelte";
   import { api } from "$lib/api";
   import { live } from "$lib/api/live.svelte";
-  import type { ReviewItem, ReviewReport, ReviewResult } from "$lib/api/shared/skills-review";
+  import { reviewOrder, type ReviewItem, type ReviewReport, type ReviewResult } from "$lib/api/shared/skills-review";
   import { hrefFor, router } from "$lib/router.svelte";
   import { Badge, Button, EmptyState, IconButton, LoadingText, Meter, Page, PanelHeader, Select, toast } from "$lib/ui";
   import CopyCard from "./CopyCard.svelte";
@@ -45,12 +45,17 @@
   const problem = $derived(item && editing ? editProblem(item.copyRows, edits) : null);
   const queuedCopies = $derived(item?.copyRows.filter(copy => copy.state === "queued").length ?? 0);
 
-  /** Reads the set's list; a slow answer for another set is dropped. */
+  /**
+   * Reads the set's list; a slow answer for another set is dropped. An answer to a read that started before a decide or undo answer may
+   * hold the list from before it, so the page reads again instead of putting that list back.
+   */
   async function readReport(): Promise<void> {
     const asked = wantedSet;
+    const at = shown;
     try {
       const next = await api.skillsReview(asked);
       if (asked !== wantedSet) return;
+      if (at !== shown) return void readReport();
       report = next;
       error = null;
       now = Date.now();
@@ -122,7 +127,7 @@
     page?.querySelector<HTMLElement>(`[data-jump="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
   }
 
-  /** Puts a decide or undo answer on the screen: the item, the list counts and the item's row in the list. */
+  /** Puts a decide or undo answer on the screen: the item, the list counts and the item's row in the list, moved to its place in review order. */
   function show(result: ReviewResult): void {
     shown++;
     item = result.item;
@@ -131,7 +136,7 @@
       report = {
         ...report,
         counts: result.counts,
-        items: report.items.map(entry => (entry.id === summary.id ? { ...entry, status: summary.status, queued: summary.queued, toAct: summary.toAct } : entry)),
+        items: report.items.map(entry => (entry.id === summary.id ? { ...entry, status: summary.status, queued: summary.queued, toAct: summary.toAct } : entry)).sort(reviewOrder),
       };
     }
   }
@@ -148,6 +153,8 @@
     busy = action;
     try {
       const result = await api.decideSkillsReview({ set: report.set, id, action, ...(Object.keys(overrides).length ? { overrides } : {}) });
+      // The next pending item below this one in the list as the owner saw it, before show() moves the decided item down.
+      const next = report ? nextPending(report.items, id) : null;
       show(result);
       resetEdits();
       decided = [...decided.filter(entry => entry !== id), id];
@@ -159,7 +166,6 @@
       if (failed) toast.error(text, { action: undo });
       else toast.success(text, { action: undo, duration: 6000 });
       if (!failed) {
-        const next = report ? nextPending(report.items, id) : null;
         if (next) go(next);
         else toast.show("Every item has a decision");
       }

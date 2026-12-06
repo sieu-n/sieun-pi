@@ -26,7 +26,7 @@ import { writeFixtureSet } from "./skills-review-fixture.ts";
 import { globalHarnessDir, KINDS, readState, updateState, type HarnessEntry, type Kind } from "../../../packages/pi-harness/src/core/store.ts";
 import {
   REVIEW_ACTIONS, type CopyState, type ItemStatus, type ReviewAction, type ReviewCopy, type ReviewDecideBody, type ReviewDecision, type ReviewEvent,
-  type ReviewHow, type ReviewItem, type ReviewItemSummary, type ReviewReport, type ReviewResult, type ReviewUndoBody,
+  reviewOrder, type ReviewHow, type ReviewItem, type ReviewItemSummary, type ReviewReport, type ReviewResult, type ReviewUndoBody,
 } from "../web/src/lib/api/shared/skills-review.ts";
 
 const run = promisify(execFile);
@@ -335,7 +335,7 @@ export class SkillsReview {
     const { inventory, raw, error } = await this.rows(skills);
     const state = await this.state(set);
     const items = this.group(raw, state).map(([id, rows]) => this.summary(id, rows, state.items[id]));
-    items.sort((a, b) => Number(done(a.status)) - Number(done(b.status)) || b.toAct - a.toAct || a.title.localeCompare(b.title));
+    items.sort(reviewOrder);
     const queue = await this.queue(set);
     if (error && !raw.length) this.hooks.log(`skills review ${set.name}: ${error}`);
     return { set: set.name, sets: this.setNames(), generatedAt: inventory, items, counts: counts(items), mac: { host: set.macHost, online: queue.online, checkedAt: queue.checkedAt, queued: queue.queue.length } };
@@ -1098,8 +1098,6 @@ export class SkillsReview {
     await appendFile(join(set.stateDir, "moves.jsonl"), JSON.stringify(line) + "\n");
   }
 }
-
-const done = (status: ItemStatus): boolean => status !== "pending" && status !== "undone";
 
 function diskState(state: CopyState): DiskResult["state"] {
   return state === "applied" || state === "queued" || state === "failed" || state === "undone" ? state : "pending";

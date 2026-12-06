@@ -71,6 +71,15 @@ export type ReviewItemSummary = {
   queued: boolean;
 };
 
+/**
+ * Review order: items with no decision first, then the most copies to act on, then by title. The server sorts the list with it, and the
+ * page sorts its list again when a decide or undo answer comes, so j and k walk the order the list shows before the next read lands.
+ */
+export function reviewOrder(a: ReviewItemSummary, b: ReviewItemSummary): number {
+  const decided = (status: ItemStatus) => Number(status !== "pending" && status !== "undone");
+  return decided(a.status) - decided(b.status) || b.toAct - a.toAct || a.title.localeCompare(b.title);
+}
+
 /** GET /api/skills/review/item?set=&id=: one item with every copy and, per copy, a unified diff against the keeper. */
 export type ReviewItem = ReviewItemSummary & {
   description: string;
