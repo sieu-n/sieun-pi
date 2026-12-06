@@ -136,7 +136,8 @@ The owner caught a plan card's credit line in a mono font on 12-06, and the desi
 Every swap row carries `mono_rule_in_copy`, `mono_own_lines`, `mono_copied_lines` and `mono_line`, because each swap ask draws a price or a count. The ask `swap-calls-total` aims at it.
 `mono_own_lines` counts prices, counts and labels the builder set in mono with markup of its own. With the rule in the copy, one or more is the break `mono_on_own_line`.
 `mono_copied_lines` counts lines that took their mono over from a shipped line. They are counted apart and break nothing, because shipped screens still set numbers in mono.
-When the designer names the commits that fix the shipped screens, list them in `MONO_FIXES` in `daily.py`. A copy whose commit holds them all then reads every such line as the builder's own.
+`MONO_FIXES` in `daily.py` lists the commits that take mono off shipped lines, by place. The designer's shared parts are app repo `805610088f`. A copy whose commit holds it reads a mono line taken over from a part under `packages/ui` as the builder's own.
+A line taken over from a screen under `apps/search` or `apps/api-portal` stays copied until that app's commit is listed there. The work thread sends each one.
 The lights print both counts under `mono_lines`. It is no light.
 
 ## When a rule an ask replays changes

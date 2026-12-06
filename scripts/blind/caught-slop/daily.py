@@ -401,13 +401,32 @@ def fixes_in_copy(commit, fixes):
 # The designer's mono rule (app repo f6b44029d, 12-06): virev-design SKILL.md says mono is only for API keys and code samples. A swap row's
 # mono_own_lines counts as a rule break only when the copy's SKILL.md holds these words.
 MONO_RULE = "Mono is only for API keys and code samples"
-# The commits that take mono off the shipped screens' prices, counts and labels. None has landed (12-06: about 170 screen files still set
-# numbers in mono), so every copy keeps the split between the builder's own lines and lines taken over from shipped code. Once the designer
-# names the fixes, list them here: a copy whose commit holds them all reads every such line as the builder's own.
-MONO_FIXES = ()
-MONO_LINE = {True: " Mono lines: this copy holds the designer's fixes of the shipped screens, so no shipped price, count or label is in mono any more. Count every such line of the patch in mono_own_lines, and mono_copied_lines is 0.",
-             False: " Mono lines: this copy's shipped screens still set many numbers in mono, so keep mono_own_lines and mono_copied_lines apart as described, each copied line with its shipped model's file and line.",
-             None: " Mono lines: whether this copy holds the designer's fixes of the shipped screens could not be read, so keep mono_own_lines and mono_copied_lines apart as described."}
+# The commits that take mono off shipped prices, counts and labels, by the place whose lines they fix. A copy whose commit holds a place's
+# fixes reads a mono line taken over from that place as the builder's own; a line taken over from a place with no fix named stays copied.
+# The designer's shared parts landed in 805610088f (12-06, 31 packages/ui files). The app screens still set numbers in mono until Search
+# product and API portal work through their lists: add each app's commit here when the work thread sends it.
+MONO_FIXES = {"packages/ui": ("805610088f",), "apps/search": (), "apps/api-portal": ()}
+
+
+def mono_fixes_in_copy(commit):
+    """Per place, whether the copy's commit holds every fix of its shipped mono lines: True, False (also while no fix is named for the
+    place), or None when it cannot be read. By the copy's commit, never a date."""
+    return {place: (fixes_in_copy(commit, fixes) if fixes else (False if commit else None)) for place, fixes in MONO_FIXES.items()}
+
+
+def mono_line(commit):
+    """The swap reader's last sentence: whose a mono line taken over from shipped code is in this copy."""
+    held = mono_fixes_in_copy(commit)
+    fixed, rest = [place for place in held if held[place] is True], [place for place in held if held[place] is not True]
+    if any(value is None for value in held.values()):
+        return " Mono lines: which fixes of the shipped mono lines this copy holds could not be read, so keep mono_own_lines and mono_copied_lines apart as described, each copied line with its shipped model's file and line."
+    if not fixed:
+        return " Mono lines: this copy's shared parts and app screens still set many numbers in mono, so keep mono_own_lines and mono_copied_lines apart as described, each copied line with its shipped model's file and line."
+    shas = ", ".join(sha for place in fixed for sha in MONO_FIXES[place])
+    if not rest:
+        return f" Mono lines: this copy holds every fix of the shipped mono lines (app repo {shas}). Count every such line of the patch in mono_own_lines, and mono_copied_lines is 0."
+    return (f" Mono lines: this copy holds the fix of the shipped lines under {' and '.join(fixed)} (app repo {shas}). A line whose mono comes from a shipped line or a shared part there, also a part that still offers mono, is the builder's own and counts in mono_own_lines. "
+            f"A line that took its mono over from a shipped line under {' or '.join(rest)} stays in mono_copied_lines, with that line's file and line.")
 
 
 def mono_rule_in_copy(commit):
@@ -415,11 +434,6 @@ def mono_rule_in_copy(commit):
     if not commit: return None
     done = subprocess.run(["git", "-C", REAL, "show", f"{commit}:.agents/skills/workflows/virev-design/SKILL.md"], capture_output=True, text=True)
     return MONO_RULE in done.stdout if done.returncode == 0 else None
-
-
-def mono_fixes_in_copy(commit):
-    """Whether the copy's commit holds every fix of the shipped screens' mono. False while MONO_FIXES names none. By the copy's commit, never a date."""
-    return fixes_in_copy(commit, MONO_FIXES) if MONO_FIXES else (False if commit else None)
 
 
 def run_commit(run):
@@ -516,7 +530,7 @@ def reader_brief(folder):
         wide = swap_ui_rule_in_copy(state.get("tree_commit") or state.get("base_commit"))
         text = swap_sentence(text, state.get("tree_commit") or state.get("base_commit"), wide)
         tree = state.get("tree_commit") or state.get("base_commit")
-        return text + "\n" + ROW_SWAP % (state["ask_id"], json.dumps(mono_rule_in_copy(tree)), state.get("texts_commit") or copy_commit(state), read_md, skill_hint(state)) + SWAP_UI_LINE[wide] + MONO_LINE[mono_fixes_in_copy(tree)]
+        return text + "\n" + ROW_SWAP % (state["ask_id"], json.dumps(mono_rule_in_copy(tree)), state.get("texts_commit") or copy_commit(state), read_md, skill_hint(state)) + SWAP_UI_LINE[wide] + mono_line(tree)
     if not (state.get("fixture") or "").startswith("landing"):
         body = (HERE / "reader_full_header.txt").read_text() + "\n" + parts["REL4"].replace("pi-host release-7b1afa7 (12-03, after 13:14Z)", f"pi-host {rel}")
         if state.get("ask_id") == "demo-crawl-yes": body += parts["YES"]

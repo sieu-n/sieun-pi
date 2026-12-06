@@ -601,12 +601,17 @@ got, _, _ = _lights({"2026-12-06": (_now, [_t("a", "setting"), _l("c", 0), _m("d
 case("daily-lights: a swap row whose copy holds the mono rule and whose count is null leaves the round not measured", sum(got["n"].values()), 0)
 got, _, _ = _lights({"2026-12-06": (_now, [_t("a", "setting"), _l("c", 0), _m("d", False, None, None)])})
 case("daily-lights: a swap row whose copy lacks the mono rule counts with its mono counts null", (got["n"]["build_rule_breaks"], got["metrics"]["build_rule_breaks"]), (3, 0))
-case("daily: the design skill at f6b44029d holds the mono rule and its parent does not; no fix of the shipped screens is named yet, so every copy keeps the split",
-     (_daily.mono_rule_in_copy("f6b44029d"), _daily.mono_rule_in_copy("f6b44029d~1"), _daily.mono_rule_in_copy("0000000000"), _daily.mono_rule_in_copy(None), _daily.MONO_FIXES, _daily.mono_fixes_in_copy("f6b44029d"), _daily.mono_fixes_in_copy(None)),
-     (True, False, None, None, (), False, None))
+case("daily: the design skill at f6b44029d holds the mono rule and its parent does not",
+     (_daily.mono_rule_in_copy("f6b44029d"), _daily.mono_rule_in_copy("f6b44029d~1"), _daily.mono_rule_in_copy("0000000000"), _daily.mono_rule_in_copy(None)), (True, False, None, None))
+case("daily: a copy that holds 805610088f has the shared parts' mono fixed and the app screens' not; an older copy has none; by the copy's commit",
+     (_daily.mono_fixes_in_copy("805610088f"), _daily.mono_fixes_in_copy("805610088f~1"), _daily.mono_fixes_in_copy(None)),
+     ({"packages/ui": True, "apps/search": False, "apps/api-portal": False}, {"packages/ui": False, "apps/search": False, "apps/api-portal": False}, {"packages/ui": None, "apps/search": None, "apps/api-portal": None}))
+case("daily: the swap reader's last sentence reads a mono line taken over from a shared part as the builder's own in a copy with 805610088f, and keeps app screens copied",
+     (all(words in _daily.mono_line("805610088f") for words in ("under packages/ui (app repo 805610088f)", "is the builder's own and counts in mono_own_lines", "under apps/search or apps/api-portal stays in mono_copied_lines")),
+      "shared parts and app screens still set many numbers in mono" in _daily.mono_line("805610088f~1"), "could not be read" in _daily.mono_line(None)), (True, True, True))
 case("daily: only the swap reader's row asks for the mono mark, and it tells the builder's own lines from lines taken over from shipped code",
      ([all(word in row for word in ('"mono_rule_in_copy"', '"mono_own_lines"', '"mono_copied_lines"', '"mono_line"')) for row in (_daily.ROW_SWAP, _daily.ROW_LANDING, _daily.ROW_TYPED)],
-      all(words in _daily.ROW_SWAP for words in ("they count only when it is true", "a number with only `tabular-nums` is no such line", "never in both", "An API key, a code sample")), "apart" in _daily.MONO_LINE[False] and "mono_copied_lines is 0" in _daily.MONO_LINE[True]),
+      all(words in _daily.ROW_SWAP for words in ("they count only when it is true", "a number with only `tabular-nums` is no such line", "never in both", "An API key, a code sample")), "apart" in _daily.mono_line("f6b44029d")),
      ([True, False, False], True, True))
 case("daily: figure_fixes_in_copy still reads the nine figure fixes through fixes_in_copy", (_daily.figure_fixes_in_copy("906492b13"), _daily.figure_fixes_in_copy("906492b13~1"), _daily.fixes_in_copy("906492b13", ()), _daily.fixes_in_copy(None, ("906492b13",))), (True, False, True, None))
 _asks_now = {ask["id"]: ask for ask in json.loads((HERE / "asks.json").read_text())["asks"]}
