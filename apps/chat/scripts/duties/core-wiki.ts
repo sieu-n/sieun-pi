@@ -260,7 +260,7 @@ export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], pl
       path: one.path, title: one.title ?? before?.title ?? null,
       writer, writer_raw: one.writer_raw ?? one.writer ?? before?.writer_raw ?? null,
       last_change: one.last_change ?? before?.last_change ?? null, verdict: leftover ? "leftover" : "current", kind: coveredBy ? BESIDE_KIND : one.kind ?? "", why: one.why ?? "",
-      move_to: coveredBy ? { where: SUPERSEDE_TO, path: coveredBy } : leftover ? one.move_to ?? null : null, cause_hint: leftover ? one.cause_hint ?? null : null, read_at: readAt,
+      move_to: coveredBy ? { where: SUPERSEDE_TO, path: coveredBy } : leftover ? one.move_to ?? null : null, cause_hint: leftover || one.leftover_part?.trim() ? one.cause_hint ?? null : null, read_at: readAt,
       first_seen_leftover: leftover ? (wasLeftover ? before!.first_seen_leftover : at) : null,
       told_at: leftover && wasLeftover ? before!.told_at ?? null : null,
       leftover_part: leftover ? null : one.leftover_part?.trim() || null,

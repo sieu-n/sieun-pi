@@ -13,7 +13,7 @@ import { after, test } from "node:test";
 import { runAreaReview } from "../../scripts/duties/area-review.ts";
 import { jobDefaultModel } from "../../scripts/duties/job-models.ts";
 import { agentPattern } from "../../scripts/duties/agent-boards.ts";
-import { fileOnDisk, factsOpen, type LeftoverFile, leftoverReview, readLeftoverParts, leftoversKept, livePaths, movedOutReview, readLeftoverFiles, readLeftovers, type LeftoverRow } from "../../scripts/duties/wiki-leftovers.ts";
+import { fileOnDisk, factsOpen, firstWriter, type LeftoverFile, leftoverReview, readLeftoverParts, leftoversKept, livePaths, movedOutReview, MOVES_SINCE, readLeftoverFiles, readLeftovers, type LeftoverRow } from "../../scripts/duties/wiki-leftovers.ts";
 import { parseRed } from "../../web/src/lib/api/shared/duty.ts";
 import { SAME_BYTES } from "../../scripts/duties/wiki-leftovers.ts";
 
@@ -44,7 +44,7 @@ const live = new Set(["apps/api-portal/api-landing-survey.html", "apps/api-porta
   "apps/api-portal/old-session-report.html", "apps/api-portal/nobodys.html", "apps/api-portal/assets/ranking.txt", "apps/api-portal/reliability.html"]);
 
 type Source = { rows: () => LeftoverRow[]; live: () => Promise<Set<string> | undefined>; files?: () => LeftoverFile[]; fileStands?: (path: string) => boolean;
-  moved?: (server: string, rows: readonly LeftoverRow[]) => ReturnType<typeof movedOutReview> };
+  moved?: (server: string, rows: readonly LeftoverRow[], handedNow?: ReadonlySet<string>) => ReturnType<typeof movedOutReview> };
 const review = (agent: string, source: Source = { rows: () => rows, live: async () => live }) => runAreaReview({
   agent, db: join(dir, "chat.sqlite"), agentsDir: join(dir, "agents"), ledger: join(dir, "none.json"), now: NOW, ownChecks: {},
   agentModel: async () => jobDefaultModel(), jobStarts: async () => ({ jobs: [] }), leftovers: source,
@@ -55,9 +55,10 @@ test("an agent with leftover pages reads them in its next review: a red item in 
   assert.equal(out.metrics.wiki_leftovers, 5, "its own pages and the ones old sessions wrote in its folder; the unassigned row is d13's");
   const pages = out.flagged.filter(flag => flag.kind === "wiki_leftover").map(flag => flag.excerpt);
   assert.equal(pages.length, 5);
-  assert.match(pages[3]!, /\(unknown wrote it in a folder you own\)\. Move it to archive\/apps\/api-portal\/assets\/ranking\.txt\.$/, "a data file takes the same move call as a page");
-  assert.match(pages[4]!, /\(you wrote it\)\. Move it to agents\/api-portal\/notes\/reliability\.html\.$/, "a writer folder is no fold");
-  assert.match(pages[0]!, /^apps\/api-portal\/api-landing-survey\.html: a survey .* \(you wrote it\)\. Move it to agents\/api-portal\/notes\/api-landing-survey\.html\.$/);
+  assert.match(pages[3]!, /\(unknown wrote it in a folder you own\)\. Move it to archive\/apps\/api-portal\/assets\/ranking\.txt\. /, "a data file takes the same move call as a page");
+  assert.match(pages[3]!, / You did not write it, so find the rule for apps\/api-portal\/assets\/, a folder you own, in your brief, memory or skill that let it land there, or add one, and fix it; say in your report when no line of yours could stop it\.$/);
+  assert.match(pages[4]!, /\(you wrote it\)\. Move it to agents\/api-portal\/notes\/reliability\.html\. Then find the line /, "a writer folder is no fold");
+  assert.match(pages[0]!, /^apps\/api-portal\/api-landing-survey\.html: a survey .* \(you wrote it\)\. Move it to agents\/api-portal\/notes\/api-landing-survey\.html\. Then find the line in your brief, memory or skill that made you write it in the core wiki and fix it, so your next job keeps such text in your own folder agents\/api-portal\/\.$/);
   assert.match(pages[2]!, /^apps\/api-portal\/old-session-report\.html: a job report \(agent wrote it in a folder you own\)\. Move it to /);
   assert.match(pages[1]!, /Fold what is still true into apps\/api-portal\/architecture\.html, then move it to agents\/api-portal\/notes\/architecture-questions\.html\./);
   assert.match(out.flagged.find(flag => flag.kind === "area_review")!.excerpt, /Tidy your core wiki pages: .*POST \/wiki\/api\/agent\/move .*fix it, so your next job/);
@@ -158,11 +159,11 @@ test("a leftover with facts to keep says to put them on their page first, and st
   const standing = leftoverReview(agent, [row], new Map([[row.path, before]]));
   assert.equal(standing.metrics.wiki_leftovers, 1);
   const item = standing.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt;
-  assert.match(item, /Put on domains\/devops\/komodo\/containers\.html first each of these facts that a reader of that page would miss, starting the page when it does not exist, and drop the rest with one line why in your report: crawler-v3 runs on us-metal01; meilisearch runs on us-metal02\. Then move the rest to agents\/devops-guy\/notes\/docker-map\.html\.$/);
+  assert.match(item, /Put on domains\/devops\/komodo\/containers\.html first each of these facts that a reader of that page would miss, starting the page when it does not exist, and drop the rest with one line why in your report: crawler-v3 runs on us-metal01; meilisearch runs on us-metal02\. Then move the rest to agents\/devops-guy\/notes\/docker-map\.html\. Then find the line /);
   assert.match(standing.tidyLines, /When an item names facts to keep, put on the page it names each fact a reader of that page would miss, drop the rest with one line why, then move the rest of the page; the item stays on your list until that page changes, or until your report answers it "none kept" with the reason\./);
   const moved = leftoverReview(agent, [row], new Map([["domains/devops/komodo/containers.html", before]]));
   assert.equal(moved.metrics.wiki_leftovers, 1, "moved whole, its facts still wait: the page named for them has not changed since the row was told");
-  assert.match(moved.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt, /already left the core wiki, so these facts are all that is left to do\.$/);
+  assert.match(moved.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt, /already left the core wiki\. Then find the line in your brief, memory or skill that made you write it in the core wiki and fix it/);
   const held = leftoverReview(agent, [row], new Map([["domains/devops/komodo/containers.html", after]]));
   assert.equal(held.metrics.wiki_leftovers, 0, "the page named for the facts changed after the row was told");
   assert.equal(factsOpen(row, new Set(["domains/devops/komodo/containers.html"])), true, "a set of paths knows no change time, so the facts stay open");
@@ -183,7 +184,8 @@ test("a current page's leftover part reaches its mover's review as its own item,
   assert.match(out.flagged.find(flag => flag.kind === "wiki_tidy")!.excerpt, /^1 core wiki part you wrote or own is a leftover/);
   assert.equal(out.flagged.find(flag => flag.kind === "wiki_leftover_part")!.excerpt,
     'apps/admin/index.html is current, but its part "Review of 11-30" is a leftover (one day\'s review). Cut that part from the page in place, and keep what of it a reader of the page would miss. ' +
-    'Cut every other part of the same kind on the page too, such as session-log links, commit rows, and dated or live counts, not only the quoted span.');
+    'Cut every other part of the same kind on the page too, such as session-log links, commit rows, and dated or live counts, not only the quoted span. ' +
+    "You did not write this page, so find the rule for apps/admin/, a folder you own, in your brief, memory or skill that let such a part land there, or add one, and fix it; say in your report when no line of yours could stop it.");
   assert.match(out.tidyLines, /POST \/wiki\/api\/agent\/move \{path, to, author: "crm-developer-vp"\}/);
   assert.deepEqual(leftoverReview(agent, [], new Map(), [], () => true, parts).flagged, [], "a part whose page left the core wiki is no item");
   assert.deepEqual(leftoverReview({ id: "ag_vent", slug: "vent" }, [], undefined, [], () => true, parts).flagged, [], "another agent's part is no item");
@@ -192,7 +194,7 @@ test("a current page's leftover part reaches its mover's review as its own item,
 test("an index page's notes target takes its folder's name", () => {
   const out = leftoverReview({ id: "ag_crawler-guy", slug: "crawler-guy" }, [{ path: "apps/crawler-v3/replay/evidence/index.html", writer: "agent", mover: "crawler-guy", why: "a study" }],
     new Map([["apps/crawler-v3/replay/evidence/index.html", 0]]));
-  assert.match(out.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt, /Move it to agents\/crawler-guy\/notes\/evidence\.html\.$/);
+  assert.match(out.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt, /Move it to agents\/crawler-guy\/notes\/evidence\.html\. You did not write it/);
 });
 
 test("a leftover file whose target holds the same bytes gets its own item that says to delete it, not move it (c283)", () => {
@@ -211,22 +213,32 @@ test("a leftover file whose target holds the same bytes gets its own item that s
   assert.match(out.tidyLines, /asks for that delete instead of a move, .*point each at the kept copy first and delete again\./);
 });
 
-test("a page the agent wrote that moved out since its last review, in any job, comes back once as a cause-only item (c283)", async () => {
+test("every page the agent wrote that moved out since 12-04 gets one cause item until a run asks it, and files others wrote in its folder one per folder (12-06)", async () => {
+  // On 12-06 agent factory had no item for railway-breach.html, moved before its last review, and Crawler guy read "You wrote" for 50 files
+  // whose writer is unknown, since the first revision read was its own move.
   const H = 3_600_000;
   const last = NOW - 24 * H;
   const move = (path: string, to: string, at: number) => ({ path, ts: new Date(at).toISOString(), summary: `moved to ${to}`, author: "agent" });
-  const feed = { changes: [
+  const changes = [
+    move("domains/devops/env-and-secrets/railway-breach.html", "agents/api-portal/notes/railway-breach.html", MOVES_SINCE + H),
     move("apps/api-portal/moved-yesterday.html", "agents/api-portal/notes/moved-yesterday.html", last + H),
-    move("apps/api-portal/handed.html", "agents/api-portal/notes/handed.html", last + 2 * H),
+    move("apps/api-portal/asked.html", "agents/api-portal/notes/asked.html", last + 2 * H),
     move("apps/api-portal/merged-away.html", "agents/knowledge-manager/notes/merged-away.html", last + 3 * H),
-    move("apps/api-portal/old-session-report.html", "agents/api-portal/notes/old-session-report.html", last + 4 * H),
-    move("apps/api-portal/vents.html", "agents/vent/notes/vents.html", last + 5 * H),
-    move("apps/api-portal/built-proposal.html", "archive/apps/api-portal/built-proposal.html", last + 6 * H),
-    { path: "apps/api-portal/architecture.html", ts: new Date(last + 7 * H).toISOString(), summary: "an edit", author: "api-portal" },
-  ] };
-  const firsts: Record<string, string> = { "apps/api-portal/merged-away.html": "api-portal (6fad56ba:283916)", "apps/api-portal/vents.html": "vent (230bbdbf:63920)" };
+    move("apps/api-portal/assets/a.svg", "agents/api-portal/notes/assets/a.svg", last + 4 * H),
+    move("apps/api-portal/assets/b.png", "agents/api-portal/notes/assets/b.png", last + 5 * H),
+    move("apps/api-portal/vents.html", "agents/vent/notes/vents.html", last + 6 * H),
+    move("apps/api-portal/standing.html", "agents/api-portal/notes/standing.html", last + 7 * H),
+    move("apps/api-portal/built-proposal.html", "archive/apps/api-portal/built-proposal.html", last + 8 * H),
+    { path: "apps/api-portal/architecture.html", ts: new Date(last + 9 * H).toISOString(), summary: "an edit", author: "api-portal" },
+  ];
+  const history: Record<string, { version: number; author: string; summary?: string }[]> = {
+    "domains/devops/env-and-secrets/railway-breach.html": [{ version: 2, author: "agent-factory (core wiki first audit)", summary: "moved to agents/api-portal/notes/railway-breach.html" }, { version: 1, author: "api-portal (72ba1ed2:289333)", summary: "fold three pages" }],
+    "apps/api-portal/merged-away.html": [{ version: 2, author: "agent", summary: "moved to agents/knowledge-manager/notes/merged-away.html" }, { version: 1, author: "api-portal (6fad56ba:283916)" }],
+    "apps/api-portal/assets/b.png": [{ version: 1, author: "api-portal", summary: "moved to agents/api-portal/notes/assets/b.png" }],
+    "apps/api-portal/vents.html": [{ version: 1, author: "vent (230bbdbf:63920)" }],
+  };
   const asked: string[] = [];
-  const get = (async (url: string) => {
+  const getFor = (feed: { changes: unknown[] }) => (async (url: string) => {
     const at = new URL(String(url));
     if (at.pathname.endsWith("/changes")) {
       asked.push(`changes ${at.searchParams.get("path")} ${at.searchParams.get("since")}`);
@@ -234,33 +246,88 @@ test("a page the agent wrote that moved out since its last review, in any job, c
     }
     const path = at.searchParams.get("path")!;
     asked.push(`history ${path}`);
-    return new Response(JSON.stringify({ revisions: [{ version: 2, author: "agent" }, { version: 1, author: firsts[path] ?? "prime" }] }));
+    return new Response(JSON.stringify({ revisions: history[path] ?? [{ version: 1, author: "prime" }] }));
   }) as unknown as typeof fetch;
-  const outputs: Record<string, unknown> = { yesterday: { flagged: [{ kind: "wiki_leftover", sig: "ag_api-portal:leftover:apps/api-portal/handed.html" }] } };
-  const source = { lastRuns: [{ at: last - 24 * H }, { at: last, detail: "yesterday" }], read: (file: string) => outputs[file], get };
-  // The leftovers file still has one moved row; d13's merge dropped merged-away.html before this review read the file.
-  const out = await movedOutReview({ id: "ag_api-portal", slug: "api-portal" }, "http://127.0.0.1:1", rows, NOW, source);
-  assert.equal(out.metrics.wiki_moved_causes, 2);
-  assert.deepEqual(out.flagged.map(flag => flag.sig), ["ag_api-portal:moved_cause:apps/api-portal/moved-yesterday.html", "ag_api-portal:moved_cause:apps/api-portal/merged-away.html"]);
+  const outputs: Record<string, unknown> = { yesterday: { flagged: [{ kind: "wiki_moved_cause", sig: "ag_api-portal:moved_cause:apps/api-portal/asked.html" },
+    { kind: "wiki_leftover", sig: "ag_api-portal:leftover:apps/api-portal/moved-yesterday.html" }] } };
+  const all: LeftoverRow[] = [...rows.map(row => row.path === "apps/api-portal/moved-yesterday.html" ? { ...row, cause_hint: "it was published straight into apps/" } : row),
+    { path: "apps/api-portal/asked.html", writer: "api-portal" }, { path: "apps/api-portal/assets/a.svg", writer: "unknown", mover: "api-portal" }];
+  const source = { lastRuns: [{ at: last - 24 * H }, { at: last, detail: "yesterday" }], read: (file: string) => outputs[file], get: getFor({ changes }), handedNow: new Set(["apps/api-portal/standing.html"]) };
+  const out = await movedOutReview({ id: "ag_api-portal", slug: "api-portal" }, "http://127.0.0.1:1", all, NOW, source);
+  assert.deepEqual(out.flagged.map(flag => flag.sig), ["ag_api-portal:moved_cause:domains/devops/env-and-secrets/railway-breach.html", "ag_api-portal:moved_cause:apps/api-portal/moved-yesterday.html",
+    "ag_api-portal:moved_cause:apps/api-portal/merged-away.html", "ag_api-portal:moved_folders"]);
+  assert.equal(out.metrics.wiki_moved_causes, 4);
   assert.ok(out.flagged.every(flag => flag.kind === "wiki_moved_cause" && flag.color === "red"), "red, so the cause reaches the duty job's brief");
-  assert.equal(out.flagged[0]!.excerpt, "You wrote apps/api-portal/moved-yesterday.html in the core wiki, and it moved to agents/api-portal/notes/moved-yesterday.html on 2026-12-04, " +
+  assert.equal(out.flagged[1]!.excerpt, "You wrote apps/api-portal/moved-yesterday.html in the core wiki, and it moved to agents/api-portal/notes/moved-yesterday.html on 2026-12-04, " +
     "so nothing is left to move. Find the line in your brief, memory or skill that made you write it there and fix it, so your next job puts such a page in your own folder agents/api-portal/. " +
-    "Agent factory's audit said: a study");
-  assert.ok(asked.includes(`changes apps/ ${new Date(last).toISOString()}`), "the feed is read from the last review run on");
-  assert.deepEqual(asked.filter(line => line.startsWith("history")).sort(), ["history apps/api-portal/merged-away.html", "history apps/api-portal/vents.html"],
-    "a page with a row takes its writer from the row, a handed page and a move to archive/ are not asked");
-  const vent = await movedOutReview({ id: "ag_vent", slug: "vent" }, "http://127.0.0.1:1", rows, NOW, source);
+    "Agent factory's audit found: it was published straight into apps/ Agent factory's audit said: a study");
+  assert.equal(out.flagged[3]!.excerpt, "2 files in a folder you own, apps/api-portal/assets/, moved to agents/api-portal/ since 2026-12-04, and you did not write them. " +
+    "Find the rule for apps/api-portal/assets/ in your brief, memory or skill that let them land there, or add one, and fix it, so the next writer keeps such files in its own folder; " +
+    "say in your report when no line of yours could stop it. Written by a session that named no agent.");
+  assert.ok(out.flagged.every(flag => !/^You wrote apps\/api-portal\/assets\//.test(flag.excerpt)), "a file whose only revision is its move is no file the agent wrote");
+  assert.ok(asked.includes(`changes apps/ ${new Date(MOVES_SINCE).toISOString()}`), "the feed is read from 12-04 on, not from the last review run");
+  assert.ok(!asked.includes("history apps/api-portal/assets/a.svg"), "a moved file takes its writer from d13's file row");
+  assert.ok(!asked.includes("history apps/api-portal/standing.html"), "a page this run hands as a wiki_leftover is left out");
+
+  // A run that handed these items asked them, so the next review hands none until a new file lands in the folder.
+  outputs.today = out;
+  const next = { ...source, lastRuns: [...source.lastRuns, { at: NOW, detail: "today" }] };
+  assert.deepEqual(await movedOutReview({ id: "ag_api-portal", slug: "api-portal" }, "http://127.0.0.1:1", all, NOW + H, next), { metrics: {}, flagged: [] });
+  const later = await movedOutReview({ id: "ag_api-portal", slug: "api-portal" }, "http://127.0.0.1:1", all, NOW + H,
+    { ...next, get: getFor({ changes: [...changes, move("apps/api-portal/assets/c.png", "agents/api-portal/notes/assets/c.png", NOW + 0.5 * H)] }) });
+  assert.equal(later.flagged.length, 1);
+  assert.match(later.flagged[0]!.excerpt, /^A file in a folder you own, apps\/api-portal\/assets\/, moved to agents\/api-portal\/notes\/assets\/c\.png on 2026-12-05, and you did not write it\. /);
+  const spread = await movedOutReview({ id: "ag_api-portal", slug: "api-portal" }, "http://127.0.0.1:1", all, NOW, { ...source, get: getFor({ changes: [...changes, move("apps/api-portal/data/d.csv", "agents/api-portal/notes/data/d.csv", NOW - 0.5 * H)] }) });
+  assert.match(spread.flagged.at(-1)!.excerpt, /^3 files in 2 folders you own moved to agents\/api-portal\/ since 2026-12-04, and you did not write them\. Find the rule for each folder .* Folders: apps\/api-portal\/assets\/ 2, apps\/api-portal\/data\/ 1\. Written by/);
+
+  // With a full run list, a move before the oldest kept run was asked by a run that fell off.
+  asked.length = 0;
+  const full = Array.from({ length: 20 }, (_, i) => ({ at: NOW - i * H }));
+  await movedOutReview({ id: "ag_api-portal", slug: "api-portal" }, "http://127.0.0.1:1", all, NOW + H, { ...source, lastRuns: full });
+  assert.ok(asked.includes(`changes apps/ ${new Date(NOW - 19 * H).toISOString()}`));
+
+  const vent = await movedOutReview({ id: "ag_vent", slug: "vent" }, "http://127.0.0.1:1", all, NOW, source);
   assert.deepEqual(vent.flagged.map(flag => flag.sig), ["ag_vent:moved_cause:apps/api-portal/vents.html"]);
-  const none = await movedOutReview({ id: "ag_devops-guy", slug: "devops-guy" }, "http://127.0.0.1:1", rows, NOW, source);
-  assert.deepEqual([none.metrics, none.flagged], [{}, []], "an agent that wrote none of the moved pages reads nothing");
-  const down = await movedOutReview({ id: "ag_api-portal", slug: "api-portal" }, "http://127.0.0.1:1", rows, NOW, { ...source, get: (async () => new Response("", { status: 502 })) as unknown as typeof fetch });
+  const none = await movedOutReview({ id: "ag_devops-guy", slug: "devops-guy" }, "http://127.0.0.1:1", all, NOW, source);
+  assert.deepEqual([none.metrics, none.flagged], [{}, []], "an agent that wrote none of the moved pages and owns none of their folders reads nothing");
+  const down = await movedOutReview({ id: "ag_api-portal", slug: "api-portal" }, "http://127.0.0.1:1", all, NOW, { ...source, get: (async () => new Response("", { status: 502 })) as unknown as typeof fetch });
   assert.ok(!("wiki_moved_causes" in down.metrics));
   assert.match(down.flagged[0]!.excerpt, /changes feed did not answer/);
-  const wired = await review("ag_api-portal", { rows: () => rows, live: async () => live, moved: (at: string, all: readonly LeftoverRow[]) => movedOutReview({ id: "ag_api-portal", slug: "api-portal" }, at, all, NOW, source) });
-  assert.equal(wired.metrics.wiki_moved_causes, 2);
+
+  let got: { rows: readonly LeftoverRow[]; handedNow?: ReadonlySet<string> } | undefined;
+  const wired = await review("ag_api-portal", { rows: () => rows, live: async () => live, files: () => [{ path: "apps/api-portal/assets/a.svg", writer: "unknown", mover: "api-portal" }], fileStands: () => false,
+    moved: (at: string, seen: readonly LeftoverRow[], handedNow?: ReadonlySet<string>) => { got = { rows: seen, handedNow }; return movedOutReview({ id: "ag_api-portal", slug: "api-portal" }, at, all, NOW, { ...source, handedNow: new Set([...source.handedNow, ...handedNow ?? []]) }); } });
+  assert.equal(got!.rows.find(row => row.path === "apps/api-portal/assets/a.svg")?.writer, "unknown", "the review passes d13's file rows for their writers");
+  assert.ok(got!.handedNow!.has("apps/api-portal/api-landing-survey.html"), "and the pages it hands as wiki_leftover items");
+  assert.equal(wired.metrics.wiki_moved_causes, 4);
   assert.equal(wired.metrics.wiki_leftovers, 5, "the moved pages do not count in wiki_leftovers");
   assert.equal(wired.lights.length, 1, "it moves no light (c133)");
-  assert.deepEqual(parseRed(wired)!.rows.map(row => row.kind), ["wiki_tidy", "wiki_moved_cause", "wiki_moved_cause"]);
+  assert.deepEqual([parseRed(wired)!.rows.map(row => row.kind), parseRed(wired)!.more], [["wiki_tidy", "wiki_moved_cause", "wiki_moved_cause"], 2]);
+});
+
+test("firstWriter skips a move's revision, so a file whose only revision is its move has no writer (12-06)", async () => {
+  const get = (revisions: unknown[]) => (async () => new Response(JSON.stringify({ revisions }))) as unknown as typeof fetch;
+  assert.equal(await firstWriter("http://127.0.0.1:1", "apps/x.svg", get([{ version: 1, author: "knowledge-manager-make-llm-wiki-info-and", summary: "moved to agents/knowledge-manager-make-llm-wiki-info-and/notes/x.svg" }])), undefined);
+  assert.equal(await firstWriter("http://127.0.0.1:1", "apps/x.html", get([{ version: 3, author: "vent (a:1)", summary: "an edit" }, { version: 1, author: "api-portal", summary: "moved from agents/api-portal/x.html" },
+    { version: 2, author: "seo (b:2)", summary: "first text" }])), "seo");
+});
+
+test("a page or part item ends with the cause step and the audit's cause_hint, for the writer its own line and for an owner its folder rule (12-06)", () => {
+  const live = new Map([["domains/devops/sw-factory/design/index.html", 0], ["projects/contact-engine-cascade/index.html", 0], ["apps/crawler-v3/sources.html", 0]]);
+  // Knowledge manager's audit page had already left; its facts were all its item asked for.
+  const gone = leftoverReview({ id: "ag_km", slug: "km" }, [{ path: "apps/crawler-v3/fallback-audit-c165.html", writer: "km", mover: "km", told_at: null, read_at: null,
+    cause_hint: "Knowledge manager's first revision published the audit straight into apps/crawler-v3.", keep_facts: { facts: ["a fact"], page: "apps/crawler-v3/missing.html" } }], live);
+  assert.match(gone.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt,
+    /The page already left the core wiki\. Then find the line in your brief, memory or skill that made you write it in the core wiki and fix it, so your next job keeps such text in your own folder agents\/km\/\. Agent factory's audit found: Knowledge manager's first revision published the audit straight into apps\/crawler-v3\.$/);
+  // Contact finder's brief line was the cause, and another session wrote the page.
+  const owned = leftoverReview({ id: "ag_cf", slug: "cf" }, [{ path: "projects/contact-engine-cascade/index.html", writer: "agent", mover: "cf", cause_hint: "Contact finder's brief says to keep this index current." }], live);
+  assert.match(owned.flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt,
+    /You did not write it, so find the rule for projects\/contact-engine-cascade\/, a folder you own, in your brief, memory or skill .* Agent factory's audit found: Contact finder's brief says to keep this index current\.$/);
+  // Agent factory cut 21 dated parts and kept the memory entries that asked for them.
+  const parts = [{ path: "domains/devops/sw-factory/design/index.html", leftover_part: "Numbers measured 11-23", writer: "af", mover: "af", cause_hint: "A memory entry asks for the 11-23 counts." }];
+  const part = leftoverReview({ id: "ag_af", slug: "af" }, [], live, [], () => true, parts);
+  assert.match(part.flagged.find(flag => flag.kind === "wiki_leftover_part")!.excerpt,
+    /not only the quoted span\. Then find the line in your brief, memory or skill that made you write this part on the page and fix it, so your next job keeps such text in your own folder agents\/af\/; when the page's history shows another writer added the part, name it in your report\. Agent factory's audit found: A memory entry asks for the 11-23 counts\.$/);
 });
 
 test("a leftover part with facts to keep names them and their page in its item (c283)", () => {
@@ -268,7 +335,7 @@ test("a leftover part with facts to keep names them and their page in its item (
     keep_facts: { facts: ["a find splits words on spaces", "a quoted phrase matches as one"], page: "apps/crawler-v3/find-text-query.html" } }];
   const out = leftoverReview({ id: "ag_crawler-guy", slug: "crawler-guy" }, [], new Map([["experiments/f/index.html", 0]]), [], () => true, parts);
   assert.match(out.flagged.find(flag => flag.kind === "wiki_leftover_part")!.excerpt,
-    /First put on apps\/crawler-v3\/find-text-query\.html each of these facts from it that a reader of that page would miss, starting the page when it does not exist: a find splits words on spaces; a quoted phrase matches as one\.$/);
+    /First put on apps\/crawler-v3\/find-text-query\.html each of these facts from it that a reader of that page would miss, starting the page when it does not exist: a find splits words on spaces; a quoted phrase matches as one\. You did not write this page/);
 });
 
 test("a part or a fact to keep whose page changed after d13 read it is not handed, and the review counts it (12-06)", () => {

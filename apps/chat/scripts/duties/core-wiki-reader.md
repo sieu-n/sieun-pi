@@ -99,6 +99,8 @@ Writers such as "agent", "prime", "codex", "unknown" or a job name are no sw fac
 
 For each leftover, write `cause_hint`: one sentence with evidence of why it sits in the core wiki. Look at the history summaries and the page text. Examples: a revision summary says it was moved from the agent's folder into the app folder; the page names a duty or a board step that asked for it; the writer published it straight into apps/ from a job; nothing in the history says.
 
+For a current page with a leftover part, write `cause_hint` the same way about the part: which revision added it and who wrote that revision, and the brief, memory, skill or duty line that asked for it when the page, a summary or a search names one. The mover's review ends the part's item with this sentence and asks the mover to fix that line.
+
 ## Output
 
 Write a JSON file at `<round>/rows/<id>.json`:
@@ -120,6 +122,6 @@ Write a JSON file at `<round>/rows/<id>.json`:
 
 Name a leftover's target only in `move_to`, never in `why`: on 12-05 a row's why said archive/ while its move_to said the writer's notes, and the item named both. A page whose own why keeps some sections current is a current page with a `leftover_part`, never a leftover.
 
-For a leftover, `verdict` is "leftover", `move_to` is `{"where": "writer folder | archive | fold into", "path": "<target path>"}`, `cause_hint` is one sentence, `mover` is an agent slug or empty, and `keep_facts` is `{"facts": [...], "page": "<path>", "section": "<heading>" or null}` or null, as "Facts that still hold" says. `covered_by` is a page path or null, as "New pages beside an older page" says. A current page with a leftover part sets `leftover_part` and `mover` the same way. Write one row for every page and every data file in your chunk, none skipped. Never guess a writer: keep the chunk file's value, or "unknown".
+For a leftover, `verdict` is "leftover", `move_to` is `{"where": "writer folder | archive | fold into", "path": "<target path>"}`, `cause_hint` is one sentence, `mover` is an agent slug or empty, and `keep_facts` is `{"facts": [...], "page": "<path>", "section": "<heading>" or null}` or null, as "Facts that still hold" says. `covered_by` is a page path or null, as "New pages beside an older page" says. A current page with a leftover part sets `leftover_part`, `mover` and `cause_hint` the same way. Write one row for every page and every data file in your chunk, none skipped. Never guess a writer: keep the chunk file's value, or "unknown".
 
 Then send your parent one short message with `await agent_message.send(..., receiver_role="parent")`: the rows file path, how many rows, how many leftovers, and any page you could not read.

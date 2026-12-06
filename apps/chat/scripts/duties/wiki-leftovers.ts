@@ -10,8 +10,8 @@
  * the page's folder, else "unassigned", which d13's own job moves: most leftovers came from old sessions that named no agent, and the owner
  * asked for each agent to tidy "their relevant wiki files". The review of an agent gets the rows it moves whose page still stands in the core wiki, read once from the wiki's find route
  * (`livePaths`), so a page the agent moved yesterday drops off before d13's next pass. An agent with no such row reads nothing extra.
- * A page the agent wrote that moved out of the core wiki since its last review, by any job, comes back once as an item that asks only for
- * the line that made it write there (`movedOutReview`).
+ * A page the agent wrote that moved out of the core wiki since 12-04, by any job, comes back once as an item that asks only for the line
+ * that made it write there, and the files others wrote in folders it owns come back in one item that asks for each folder's rule (`movedOutReview`).
  * Knowledge manager's d3 "Wiki tidiness" acts only on a row the writer left in place for a day, so the two never move one page.
  */
 import { existsSync, readFileSync } from "node:fs";
@@ -29,7 +29,7 @@ export const factsPlace = (keep: KeepFacts): string =>
   keep.section?.trim() ? ` under its section "${keep.section.trim()}"` : keep.section_cut ? ` (not in the section d13 first named: ${keep.section_cut})` : "";
 export interface LeftoverRow {
   path: string; writer: string; mover?: string; why?: string; move_to?: { where?: string; path?: string } | null; verdict?: string;
-  keep_facts?: KeepFacts | null; told_at?: string | null;
+  keep_facts?: KeepFacts | null; told_at?: string | null; cause_hint?: string | null;
   /** When d13's reader read the page, which is when its round was planned (core-wiki.ts `mergeRound`). */
   read_at?: string | null;
 }
@@ -74,12 +74,16 @@ export function readLeftovers(file = leftoversFile()): LeftoverRow[] {
 }
 
 /** d13's leftover non-page files (core-wiki.ts `judgeFiles`): an image, a .jsonl or a script under a core folder that no current page names. */
-export interface LeftoverFile { path: string; mover?: string; bytes?: number; move_to?: { where?: string; path?: string } | null }
+export interface LeftoverFile { path: string; writer?: string; mover?: string; bytes?: number; move_to?: { where?: string; path?: string } | null }
 /** A file row's move_to `where` when its target already holds a file with the same bytes, read on disk: the core copy is deleted, since a move answers 409. */
 export const SAME_BYTES = "delete, the target holds the same bytes";
 
 /** A current page with a part a reader judged a leftover, such as a dated review or one day's numbers (core-wiki.ts `leftover_part`). */
-export interface LeftoverPart { path: string; leftover_part: string; mover?: string; why?: string; keep_facts?: KeepFacts | null; read_at?: string | null }
+export interface LeftoverPart {
+  path: string; leftover_part: string; mover?: string; why?: string; keep_facts?: KeepFacts | null; read_at?: string | null;
+  /** The page's first writer, which d13 names a row by, and the reader's sentence on what put the part there (core-wiki-reader.md). */
+  writer?: string; cause_hint?: string | null;
+}
 
 /**
  * The current pages with a leftover part, from the file's `parts` list, or none when it is missing. Until 12-05 no review read the list:
@@ -151,7 +155,9 @@ function stepOf(row: LeftoverRow, slug: string, live: LiveCore | undefined): str
   // A reader lists every fact it found on no current page, also code facts the page named in passing, so the mover decides which to keep.
   const facts = keep ? `Put on ${keep.page}${factsPlace(keep)} first each of these facts that a reader of that page would miss, starting the page when it does not exist, ` +
     `and drop the rest with one line why in your report: ${keep.facts.join("; ")}. ` : "";
-  if (keep && live && !live.has(row.path)) return `${facts}The page already left the core wiki, so these facts are all that is left to do.`;
+  // The cause step follows this text in the item (`causeStep`): on 12-06 knowledge manager's item for apps/crawler-v3/fallback-audit-c165.html
+  // ended here with "these facts are all that is left to do", and no item asked what made it publish the audit in apps/crawler-v3.
+  if (keep && live && !live.has(row.path)) return `${facts}The page already left the core wiki.`;
   // An index page takes its folder's name, so it never lands on the notes folder's own index (Crawler guy's evidence/index.html, 12-05).
   const parts = row.path.split("/");
   const own = `agents/${slug}/notes/${parts.at(-1) === "index.html" && parts.length > 2 ? `${parts.at(-2)}.html` : parts.at(-1)}`;
@@ -180,7 +186,7 @@ export const TIDY_LINES = (slug: string): string =>
   ` Tidy your core wiki pages: read each wiki_leftover page, move a one-off study, survey, answer or report to your own folder agents/${slug}/ ` +
   `with POST /wiki/api/agent/move {path, to, author: "${slug}"}, which moves a data file too (a page's old path keeps a redirect, and a data file's links are repointed), and fold what is still true into the current page of that app or domain. ` +
   `For a page you wrote, find the line in your brief, memory or skill that made you write it in the core wiki and fix it, so your next job puts such a page in your own folder. ` +
-  `A page another session wrote in a folder you own has no such line of yours: move it and say so in your report. ` +
+  `For a page another session wrote in a folder you own, find the rule for that folder in your brief, memory or skill that let it land there, or add one, as its item says. ` +
   `When an item names facts to keep, put on the page it names each fact a reader of that page would miss, drop the rest with one line why, then move the rest of the page; ` +
   `the item stays on your list until that page changes, or until your report answers it "none kept" with the reason. ` +
   // On 12-06 API portal parked 16 images its notes already held in notes/dupes/, since the delete then refused binary files.
@@ -189,6 +195,26 @@ export const TIDY_LINES = (slug: string): string =>
 
 /** Whether the agent moves the row: its mover, or for a row from before the mover field, its writer. */
 export const movedBy = (row: LeftoverRow, agent: { id: string; slug: string }): boolean => [agent.slug, agent.id].includes(row.mover ?? row.writer);
+
+/** Whether the agent wrote a row's page, by the writer d13 or the page's first revision names. */
+const wroteIt = (writer: string | undefined, agent: { id: string; slug: string }): boolean => !!writer && [agent.slug, agent.id].includes(writer);
+
+/**
+ * The step that ends an item on a page or part the agent tidies: find and fix the line that put it in the core wiki, with the reader's
+ * `cause_hint`. For a page the agent wrote, the line is in its own brief, memory or skill. For one another session or an unknown writer put
+ * in a folder the agent owns, it is that folder's rule. On 12-06 contact finder's brief still told it to keep projects/contact-engine-cascade/
+ * current, the line its row's cause_hint named, and no item asked, since another session wrote the page; agent factory cut 21 dated parts
+ * and kept the 2 memory entries that asked for such counts, since a part's item asked only for the cut.
+ */
+export function causeStep(agent: { id: string; slug: string }, writer: string | undefined, path: string, hint: string | null | undefined, what: "page" | "part"): string {
+  const found = hint?.trim() ? ` Agent factory's audit found: ${hint.trim().replace(/\.$/, "").slice(0, 300)}.` : "";
+  if (wroteIt(writer, agent)) {
+    return ` Then find the line in your brief, memory or skill that made you write ${what === "part" ? "this part on the page" : "it in the core wiki"} and fix it, ` +
+      `so your next job keeps such text in your own folder agents/${agent.slug}/${what === "part" ? "; when the page's history shows another writer added the part, name it in your report" : ""}.${found}`;
+  }
+  return ` You did not write ${what === "part" ? "this page" : "it"}, so find the rule for ${posix.dirname(path)}/, a folder you own, in your brief, memory or skill that let ` +
+    `${what === "part" ? "such a part" : "it"} land there, or add one, and fix it; say in your report when no line of yours could stop it.${found}`;
+}
 
 /**
  * The review's part on leftovers: the `wiki_leftovers` count of pages and the `wiki_leftover_files` count of files and, when either is above
@@ -234,7 +260,8 @@ export function leftoverReview(agent: { id: string; slug: string }, rows: readon
       },
       ...standing.map((row): Flag => ({
         kind: "wiki_leftover", sig: `${agent.id}:leftover:${row.path}`,
-        excerpt: `${row.path}${row.why ? `: ${row.why.replace(/\.$/, "")}` : ""} (${[agent.slug, agent.id].includes(row.writer) ? "you wrote it" : `${row.writer} wrote it in a folder you own`}). ${stepOf(row, agent.slug, live)}`,
+        excerpt: `${row.path}${row.why ? `: ${row.why.replace(/\.$/, "")}` : ""} (${[agent.slug, agent.id].includes(row.writer) ? "you wrote it" : `${row.writer} wrote it in a folder you own`}). ${stepOf(row, agent.slug, live)}` +
+          causeStep(agent, row.writer, row.path, row.cause_hint, "page"),
       })),
       ...[...folders].map(([key, list]): Flag => {
         const [from, to, del] = key.split("\n") as [string, string, string?];
@@ -255,7 +282,8 @@ export function leftoverReview(agent: { id: string; slug: string }, rows: readon
           `Cut that part from the page in place, and keep what of it a reader of the page would miss. ` +
           // On 12-06 Crawler guy's part subagents cut only the quoted span and left session-log links and commit rows of the same kind on 5 pages.
           `Cut every other part of the same kind on the page too, such as session-log links, commit rows, and dated or live counts, not only the quoted span.` +
-          (part.keep_facts?.facts?.length ? ` First put on ${part.keep_facts.page}${factsPlace(part.keep_facts)} each of these facts from it that a reader of that page would miss, starting the page when it does not exist: ${part.keep_facts.facts.join("; ")}.` : ""),
+          (part.keep_facts?.facts?.length ? ` First put on ${part.keep_facts.page}${factsPlace(part.keep_facts)} each of these facts from it that a reader of that page would miss, starting the page when it does not exist: ${part.keep_facts.facts.join("; ")}.` : "") +
+          causeStep(agent, part.writer, part.path, part.cause_hint, "part"),
       })),
     ] : [],
   };
@@ -344,13 +372,16 @@ export async function coreMovesSince(server: string, since: number, get: typeof 
 
 /**
  * Who wrote a core page first, by the author of its first revision, the rule d13 names a row's writer by (core-wiki.ts `history` and
- * `writerSlug`): "api-portal (6fad56ba-...:283916)" is api-portal. Undefined when the wiki does not answer.
+ * `writerSlug`): "api-portal (6fad56ba-...:283916)" is api-portal. A move's revision ("moved to ..." or "moved from ...") names who moved
+ * the file, not who wrote it: on 12-06 apps/llm-wiki/assets/api-first-access.svg had one revision, knowledge manager's own move, and its
+ * review said "You wrote" it. Undefined when the wiki does not answer or only moves are left.
  */
 export async function firstWriter(server: string, path: string, get: typeof fetch = fetch): Promise<string | undefined> {
   try {
     const res = await get(`${server}/wiki/api/agent/history?path=${encodeURIComponent(path)}`, { signal: AbortSignal.timeout(30_000) });
     if (!res.ok) return undefined;
-    const revs = ((await res.json()) as { revisions?: { version: number; author?: string }[] }).revisions ?? [];
+    const revs = (((await res.json()) as { revisions?: { version: number; author?: string; summary?: string | null }[] }).revisions ?? [])
+      .filter(rev => !/^moved (?:to|from) /.test(rev.summary ?? ""));
     const first = revs.reduce<typeof revs[number] | undefined>((low, rev) => (!low || rev.version < low.version ? rev : low), undefined);
     return first?.author?.trim().split(/\s+\(/)[0]?.trim() || undefined;
   } catch {
@@ -365,37 +396,93 @@ export function lastRunsFromEnv(file = process.env.LAST_RUNS_FILE): { at: number
   return Array.isArray(runs) ? runs.filter((run): run is { at: number; detail?: string } => typeof (run as { at?: unknown })?.at === "number") : [];
 }
 
+/** When d13's first audit began to move core leftovers out (c283, 12-04). A move from then on waits for its cause until a review asks it. */
+export const MOVES_SINCE = Date.parse("2026-12-04T00:00:00Z");
+/** How many runs the chat keeps of a duty (duty.ts KEPT_RUNS), written here since the helper's fence holds only the files boards.ts lists. */
+const KEPT_RUNS = 20;
+
+/** Writers d13 names that are no agent (core-wiki-reader.md), said in an item as a session that named none. */
+const NO_AGENT = new Set(["", "agent", "prime", "codex", "unknown"]);
+const writerName = (writer: string | undefined): string => (!writer || NO_AGENT.has(writer) ? "a session that named no agent" : writer);
+
+/** Each wiki_moved_cause item an earlier run handed, by sig, with the time of the newest run that handed it; a run whose output is gone asks nothing. */
+function causesAsked(runs: readonly { at: number; detail?: string }[], read: (file: string) => unknown): Map<string, number> {
+  const asked = new Map<string, number>();
+  for (const run of runs) {
+    const output = run.detail ? read(run.detail) as { flagged?: { kind?: string; sig?: string }[] } | undefined : undefined;
+    for (const flag of output?.flagged ?? []) {
+      if (flag.kind === "wiki_moved_cause" && flag.sig && !(run.at <= (asked.get(flag.sig) ?? -Infinity))) asked.set(flag.sig, run.at);
+    }
+  }
+  return asked;
+}
+
 /**
- * The core wiki pages the agent wrote that moved into an agent's folder since its last Area review run, each as one red
- * `wiki_moved_cause` item that asks only for the cause, and their count as `wiki_moved_causes`. On 12-05 knowledge manager and API portal
- * moved their leftovers in jobs of their own before their review, which hands only pages that still stand, so no brief or memory line
- * changed. A page the last run handed as a wiki_leftover is left out, since that item already asked for the cause. d13's merge drops a
- * moved row, so the moves come from the wiki's changes feed, and a page's writer from d13's row when the leftovers file still has it, else
- * from the page's first revision. A page another session wrote gives no item. A feed that does not answer leaves the count out, with one item.
+ * The core wiki pages and files that moved into an agent's folder since MOVES_SINCE and whose cause no earlier run asked, as red
+ * `wiki_moved_cause` items, and their count as `wiki_moved_causes`. A page the agent wrote gets one item that asks for the line in its brief,
+ * memory or skill that made it write there, with the audit's cause_hint when its row still stands. Files and pages another session or an
+ * unknown writer put in a folder the agent owns, which the agent moved into its own folder, share one item that asks for each folder's
+ * rule, and a later move of such a file brings that item back. On 12-06 agent factory never got an item for
+ * domains/devops/env-and-secrets/railway-breach.html, which it wrote and the first audit moved on 12-04, since the reading started at its
+ * last review; Crawler guy got 50 items that said "You wrote" for files whose writer is unknown, because the first revision it read was its
+ * own move. d13's merge drops a moved row, so the moves come from the wiki's
+ * changes feed, and a writer from d13's page or file row when the leftovers file still has it, else from the page's first revision. A
+ * page this run hands as a wiki_leftover (`handedNow`) is left out, since that item ends with the same ask. Once the chat keeps no older
+ * run, a move before its oldest kept run is left out, since a run that fell off asked it. A feed that does not answer leaves the count out,
+ * with one item.
  */
 export async function movedOutReview(agent: { id: string; slug: string }, server: string, rows: readonly LeftoverRow[], now: number,
-  source: { lastRuns: readonly { at: number; detail?: string }[]; read: (file: string) => unknown; get?: typeof fetch }): Promise<{ metrics: Record<string, number>; flagged: Flag[] }> {
-  const last = [...source.lastRuns].sort((a, b) => b.at - a.at)[0];
-  const moves = await coreMovesSince(server, last?.at ?? now - 86_400_000, source.get);
-  if (!moves) return { metrics: {}, flagged: [{ kind: "source_error", sig: `${agent.id}:wiki_moved_causes`, excerpt: "the wiki's changes feed did not answer, so pages moved out of the core wiki since the last review were not read" }] };
-  const handed = handedPages(last, source.read);
+  source: { lastRuns: readonly { at: number; detail?: string }[]; read: (file: string) => unknown; get?: typeof fetch; handedNow?: ReadonlySet<string> }): Promise<{ metrics: Record<string, number>; flagged: Flag[] }> {
+  const runs = [...source.lastRuns].filter(run => run.at < now).sort((a, b) => b.at - a.at);
+  const since = Math.max(MOVES_SINCE, runs.length >= KEPT_RUNS ? runs.at(-1)!.at : -Infinity);
+  const moves = await coreMovesSince(server, since, source.get);
+  if (!moves) return { metrics: {}, flagged: [{ kind: "source_error", sig: `${agent.id}:wiki_moved_causes`, excerpt: "the wiki's changes feed did not answer, so pages moved out of the core wiki since 12-04 were not read" }] };
+  const asked = causesAsked(runs, source.read);
   const rowOf = new Map(rows.map(row => [row.path, row]));
   const firstMoves = new Map<string, CoreMove>();
-  for (const move of [...moves].sort((a, b) => a.at - b.at)) if (!firstMoves.has(move.path) && !handed.has(move.path)) firstMoves.set(move.path, move);
-  const mine: (CoreMove & { why?: string })[] = [];
-  for (const move of firstMoves.values()) {
-    const row = rowOf.get(move.path);
-    const writer = row?.writer ?? await firstWriter(server, move.path, source.get);
-    if (writer && [agent.slug, agent.id].includes(writer)) mine.push({ ...move, ...row?.why ? { why: row.why } : {} });
+  for (const move of [...moves].sort((a, b) => a.at - b.at)) if (!firstMoves.has(move.path) && !source.handedNow?.has(move.path)) firstMoves.set(move.path, move);
+  // A page whose cause was asked gives no item, and one that went to another agent's folder is this agent's only when it wrote it.
+  const open = [...firstMoves.values()].filter(move => !asked.has(`${agent.id}:moved_cause:${move.path}`) || move.to.startsWith(`agents/${agent.slug}/`));
+  // The history reads go 8 at a time: on 12-06 a review read about 300 moved paths since 12-04, 12 s one after another.
+  const writers = new Map<string, string | undefined>();
+  const unread = open.filter(move => !rowOf.has(move.path));
+  for (let i = 0; i < unread.length; i += 8) {
+    await Promise.all(unread.slice(i, i + 8).map(async move => writers.set(move.path, await firstWriter(server, move.path, source.get))));
   }
-  return {
-    metrics: mine.length ? { wiki_moved_causes: mine.length } : {},
-    flagged: mine.map((move): Flag => ({
+  const mine: (CoreMove & { why?: string; hint?: string | null })[] = [];
+  const others: (CoreMove & { writer?: string })[] = [];
+  const othersAsked = asked.get(`${agent.id}:moved_folders`) ?? -Infinity;
+  for (const move of open) {
+    const row = rowOf.get(move.path);
+    const writer = row ? row.writer : writers.get(move.path);
+    if (wroteIt(writer, agent)) {
+      if (!asked.has(`${agent.id}:moved_cause:${move.path}`)) mine.push({ ...move, ...row?.why ? { why: row.why } : {}, hint: row?.cause_hint ?? null });
+    } else if (move.to.startsWith(`agents/${agent.slug}/`) && move.at > othersAsked) others.push({ ...move, ...writer ? { writer } : {} });
+  }
+  const day = (at: number) => new Date(at).toISOString().slice(0, 10);
+  const dirs = new Map<string, number>();
+  for (const move of others) dirs.set(posix.dirname(move.path), (dirs.get(posix.dirname(move.path)) ?? 0) + 1);
+  const [dir] = [...dirs.keys()];
+  const one = others.length === 1, it = one ? "it" : "them";
+  const flagged: Flag[] = [
+    ...mine.map((move): Flag => ({
       kind: "wiki_moved_cause", color: "red", sig: `${agent.id}:moved_cause:${move.path}`,
-      // The reason goes last and cut, since the red row a duty brief shows is cut at its end (duty.ts `parseRed`).
-      excerpt: `You wrote ${move.path} in the core wiki, and it moved to ${move.to} on ${new Date(move.at).toISOString().slice(0, 10)}, so nothing is left to move. ` +
+      // The reasons go last and cut, since the red row a duty brief shows is cut at its end (duty.ts `parseRed`).
+      excerpt: `You wrote ${move.path} in the core wiki, and it moved to ${move.to} on ${day(move.at)}, so nothing is left to move. ` +
         `Find the line in your brief, memory or skill that made you write it there and fix it, so your next job puts such a page in your own folder agents/${agent.slug}/.` +
-        (move.why ? ` Agent factory's audit said: ${move.why.slice(0, 200)}` : ""),
+        (move.hint?.trim() ? ` Agent factory's audit found: ${move.hint.trim().slice(0, 200)}` : "") + (move.why ? ` Agent factory's audit said: ${move.why.slice(0, 200)}` : ""),
     })),
-  };
+    // One item for all of them, since Crawler guy's 12-06 review would have read 16 folders, most holding one file.
+    ...others.length ? [{
+      kind: "wiki_moved_cause", color: "red" as const, sig: `${agent.id}:moved_folders`,
+      excerpt: (one ? `A file in a folder you own, ${dir}/, moved to ${others[0]!.to} on ${day(others[0]!.at)}`
+        : dirs.size === 1 ? `${others.length} files in a folder you own, ${dir}/, moved to agents/${agent.slug}/ since ${day(others[0]!.at)}`
+        : `${others.length} files in ${dirs.size} folders you own moved to agents/${agent.slug}/ since ${day(others[0]!.at)}`) +
+        `, and you did not write ${it}. Find the rule for ${dirs.size === 1 ? `${dir}/` : "each folder"} in your brief, memory or skill that let ${it} land there, or add one, ` +
+        `and fix it, so the next writer keeps such files in its own folder; say in your report when no line of yours could stop it.` +
+        (dirs.size > 1 ? ` Folders: ${[...dirs].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, n]) => `${name}/ ${n}`).join(", ")}.` : "") +
+        ` Written by ${[...new Set(others.map(move => writerName(move.writer)))].join(", ")}.`,
+    }] : [],
+  ];
+  return { metrics: flagged.length ? { wiki_moved_causes: flagged.length } : {}, flagged };
 }

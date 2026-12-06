@@ -55,8 +55,9 @@
  *     sure each agent has a duty setup to tidy up (“dreaming”) their relevant wiki files".
  *     wiki_items_changed_since_read counts the leftover parts and facts to keep it did not hand, because their page changed after d13 read it,
  *     so the agent gets no work that is already done (12-06: 21 of 21 parts handed to agent factory were cut before its review).
- *     wiki_moved_causes counts the core pages the agent wrote that moved into an agent's folder since its last review run, by any job, each
- *     a red wiki_moved_cause item that asks only for the line in its brief, memory or skill that made it write there.
+ *     wiki_moved_causes counts the core pages the agent wrote that moved into an agent's folder since 12-04, by any job, and no earlier run
+ *     asked about, each a red wiki_moved_cause item that asks only for the line in its brief, memory or skill that made it write there, and
+ *     one such item for the files others wrote in folders it owns that it moved out.
  *
  * Usage: OUTPUT_FILE=<file> node <apps/chat>/scripts/duties/area-review.ts --agent <agent id> [--db <chat.sqlite> | --api] [--agents-dir <dir>]
  *   [--ledger <corrections.json>] [--ideal <ideal.json>] [--server http://127.0.0.1:5184] [--box <this box>]
@@ -326,7 +327,7 @@ export async function runAreaReview(options: { agent: string; db?: string; api?:
   agentModel?: (agentId: string) => Promise<string | undefined>;
   /** d13's leftover rows and the core pages that stand now; a test passes its own. */
   leftovers?: { rows: () => LeftoverRow[]; live: (server: string, since?: number) => Promise<LiveCore | undefined>; files?: () => LeftoverFile[]; fileStands?: (path: string) => boolean; parts?: () => LeftoverPart[];
-    moved?: (server: string, rows: readonly LeftoverRow[]) => ReturnType<typeof movedOutReview> } }): Promise<AreaReview & { n: number; lights: Light[] }> {
+    moved?: (server: string, rows: readonly LeftoverRow[], handedNow?: ReadonlySet<string>) => ReturnType<typeof movedOutReview> } }): Promise<AreaReview & { n: number; lights: Light[] }> {
   const now = options.now ?? Date.now();
   // A test agent's review, in its fence, reads the chat through its API and opens no chat.sqlite (area-input.ts).
   const api = options.api ?? process.env[AREA_READS_ENV] === "api";
@@ -366,9 +367,9 @@ export async function runAreaReview(options: { agent: string; db?: string; api?:
  */
 async function wikiLeftovers(agent: { id: string; slug: string }, server: string,
   source: { rows: () => LeftoverRow[]; live: (at: string, since?: number) => Promise<LiveCore | undefined>; files?: () => LeftoverFile[]; fileStands?: (path: string) => boolean; parts?: () => LeftoverPart[];
-    moved?: (at: string, rows: readonly LeftoverRow[]) => ReturnType<typeof movedOutReview> } =
+    moved?: (at: string, rows: readonly LeftoverRow[], handedNow?: ReadonlySet<string>) => ReturnType<typeof movedOutReview> } =
     { rows: () => readLeftovers(), live: (at: string, since?: number) => livePaths(at, fetch, since), files: () => readLeftoverFiles(), fileStands: fileOnDisk(), parts: () => readLeftoverParts(),
-      moved: (at, all) => movedOutReview(agent, at, all, Date.now(), { lastRuns: lastRunsFromEnv(), read: file => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return undefined; } } }) }):
+      moved: (at, all, handedNow) => movedOutReview(agent, at, all, Date.now(), { lastRuns: lastRunsFromEnv(), handedNow, read: file => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return undefined; } } }) }):
   Promise<ReturnType<typeof leftoverReview>> {
   let all: LeftoverRow[];
   let rows: LeftoverRow[];
@@ -387,7 +388,11 @@ async function wikiLeftovers(agent: { id: string; slug: string }, server: string
   const times = [...rows, ...parts].flatMap(one => [one.read_at, "told_at" in one ? one.told_at : null]).map(at => (at ? Date.parse(at) : NaN)).filter(Number.isFinite);
   const since = times.length ? Math.min(...times) : undefined;
   const review = leftoverReview(agent, rows, rows.length || parts.length ? await source.live(server, since) : undefined, files, source.fileStands, parts);
-  const moved = await source.moved?.(server, all) ?? { metrics: {}, flagged: [] };
+  // A moved file's writer comes from d13's file row too: on 12-06 the first revision knowledge manager's review read for a moved svg was
+  // its own move. A page this run hands as a wiki_leftover already ends with the cause step, so the moved items leave it out.
+  const handedNow = new Set(review.flagged.filter(flag => flag.kind === "wiki_leftover").map(flag => flag.sig.slice(flag.sig.indexOf(":leftover:") + ":leftover:".length)));
+  const fileRows = files.map((file): LeftoverRow => ({ path: file.path, writer: file.writer ?? "unknown", ...file.mover ? { mover: file.mover } : {} }));
+  const moved = await source.moved?.(server, [...all, ...fileRows], handedNow) ?? { metrics: {}, flagged: [] };
   return { ...review, metrics: { ...review.metrics, ...moved.metrics }, flagged: [...review.flagged, ...moved.flagged] };
 }
 

@@ -270,6 +270,13 @@ test("told_at is the first Area review run that handed the row over, never the m
   assert.equal(factsOpen({ told_at: null, keep_facts: { facts: ["f"], page: "apps/a/x.html" } }, new Map([["apps/a/x.html", now]])), true, "a row no review handed keeps its facts open");
 });
 
+test("a current page's leftover part keeps the reader's cause_hint, which its mover's item ends with (12-06)", () => {
+  // On 12-06 agent factory cut its dated parts and kept the 2 memory entries that asked for them, since no part row carried a cause.
+  const next = mergeRound(undefined, [{ path: "apps/a/p.html", verdict: "current", kind: "current reference", why: "w.", writer: "agent", leftover_part: "Old run", cause_hint: "A memory entry asks for the counts." },
+    { path: "apps/a/q.html", verdict: "current", kind: "current reference", why: "w.", writer: "agent", leftover_part: null, cause_hint: "stray" }], [], [page("apps/a/p.html"), page("apps/a/q.html")], iso(0), "r");
+  assert.deepEqual(next.rows.map(one => [one.path, one.cause_hint]), [["apps/a/p.html", "A memory entry asks for the counts."], ["apps/a/q.html", null]]);
+});
+
 test("a current page's leftover part keeps its facts to keep in the ledger (c283)", () => {
   const facts = { facts: ["a fact"], page: "apps/a/ref.html" };
   const next = mergeRound(undefined, [{ path: "apps/a/p.html", verdict: "current", kind: "current reference", why: "w.", writer: "agent", leftover_part: "Old run", keep_facts: facts },
