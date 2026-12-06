@@ -13,7 +13,7 @@ import { after, test } from "node:test";
 import { runAreaReview } from "../../scripts/duties/area-review.ts";
 import { jobDefaultModel } from "../../scripts/duties/job-models.ts";
 import { agentPattern } from "../../scripts/duties/agent-boards.ts";
-import { factsOpen, type LeftoverFile, leftoverReview, readLeftoverParts, leftoversKept, livePaths, movedOutReview, readLeftoverFiles, readLeftovers, type LeftoverRow } from "../../scripts/duties/wiki-leftovers.ts";
+import { fileOnDisk, factsOpen, type LeftoverFile, leftoverReview, readLeftoverParts, leftoversKept, livePaths, movedOutReview, readLeftoverFiles, readLeftovers, type LeftoverRow } from "../../scripts/duties/wiki-leftovers.ts";
 import { parseRed } from "../../web/src/lib/api/shared/duty.ts";
 import { SAME_BYTES } from "../../scripts/duties/wiki-leftovers.ts";
 
@@ -299,4 +299,28 @@ test("a fact to keep names the section it goes under, or the section a part of i
   const parts = [{ path: "apps/crawler-v3/x.html", leftover_part: "Old run", mover: "crawler-guy", keep_facts: { facts: ["t1"], page: "apps/crawler-v3/identity-quota.html", section: "Tables" } }];
   assert.match(leftoverReview(agent, [], live, [], () => true, parts).flagged.find(flag => flag.kind === "wiki_leftover_part")!.excerpt,
     /First put on apps\/crawler-v3\/identity-quota\.html under its section "Tables" each of these facts/);
+});
+
+// 12-06, API portal: agents/ is a mount in wiki.json (~/.pi/agent/agents), so a file under it stands there and not under the content root.
+test("fileOnDisk reads a path under a mount where the wiki serves it, and a core path under the content root (c283)", () => {
+  const base = mkdtempSync(join(tmpdir(), "file-on-disk-"));
+  try {
+    const [content, home] = [join(base, "content"), join(base, "agents-home")];
+    mkdirSync(join(content, "apps/a"), { recursive: true });
+    writeFileSync(join(content, "apps/a/shot.png"), "png");
+    mkdirSync(join(home, "api-portal/notes"), { recursive: true });
+    writeFileSync(join(home, "api-portal/notes/shot.png"), "png");
+    mkdirSync(join(content, "agents/api-portal/notes"), { recursive: true });
+    writeFileSync(join(content, "agents/api-portal/notes/old.png"), "png");
+    const config = join(base, "wiki.json");
+    writeFileSync(config, JSON.stringify({ contentRoot: content, mounts: { agents: home } }));
+    const stands = fileOnDisk(config);
+    assert.equal(stands("apps/a/shot.png"), true);
+    assert.equal(stands("apps/a/gone.png"), false);
+    assert.equal(stands("agents/api-portal/notes/shot.png"), true);
+    assert.equal(stands("agents/api-portal/notes/old.png"), false);
+    assert.equal(fileOnDisk(join(base, "none.json"))("apps/a/gone.png"), true);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });

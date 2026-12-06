@@ -251,6 +251,9 @@ export function archivePaths(repo, sha) {
   const unitBindFiles = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${unitBind}`], { env: gitEnv }).status === 0 ? [unitBind] : [];
   const definitions = ["apps/wiki/src/lib/definitions.mjs", "apps/wiki/src/lib/code-text.mjs"];
   const wikiDefinitions = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${definitions[0]}`], { env: gitEnv }).status === 0 ? definitions : [];
+  // scripts/duties/wiki-leftovers.ts and core-wiki.ts map a wiki path to disk with the engine's own mountRootOf (12-06, agent factory's c283 tidy job).
+  const mountRoot = "apps/wiki/src/lib/server/mount-root.ts";
+  const wikiMountRoot = spawnSync("git", ["-C", repo, "cat-file", "-e", `${sha}:${mountRoot}`], { env: gitEnv }).status === 0 ? [mountRoot] : [];
   const paths = ["apps/chat", "config/allowed-models.ts", "packages/pi-host/src/durable/index-db.ts", "deploy/linux/sieun-pi-apps-chat.service", ...socket, ...skillLists, ...cacheShape,
     // scripts/duties/relay-posts.ts counts room posts with pi-host's relay words, the ones its comm guard refuses.
     "packages/pi-host/src/durable/relay-line.ts",
@@ -281,7 +284,7 @@ export function archivePaths(repo, sha) {
     // server/main.ts imports utils/http1-fetch/http1-fetch.mjs first, and the gates run its entries test on the commit.
     ...http1Fetch,
     // scripts/duties/docs-current.ts (d6) reads a page's `path::name` source refs with the wiki's own definitionCode.
-    ...wikiDefinitions];
+    ...wikiDefinitions, ...wikiMountRoot];
   return [...paths, ...packageFiles(repo, sha, paths)];
 }
 

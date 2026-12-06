@@ -52,6 +52,8 @@ export const AREA_REVIEW_FILES = [
   "package.json", "server/common-duties.ts", "server/usage-store.ts", "web/src/lib/api/shared/usage-range.ts",
   ...["area-input", "area-review", "job-models", "kernel-starts", "light", "main-module", "memory-ideal", "pool-429s", "public-emails", "role-holder", "unjudged-commands", "web-checks", "wiki-leftovers"].map(name => `scripts/duties/${name}.ts`),
   ...["package.json", "src/core/lock.ts", "src/core/memory-store.ts", "src/core/store.ts"].map(file => `../../packages/pi-harness/${file}`),
+  // wiki-leftovers.ts maps a wiki path to disk with the engine's own mountRootOf (12-06, agent factory's c283 tidy job).
+  "../wiki/package.json", "../wiki/src/lib/server/mount-root.ts",
 ];
 fenceKeep(AREA_REVIEW_FILES.map(file => join(liveAppDir(), file)));
 

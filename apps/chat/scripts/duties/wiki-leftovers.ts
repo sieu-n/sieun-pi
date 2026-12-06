@@ -17,6 +17,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix } from "node:path";
+import { mountRootOf, type WikiRoots } from "../../../wiki/src/lib/server/mount-root.ts";
 
 /**
  * Facts on a leftover that still hold and sit on no current core page, with the core page that should hold them and the heading there, or
@@ -255,14 +256,37 @@ export function leftoverReview(agent: { id: string; slug: string }, rows: readon
   };
 }
 
-/** Whether a file still stands in the wiki's content root, read from ~/.config/sieun-pi/wiki.json; with no content root every file counts. */
-export function fileOnDisk(config = join(homedir(), ".config/sieun-pi/wiki.json")): (path: string) => boolean {
+/** The wiki engine's content root and mounts from its config file, ~/.config/sieun-pi/wiki.json; undefined when the file or its content root is missing. */
+export function wikiRoots(config = join(homedir(), ".config/sieun-pi/wiki.json")): WikiRoots | undefined {
+  const expand = (dir: unknown): string | null => typeof dir === "string" && dir ? dir.replace(/^~(?=$|\/)/, homedir()) : null;
   try {
-    const root = (JSON.parse(readFileSync(config, "utf8")) as { contentRoot?: string }).contentRoot;
-    return root && existsSync(root) ? (path: string) => existsSync(join(root, path)) : () => true;
+    const json = JSON.parse(readFileSync(config, "utf8")) as { contentRoot?: unknown; mounts?: unknown };
+    const contentRoot = expand(json.contentRoot);
+    if (!contentRoot) return undefined;
+    const mounts = Object.fromEntries(Object.entries(json.mounts && typeof json.mounts === "object" ? json.mounts : {})
+      .flatMap(([name, dir]) => { const full = expand(dir); return full ? [[name, full]] : []; }));
+    return { contentRoot, mounts };
   } catch {
-    return () => true;
+    return undefined;
   }
+}
+
+/**
+ * The file on disk of a wiki path, mapped the way the engine maps it (mount-root.ts `mountRootOf`), so `agents/<slug>/...` is read under the
+ * agent's home (~/.pi/agent/agents/<slug>/) and not under the content root. On 12-06 API portal's tidy moved 16 images that its notes already
+ * held byte for byte, because d13 looked for the copy under the content root and missed it.
+ */
+export const diskPathIn = (roots: WikiRoots) => (path: string): string => {
+  const { root, relative } = mountRootOf(roots, path);
+  return join(root, relative);
+};
+
+/** Whether a file still stands in the wiki (`wikiRoots`, `diskPathIn`); with no content root every file counts. */
+export function fileOnDisk(config = join(homedir(), ".config/sieun-pi/wiki.json")): (path: string) => boolean {
+  const roots = wikiRoots(config);
+  if (!roots || !existsSync(roots.contentRoot)) return () => true;
+  const disk = diskPathIn(roots);
+  return (path: string) => existsSync(disk(path));
 }
 
 /** How long a leftover must have stood on an agent's list before d7 counts it as left: one Area review cycle, less a few hours of drift. */

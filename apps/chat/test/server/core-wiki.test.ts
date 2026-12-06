@@ -194,7 +194,7 @@ test("a leftover file whose target already holds its bytes says to delete the co
     put("agents/agent-factory/notes/assets/same.png", "png bytes");
     put("agents/agent-factory/notes/assets/other.png", "png bytez");
     const files = ["same", "other", "none"].map(name => disk(`domains/d/assets/${name}.png`));
-    const rows = judgeFiles(files, [], [{ folder: "domains/d", agent: "agent-factory" }], new Set(["agent-factory"]), undefined, iso(0), new Map(), () => undefined, sameBytesIn(root));
+    const rows = judgeFiles(files, [], [{ folder: "domains/d", agent: "agent-factory" }], new Set(["agent-factory"]), undefined, iso(0), new Map(), () => undefined, sameBytesIn({ contentRoot: root, mounts: {} }));
     assert.deepEqual(rows.map(one => [one.path, one.move_to]), [
       ["domains/d/assets/none.png", { where: "writer folder", path: "agents/agent-factory/notes/assets/none.png" }],
       ["domains/d/assets/other.png", { where: "writer folder", path: "agents/agent-factory/notes/assets/other.png" }],
@@ -202,6 +202,29 @@ test("a leftover file whose target already holds its bytes says to delete the co
     ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// 12-06, API portal: 16 images its notes held byte for byte read as "writer folder", because agents/ is a mount in wiki.json and
+// sameBytesIn looked under the content root, so the move answered 409.
+test("a same-bytes copy under a mounted folder such as agents/ reads as SAME_BYTES, found where the wiki serves it (c283)", () => {
+  const base = mkdtempSync(join(tmpdir(), "core-wiki-mount-"));
+  try {
+    const [content, home] = [join(base, "content"), join(base, "agents-home")];
+    const put = (file: string, text: string) => { mkdirSync(join(file, ".."), { recursive: true }); writeFileSync(file, text); };
+    put(join(content, "domains/d/assets/same.png"), "png bytes");
+    put(join(content, "domains/d/assets/stale.png"), "png bytes");
+    put(join(home, "agent-factory/notes/assets/same.png"), "png bytes");
+    put(join(content, "agents/agent-factory/notes/assets/stale.png"), "png bytes");
+    const roots = { contentRoot: content, mounts: { agents: home } };
+    const files = ["same", "stale"].map(name => disk(`domains/d/assets/${name}.png`));
+    const rows = judgeFiles(files, [], [{ folder: "domains/d", agent: "agent-factory" }], new Set(["agent-factory"]), undefined, iso(0), new Map(), () => undefined, sameBytesIn(roots));
+    assert.deepEqual(rows.map(one => [one.path, one.move_to]), [
+      ["domains/d/assets/same.png", { where: SAME_BYTES, path: "agents/agent-factory/notes/assets/same.png" }],
+      ["domains/d/assets/stale.png", { where: "writer folder", path: "agents/agent-factory/notes/assets/stale.png" }],
+    ]);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
   }
 });
 

@@ -23,7 +23,8 @@ import { dirname, join, posix } from "node:path";
 import { parseArgs } from "node:util";
 import { KEPT_RUNS, type Light } from "../../web/src/lib/api/shared/duty.ts";
 import { light } from "./light.ts";
-import { factsOpen, type KeepFacts, revisedSince, SAME_BYTES, withRevisions } from "./wiki-leftovers.ts";
+import { diskPathIn, factsOpen, type KeepFacts, revisedSince, SAME_BYTES, wikiRoots, withRevisions } from "./wiki-leftovers.ts";
+import type { WikiRoots } from "../../../wiki/src/lib/server/mount-root.ts";
 import { isMain } from "./main-module.ts";
 
 export const ROOTS = ["apps", "domains", "projects", "experiments"] as const;
@@ -483,10 +484,14 @@ export function walkCore(contentRoot: string): DiskFile[] {
   return out;
 }
 
-/** Whether a target path under the content root holds a file with the same bytes as a core file; a missing target or a folder is not. */
-export const sameBytesIn = (contentRoot: string) => (path: string, target: string): boolean => {
+/**
+ * Whether a target wiki path holds a file with the same bytes as a core file, both mapped to disk through the wiki's mounts (`diskPathIn`);
+ * a missing target or a folder is not.
+ */
+export const sameBytesIn = (roots: WikiRoots) => (path: string, target: string): boolean => {
+  const disk = diskPathIn(roots);
   try {
-    const [a, b] = [join(contentRoot, path), join(contentRoot, target)];
+    const [a, b] = [disk(path), disk(target)];
     return statSync(b).isFile() && statSync(b).size === statSync(a).size && readFileSync(b).equals(readFileSync(a));
   } catch {
     return false;
@@ -621,6 +626,7 @@ if (isMain(import.meta.url)) {
   const ledger = readJson<Ledger>(ledgerFile);
   const wikiConfig = readJson<{ contentRoot?: string; repos?: Record<string, string> }>(join(homedir(), ".config/sieun-pi/wiki.json"));
   const contentRoot = values.content ?? wikiConfig?.contentRoot ?? join(homedir(), ".pi/wiki/content");
+  const roots: WikiRoots = { contentRoot, mounts: wikiRoots()?.mounts ?? {} };
   // The repos whose tracked files may read a core file.
   const repos = Object.values(wikiConfig?.repos ?? {});
   const [mode, roundArg] = positionals;
@@ -640,7 +646,7 @@ if (isMain(import.meta.url)) {
     const code = new Map<string, string>();
     for (const repo of repos) codeReads(gitGrep(repo, "content( root>)?/(apps|domains|projects|experiments)/[A-Za-z0-9_./-]*"), posix.basename(repo), code);
     const readCode = (path: string): string | undefined => { try { return readFileSync(join(contentRoot, path), "utf8"); } catch { return undefined; } };
-    return { ...base, files: judgeFiles(nonPageFiles(walkCore(contentRoot), live), pages, claims, agents, base.files, at, code, readCode, sameBytesIn(contentRoot)), files_at: at };
+    return { ...base, files: judgeFiles(nonPageFiles(walkCore(contentRoot), live), pages, claims, agents, base.files, at, code, readCode, sameBytesIn(roots)), files_at: at };
   };
   /** Every listed run of each agent's Area review with the rows its output handed over (`withToldAt`); a run whose output is gone hands none. */
   const reviewRuns = async (list: readonly { id: string; slug: string }[]): Promise<ReviewRun[]> => (await Promise.all(list.map(async agent => {
