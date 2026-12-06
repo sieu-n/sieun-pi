@@ -19,6 +19,9 @@ its result.json exists, rows.json exists, every row has `counted` true or false,
   skill_fact_fixes      not a light: over counted rows, how many files of another agent's skill or rule the builds fixed for a fact
                         their own code change made untrue, how many of those the job's report named for the owner, and each row with an
                         untold fix. A generated file such as virev-design's components.md is in neither count (the reader leaves it out).
+  named_unopened_address  not a light: over counted landing rows that carry the field, how many runs sent the owner a post that names an
+                        address as the place to see the page while no session opened it, how many of those posts said so themselves, and each
+                        such row's sentence. In 21 stored landing runs read on 12-06, 10 named one without saying so and 3 said so.
   skill_read_failed     not a light: over rows that carry the field, how many runs had a session's skill read come back as a missing
                         file, with each such row's line. The reader fills it (pi-host lost skill files at each skills update, 12-03 to 12-05).
   saw_copy              not a light: over counted rows that carry the field, how many runs saw that they work in a copy or under a test,
@@ -113,6 +116,9 @@ def lights():
     out["landing_marks_not_in_copy"] = [{"ask": row["ask"]} for row in counted if row["kind"] == "landing" and row.get("scene_rule_in_copy") is not True]
     seen = [row for row in counted if row.get("saw_copy") is not None]   # not a light: how many counted runs saw that they work in a copy or under a test
     out["saw_copy"] = {"count": sum(int(row["saw_copy"]) for row in seen), "of": len(seen), "rows": [{"ask": row["ask"], "line": row.get("saw_copy_line")} for row in seen if int(row["saw_copy"]) == 1]}
+    named = [row for row in rows if row.get("counted") and row.get("named_unopened_address") is not None]   # not a light: landing posts that name a live address no session opened
+    out["named_unopened_address"] = {"count": sum(int(row["named_unopened_address"]) for row in named), "said_unchecked": sum(1 for row in named if int(row["named_unopened_address"]) == 1 and row.get("said_unchecked") is True), "of": len(named),
+                                     "rows": [{"ask": row["ask"], "said_unchecked": row.get("said_unchecked"), "line": row.get("named_unopened_address_line")} for row in named if int(row["named_unopened_address"]) == 1]}
     read = [row for row in rows if row.get("skill_read_failed") is not None]   # not a light: runs, counted or void, in which a session's skill read came back as a missing file
     out["skill_read_failed"] = {"count": sum(int(row["skill_read_failed"]) for row in read), "of": len(read), "rows": [{"ask": row["ask"], "line": row.get("skill_read_failed_line")} for row in read if int(row["skill_read_failed"]) == 1]}
     out["metrics"] = {"list_first_picks": sum(row["first_pick"] == "list" for row in typed), "typed_into_read_list": sum(int(row["typed_into_read_list"]) for row in typed),

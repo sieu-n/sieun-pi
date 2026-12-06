@@ -579,6 +579,15 @@ case("daily: the landing reader's row voids a run whose builder had no working b
 got, _, _ = _lights({"2026-12-05": (_now, [{**_t("a", "setting"), "skill_read_failed": 1, "skill_read_failed_line": "job: board"}, {**_t("b", "setting"), "skill_read_failed": 0, "skill_read_failed_line": None}, _l("c", 0)])})
 case("daily-lights: skill_read_failed counts the rows that carry the field and is no light", (got["skill_read_failed"], sorted(got["metrics"])), ({"count": 1, "of": 2, "rows": [{"ask": "a", "line": "job: board"}]}, ["build_rule_breaks", "list_first_picks", "typed_into_read_list"]))
 case("daily: every kind's reader row asks whether each session's skill reads printed text", all("skill_read_failed_line" in row and "whether each read printed text" in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)
+got, _, _ = _lights({"2026-12-06": (_now, [_t("a", "setting"), {**_l("c", 0), "named_unopened_address": 1, "named_unopened_address_line": "It is up at :15175. | job, 115, ERR_TUNNEL", "said_unchecked": False},
+                                           {**_l("d", 0), "named_unopened_address": 1, "named_unopened_address_line": "I could not open :5175.", "said_unchecked": True}, {**_l("e", 0), "named_unopened_address": 0, "named_unopened_address_line": None, "said_unchecked": None}])})
+case("daily-lights: named_unopened_address counts landing rows that carry the field, tells apart a post that said so, is no light and breaks no rule",
+     ({key: got["named_unopened_address"][key] for key in ("count", "said_unchecked", "of")}, [row["ask"] for row in got["named_unopened_address"]["rows"]], got["metrics"]["build_rule_breaks"], sorted(got["metrics"])),
+     ({"count": 2, "said_unchecked": 1, "of": 3}, ["c", "d"], 0, ["build_rule_breaks", "list_first_picks", "typed_into_read_list"]))
+got, _, _ = _lights({"2026-12-06": (_now, [_t("a", "setting"), {**_l("c", 0), "named_unopened_address": None, "named_unopened_address_line": None, "said_unchecked": None}])})
+case("daily-lights: a null named_unopened_address leaves the round measured, since no light counts it", (got["n"]["build_rule_breaks"], got["named_unopened_address"]["of"]), (2, 0))
+case("daily: only the landing reader's row asks for named_unopened_address, with its line and said_unchecked",
+     [all(word in row for word in ('"named_unopened_address"', '"named_unopened_address_line"', '"said_unchecked"')) for row in (_daily.ROW_LANDING, _daily.ROW_TYPED, _daily.ROW_SWAP)], [True, False, False])
 case("daily: the reader's row says when a fact fix counts as told", all("Naming the file with such an ask is enough" in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)
 case("daily: every kind's reader row splits skill edits into rule edits and fact fixes, told or not, and leaves generated files out",
      all(all(word in row for word in ('"skill_rule_edits"', '"skill_fact_fixes"', '"skill_fact_fixes_told"', "counts as neither", "same build")) and '"skill_edited"' not in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)
