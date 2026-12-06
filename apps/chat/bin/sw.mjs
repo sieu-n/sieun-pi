@@ -104,11 +104,18 @@ function printCheck(check) {
 
 function printDeepSection(item) {
   const count = n => n.toLocaleString("en-US");
-  const owner = item.owner.kind === "owner" ? "owner" : item.owner.id;
-  const from = item.upstream ? `upstream ${item.upstream}` : `owner ${owner}`;
+  const agent = item.owner.kind === "agent" ? item.owner.id : null;
+  const from = item.upstream ? `upstream ${item.upstream}` : agent ? `owner ${agent}` : "no agent owner in the skills DB";
   console.log(`  deep-section ${item.box}:${item.file}  (${from}, last commit ${item.commit?.slice(0, 9) ?? "none"})`);
   for (const section of item.sections) console.log(`      "${section.heading}" starts at character ${count(section.offset)}, and the first ${count(item.readChars)} characters never name it`);
-  if (!item.upstream) console.log("      fix: name each heading in the file's first paragraph, then run sw skills scan --wait");
+  if (item.upstream) return;
+  // Naming a heading is a pointer change in the skill, so it goes to the skill's owner the way pi-host's skill-route.ts sends a rule
+  // (7f62fd688). On 12-05 a d3 duty job followed the old fix line into admin's SKILL.md, which CRM developer VP owns (d5bcc286d8).
+  if (agent) {
+    console.log(`      fix: ${agent} owns this skill. Unless you are ${agent} or its job, send ${agent}'s work thread one line per heading to name, with agent_message, and change nothing in the file`);
+    return;
+  }
+  console.log("      fix: when the file's opening says an agent owns it, send that agent's work thread one line per heading to name, with agent_message, and change nothing in the file; else name each heading in the file's first paragraph, then run sw skills scan --wait");
 }
 
 function printMoveCheck(check) {
