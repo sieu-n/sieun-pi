@@ -43,9 +43,9 @@ export const DAYS = 28;
  *   The 24 h people count and the 7-day eligible and exposed counts stay in the detail as home_test_people_24h and the home_test slice.
  * - source_errors <= 0: each of the four PostHog sources and the Supabase connect read that failed or gave no rows adds 1 (`funnelMetrics`).
  * - on_topic_visit_to_signup_pct (p145, 2%) is the last 28 full days, the same TARGETS as conversion_targets.py; it moves within days of a change.
- * - signup_to_workspace_pct (p151, 60%) is every real Supabase account made in the last 28 full KST days, and the share whose first Slack
- *   row in slack_workspaces came within CONNECT_DAYS of signing up (`connectCohort`). QA and internal accounts, profiles.is_test, are left
- *   out. Until 12-02 it was conversion_targets.py's signup_to_workspace, which counts only people with a public
+ * - signup_to_workspace_pct (p151, 60%) is every real Supabase account made in the last 28 full KST days, and the share whose first
+ *   slack_workspaces row, Slack or Teams, came within CONNECT_DAYS of signing up (`connectCohort`). QA and internal accounts, profiles.is_test,
+ *   are left out. Until 12-07 it read only Slack rows, which left out 4 Teams-only accounts that day: 33 of 200 (16.5%) against 37 of 200 (18.5%). Until 12-02 it was conversion_targets.py's signup_to_workspace, which counts only people with a public
  *   entry pageview in PostHog: on 12-02 that dropped 28 signups and 13 connects and read 15.94% (22 of 138), while Supabase read 35 of 167.
  * - signup_to_paid_16d_pct (p166, 10%) is real signups from 44 to 16 days ago who started Pro or bought the CLI within 16 days of signing up.
  *   A trial lasts 14 days and most payers pay at its end, so it moves about two weeks after a change to the trial or checkout. It replaced
@@ -90,13 +90,13 @@ export interface FunnelReport {
   weeks?: (WindowReport | null)[]; signup_weeks?: (SignupCohort | null)[];
 }
 export interface FunnelState { metrics: Record<string, number>; at: number }
-/** Real Supabase accounts made from `start` to `end` (exclusive, Asia/Seoul) and the ones whose first Slack row came within `follow_days`. */
+/** Real Supabase accounts made from `start` to `end` (exclusive, Asia/Seoul) and the ones whose first workspace row, Slack or Teams, came within `follow_days`. */
 export interface ConnectCohort { start: string; end: string; follow_days: number; signed_up: number; connected: number }
 /** The Supabase connect read: its cohort, or why it failed. */
 export type ConnectRead = { kind: "read"; cohort: ConnectCohort } | { kind: "error"; error: string };
 /** A slack_workspaces row as the connect read selects it. */
 export interface WorkspaceRow { user_id: string; created_at: string }
-/** A signup counts as connected when its first Slack row came within this many days, the window's own length. */
+/** A signup counts as connected when its first workspace row, Slack or Teams, came within this many days, the window's own length. */
 export const CONNECT_DAYS = 28;
 
 /** Runs a program with no shell and gives its stdout. */
@@ -113,8 +113,8 @@ const DAY = 86_400_000;
 const seoulDate = (at: number): string => new Date(at + 9 * 3_600_000).toISOString().slice(0, 10);
 
 /**
- * The p151 cohort: real accounts made from `start` to `end` (KST days, end exclusive) and how many got their first Slack row within
- * CONNECT_DAYS of signing up. A row before the account is impossible, so the first row's time is all it checks.
+ * The p151 cohort: real accounts made from `start` to `end` (KST days, end exclusive) and how many got their first workspace row, Slack
+ * or Teams, within CONNECT_DAYS of signing up. A row before the account is impossible, so the first row's time is all it checks.
  */
 export function connectCohort({ accounts, workspaces, start, end }: { accounts: readonly Account[]; workspaces: readonly WorkspaceRow[]; start: string; end: string }): ConnectCohort {
   const from = Date.parse(`${start}T00:00:00+09:00`), to = Date.parse(`${end}T00:00:00+09:00`);
@@ -129,13 +129,13 @@ export function connectCohort({ accounts, workspaces, start, end }: { accounts: 
   return { start, end, follow_days: CONNECT_DAYS, signed_up: signups.length, connected };
 }
 
-/** Reads every prod account and every Slack row made since the window's start, and gives the last DAYS full KST days' connect cohort. */
+/** Reads every prod account and every workspace row, Slack or Teams, made since the window's start, and gives the last DAYS full KST days' connect cohort. */
 export async function readConnects(deps: ReadDeps, at: number): Promise<ConnectRead> {
   const end = seoulDate(at);
   const start = seoulDate(Date.parse(`${end}T00:00:00+09:00`) - DAYS * DAY);
   try {
     const [accounts, workspaces] = await Promise.all([readAccounts(deps),
-      supabaseRows<WorkspaceRow>(deps, `slack_workspaces?select=user_id,created_at&platform=eq.slack&created_at=gte.${start}T00:00:00%2B09:00&order=created_at`)]);
+      supabaseRows<WorkspaceRow>(deps, `slack_workspaces?select=user_id,created_at&created_at=gte.${start}T00:00:00%2B09:00&order=created_at`)]);
     return { kind: "read", cohort: connectCohort({ accounts, workspaces, start, end }) };
   } catch (error) { return { kind: "error", error: message(error) }; }
 }
@@ -161,13 +161,13 @@ export function funnelMetrics({ report, at, sourceError, connects }: { report: F
     metrics.source_errors! += 1;
     flagged.push({ at, kind: "source_error", item, excerpt: `${excerpt}; fix the precheck first, its numbers are left out until it is fixed` });
   };
-  if (connects.kind === "error") fail(`the Supabase signup and Slack workspace read failed: ${connects.error}`, "p151");
+  if (connects.kind === "error") fail(`the Supabase signup and workspace read failed: ${connects.error}`, "p151");
   else if (!connects.cohort.signed_up) fail(`Supabase gave 0 real accounts made ${connects.cohort.start} to ${connects.cohort.end}, so the read is broken`, "p151");
   else {
     const cohort = connects.cohort;
     metrics.signup_to_workspace_pct = pct(cohort.connected, cohort.signed_up);
     flagged.push({ at, kind: "connect_cohort", item: "p151", excerpt: `real Supabase accounts made ${cohort.start} to ${cohort.end} (end exclusive, ` +
-      `Asia/Seoul, QA left out): ${cohort.signed_up} signed up, ${cohort.connected} got their first Slack workspace within ${cohort.follow_days} days` });
+      `Asia/Seoul, QA left out): ${cohort.signed_up} signed up, ${cohort.connected} got their first Slack or Teams workspace within ${cohort.follow_days} days` });
   }
   if (!report) {
     fail(`slack-green-funnel.py did not run: ${sourceError ?? "no report"}`, "p145");
