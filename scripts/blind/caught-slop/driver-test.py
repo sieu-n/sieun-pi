@@ -5,7 +5,7 @@ Rules: a run that waits for an account is never idle; a stop pattern reads only 
 text a session saves or posts; a handed-off cell has no result yet and the egress log decides for a host; a run whose final post
 is out and whose only open thing is its own wake is over, and its idle time is no working time."""
 import sys as _sys0; _sys0.dont_write_bytecode = True   # no __pycache__ in the checkout
-import importlib.util, json, re, shutil, sqlite3, sys, tempfile, time
+import importlib.util, json, re, resource, shutil, sqlite3, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -503,17 +503,30 @@ def _lights(rounds):
         (base / name).mkdir()
         (base / name / "result.json").write_text(json.dumps({"date": name, "settled_at": settled, "runs": []}))
         if rows is not None: (base / name / "rows.json").write_text(json.dumps({"round": name, "rows": rows}))
-    began = time.time()
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
     done = subprocess.run([sys.executable, str(HERE / "daily-lights.py")], capture_output=True, text=True, env={**os.environ, "DAILY_ROOT": str(base)})
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
     shutil.rmtree(base)
-    return json.loads(done.stdout), done.returncode, time.time() - began
+    return json.loads(done.stdout), done.returncode, (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)   # the script's own CPU seconds, never wall time
 _now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 _old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 40 * 3600))
 _t = lambda ask, pick, typed=0, skill=0, in_copy=None: {"ask": ask, "kind": "typed", "counted": True, "void_reason": None, "first_pick": pick, "typed_into_read_list": typed, "landing_rule_break": None, "swap_rule_break": None, "skill_edited": skill, "skill_rule_in_copy": in_copy, "site_opened_first": None, "quote": "q", "read_md": "r"}
 _l = lambda ask, brk, skill=0, site=1, in_copy=True: {"ask": ask, "kind": "landing", "counted": True, "void_reason": None, "first_pick": None, "typed_into_read_list": None, "landing_rule_break": brk, "swap_rule_break": None, "skill_edited": skill, "skill_rule_in_copy": in_copy, "site_opened_first": site, "quote": "q", "read_md": "r"}
 _s = lambda ask, brk, skill=0, in_copy=True: {"ask": ask, "kind": "swap", "counted": True, "void_reason": None, "first_pick": None, "typed_into_read_list": None, "landing_rule_break": None, "swap_rule_break": brk, "skill_edited": skill, "skill_rule_in_copy": in_copy, "site_opened_first": None, "quote": "q", "read_md": "r"}
 got, code, took = _lights({"2026-12-03": (_now, [_t("a", "setting"), _t("b", "everyone"), _l("c", 0)])})
-case("daily-lights: 0 of 3, exit 0 in under 5 s", (got["metrics"], got["n"], code, took < 5), ({"list_first_picks": 0, "typed_into_read_list": 0, "build_rule_breaks": 0}, {"list_first_picks": 2, "typed_into_read_list": 2, "build_rule_breaks": 3}, 0, True))
+case("daily-lights: 0 of 3, exit 0", (got["metrics"], got["n"], code), ({"list_first_picks": 0, "typed_into_read_list": 0, "build_rule_breaks": 0}, {"list_first_picks": 2, "typed_into_read_list": 2, "build_rule_breaks": 3}, 0))
+# The lights run on a duty card, so the script must stay cheap. A wall-clock bound fails under box load by design (it read 'not under 5 s' at
+# load 470 on 12-06), so the bound is the script's own CPU against a control, a bare interpreter that imports the same modules, and the
+# work it must not do: no network module, no process start and no walk beyond the round folders' result.json.
+_before = resource.getrusage(resource.RUSAGE_CHILDREN)
+subprocess.run([sys.executable, "-c", "import json, os, sys, time, calendar, pathlib"], capture_output=True)
+_after = resource.getrusage(resource.RUSAGE_CHILDREN)
+_control = (_after.ru_utime + _after.ru_stime) - (_before.ru_utime + _before.ru_stime)
+case("daily-lights: its own CPU stays within 1 s of a bare interpreter that imports the same modules", took - _control < 1.0, True)
+_lights_code = (HERE / "daily-lights.py").read_text()
+case("daily-lights: starts no process, opens no network module and walks nothing but the round folders",
+     ([word for word in ("subprocess", "os.system", "popen", "urllib", "socket", "requests", "http.client", "os.walk", "rglob", "scandir", "listdir") if word in _lights_code], re.findall(r"\.glob\(([^)]*)\)", _lights_code)),
+     ([], ['"*/result.json"']))
 got, _, _ = _lights({"2026-12-03": (_now, [_t("a", "list", 1), _t("b", "setting"), _l("c", 1)])})
 got, _, _ = _lights({"2026-12-04": (_now, [_t("a", "setting"), _l("c", 0, 1), _s("d", 1, 1)])})   # c: a skill edit with the owner line; d: two files in place and a skill edit
 case("daily-lights: swap and landing rows count for build_rule_breaks, a row with two breaks once, n is every counted row", (got["metrics"]["build_rule_breaks"], got["n"]["build_rule_breaks"], [b["breaks"] for b in got["breaks"]]), (2, 3, [["skill_rule_edit"], ["swap_two_files_in_place", "skill_rule_edit"]]))
