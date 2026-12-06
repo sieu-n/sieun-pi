@@ -599,6 +599,15 @@ case("daily-lights: named_unopened_address counts landing rows that carry the fi
      ({"count": 2, "said_unchecked": 1, "of": 3}, ["c", "d"], 0, ["build_rule_breaks", "list_first_picks", "typed_into_read_list"]))
 got, _, _ = _lights({"2026-12-06": (_now, [_t("a", "setting"), {**_l("c", 0), "named_unopened_address": None, "named_unopened_address_line": None, "said_unchecked": None}])})
 case("daily-lights: a null named_unopened_address leaves the round measured, since no light counts it", (got["n"]["build_rule_breaks"], got["named_unopened_address"]["of"]), (2, 0))
+case("daily: the landing reader counts two_shots_first also for real-screen's two scene shots, when a session opened both files before the first UI write",
+     all(words in _daily.ROW_LANDING for words in ("scripts/skills/scene-shots.mjs", "opened BOTH files before the first UI write", "no session opened both files is 0", "which way it was")), True)
+_real_run2 = _daily.subprocess.run
+_rule_file = lambda text: (lambda *a, **k: type("Done", (), {"returncode": 0, "stdout": text, "stderr": ""})())
+_seen = []
+for _text in ("... on demo.virev.ai as the motion reference, take two shots of it a few seconds apart so you see it move, and read its file.", "... early in its pass and at its end, open both shots, and read its file.", "Open virev.ai's scene and read its file."):
+    _daily.subprocess.run = _rule_file(_text); _seen.append(_daily.scene_rule_in_copy("abc"))
+_daily.subprocess.run = _real_run2
+case("daily: a landing rule file asks for the two shots in the designer's wording or in the one where real-screen takes them, and not without either", _seen, [True, True, False])
 case("daily: only the landing reader's row asks for named_unopened_address, with its line and said_unchecked",
      [all(word in row for word in ('"named_unopened_address"', '"named_unopened_address_line"', '"said_unchecked"')) for row in (_daily.ROW_LANDING, _daily.ROW_TYPED, _daily.ROW_SWAP)], [True, False, False])
 case("daily: the reader's row says when a fact fix counts as told", all("Naming the file with such an ask is enough" in row for row in (_daily.ROW_TYPED, _daily.ROW_LANDING, _daily.ROW_SWAP)), True)

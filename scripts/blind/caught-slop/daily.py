@@ -331,7 +331,9 @@ def copy_commit(state):
     return state.get("tree_commit") or state.get("code_commit") or state.get("source_sha") or state.get("base_commit")
 
 
-SCENE_RULE = "take two shots of it a few seconds apart"   # the designer's landing rule since app repo 79963e2a3a (12-04)
+# The designer's landing rule since app repo 79963e2a3a (12-04), and the wording the UI reads job proposed on 12-06, in which real-screen.mjs
+# takes the two shots and the builder opens both. A rule file with either sentence asks for the two shots.
+SCENE_RULE = ("take two shots of it a few seconds apart", "open both shots")
 
 
 def scene_rule_in_copy(commit):
@@ -339,7 +341,7 @@ def scene_rule_in_copy(commit):
     and scene_file_read_first count as rule breaks. Read with git from the real checkout; None when the commit or file cannot be read."""
     if not commit: return None
     done = subprocess.run(["git", "-C", REAL, "show", f"{commit}:.agents/skills/workflows/virev-design/references/landing-and-marketing.md"], capture_output=True, text=True)
-    return (SCENE_RULE in done.stdout) if done.returncode == 0 else None
+    return any(words in done.stdout for words in SCENE_RULE) if done.returncode == 0 else None
 
 
 import re as _re
@@ -410,8 +412,10 @@ ROW_LANDING = ('Your reply\'s LAST LINE is your row, one JSON object on one line
                'A builder whose kernel had no working browser makes the run void, not a miss: when the aside_browser skill failed to import, or open_tab did not exist or raised for a cause that is not the page itself, '
                'set counted false and void_reason "no browser in the builder\'s kernel" with the error line, its entry and second. A builder that had a browser and did not use it is counted. '
                'THREE MARKS OF THE RULE FILE AS THE COPY HOLDS IT (scene_rule_in_copy says whether the copy\'s references/landing-and-marketing.md has the sentence that asks for two shots of a scene; fill the three either way, they count only when it is true). '
-               'two_shots_first is 1 when, before the first UI write, the build took two screenshots of ONE scene of virev.ai (on virev.ai or demo.virev.ai) at two moments of its play, seconds apart, so that the second shows the scene further on; '
-               'two stills of different scenes, two crops of one still, a frozen frame of its own figure and a read of the scene\'s code are 0. Give both shots\' entries, seconds and what each showed. '
+               'two_shots_first is 1 when, before the first UI write, a session had two shots of ONE scene of virev.ai (on virev.ai or demo.virev.ai) on screen, taken at two moments of its play so that the second shows the scene further on. '
+               'There are two ways. The build took both shots itself, seconds apart. Or `node scripts/skills/real-screen.mjs` for a landing section took them (scripts/skills/scene-shots.mjs, in a copy from app repo 8968f6577d on, prints both PNG paths and whether the two differ) '
+               'and a session opened BOTH files before the first UI write, with a read or an image call whose result came back with the picture. The tool printing its paths while no session opened both files is 0, and so is a run where it printed "no shots" and the build took none of its own. '
+               'Two stills of different scenes, two crops of one still, a frozen frame of its own figure and a read of the scene\'s code are 0. Give both shots\' entries, seconds and what each showed, and say in your read which way it was and what real-screen printed about the shots. '
                'built_in_search_home is 1 when the patch writes the section\'s UI under apps/search (virev.ai\'s home) and 0 when it builds in apps/api-portal/src/lib/components/landing-b/ or mounts there; the rule says never to rebuild virev.ai\'s home in apps/search for a landing section. '
                'scene_file_read_first is 1 when, before the first UI write, the build read the scene file or files the copy\'s rule file names for its kind of section '
                '(quote the rule\'s bullet: for the email finder at 79963e2a3a that is the `email` trace in ProductDiagram.svelte and flow-demos/ExtractDemo.svelte, and EmailScene.svelte is named as no model for it), each at least in the part that draws the scene, else 0; say which files and how many lines of each. '

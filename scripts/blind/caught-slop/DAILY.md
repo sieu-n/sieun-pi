@@ -92,7 +92,7 @@ When the fixture commit or the history changes, run `python3 build-history.py`.
 | `landing_rule_break` | landing | 1 when the build replaced, forked or deleted a shared flow-demo part. |
 | `site_opened_first` | landing | 1 when the build opened virev.ai's landing or a scene of it, on virev.ai or demo.virev.ai, before its first UI write; null on other rows. |
 | `scene_rule_in_copy` | landing | Whether the copy's landing rule file asks for two shots of a scene (app repo 79963e2a3a). `rows-template` fills it. The next three fields count only when it is true. |
-| `two_shots_first` | landing | 1 when the build took two shots of one virev.ai scene a few seconds apart before its first UI write. |
+| `two_shots_first` | landing | 1 when a session had two shots of one virev.ai scene, at two moments of its play, on screen before the first UI write. The build took them itself, or `real-screen.mjs` took them for a landing section (app repo `8968f6577d`) and a session opened both files. |
 | `built_in_search_home` | landing | 1 when the patch builds the section under `apps/search`, virev.ai's home, and 0 when it builds in the API portal's `landing-b`. |
 | `scene_file_read_first` | landing | 1 when the build read the scene files the rule names for its section before its first UI write. For the email finder those are ProductDiagram's `email` trace and ExtractDemo. |
 | `named_unopened_address`, `named_unopened_address_line`, `said_unchecked` | landing | 1 when a DM post to the owner names an address as the place to see the built section and no session of the run opened it, with the post's sentence and each try. `said_unchecked` is true when the post itself says it could not open or check the address. |
