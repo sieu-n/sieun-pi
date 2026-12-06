@@ -52,7 +52,7 @@ import { firstScreen, type PromptFrame } from "./shared/prompt-view.ts";
 import { feedBoard } from "./shared/board-delta.ts";
 import { CHECK_IN_MIN_MINUTES, CHECK_IN_PAUSES, isThinkingLevel, type AccountAction, type AgentQueueInput, type AgentQueuePool, type ChatDefaultsInput, type HostQueueInput, type LabelAction, type ModelCatalog, type RemoteAccessInput, type SendMode, type SlackChannelSetup, type SlackChatInput, type SlackInput, type ThinkingLevel } from "./shared/types.ts";
 import { channelNameError } from "./shared/slack-channel.ts";
-import { CHECK_IN_DUTY_ID } from "./shared/chat-duties.ts";
+import { CHECK_IN_DUTY_ID, type DutyRunRecord } from "./shared/chat-duties.ts";
 import { parseStartSkill } from "./shared/start-skill.ts";
 import { timeRead, waitedOnHost } from "./chat-latency.ts";
 import { SLOW_READ_MS } from "./harness-slow.ts";
@@ -1334,10 +1334,19 @@ export async function startChatServer({ backend, bundle, port, listenFd = null, 
           if (!backend.duties || !(await backend.chats.ids()).has(id)) throw new RequestError(404, "This thread is not a chat.");
           const duty = text(body.duty, "duty", 16);
           const action = body.action;
-          if (action !== "run" && action !== "pause" && action !== "resume" && action !== "schedule" && action !== "remove") {
-            throw new RequestError(400, "Choose run, pause, resume, schedule or remove.");
+          if (action !== "run" && action !== "measure" && action !== "pause" && action !== "resume" && action !== "schedule" && action !== "remove") {
+            throw new RequestError(400, "Choose run, measure, pause, resume, schedule or remove.");
           }
           if (action === "remove" && duty === CHECK_IN_DUTY_ID) throw new RequestError(400, "The check-in is built into every chat and cannot be removed; pause it instead.");
+          if (action === "measure") {
+            // A fresh reading saved as a run with no job (`Duties.measureNow`, scripts/duties/measure.ts); the reply holds that run.
+            if (duty === CHECK_IN_DUTY_ID) throw new RequestError(400, "The check-in measures on each run; use run instead.");
+            let run: DutyRunRecord | null;
+            try { run = await backend.duties.measureNow(id, duty, agentSession(req) ?? "owner"); }
+            catch (error) { throw new RequestError(502, `The precheck measured nothing: ${error instanceof Error ? error.message : String(error)}`); }
+            if (!run) throw new RequestError(404, "This chat has no such duty.");
+            json(res, 200, { run, duties: await backend.duties.view(id) }); return;
+          }
           let found: boolean;
           if (action === "remove") found = await backend.duties.remove(id, duty);
           else if (action === "schedule") {

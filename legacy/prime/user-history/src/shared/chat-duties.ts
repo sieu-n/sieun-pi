@@ -192,7 +192,8 @@ export const STILL_WORKING = "skipped: previous run still working";
 /** `push`: a red standing duty with no job at work on it, run again at the chat's check-in interval (`pushMisses` in src/duty-push.ts). */
 /** `rerun`: the one rerun of a cut run (`DutyRunRecord.cut`), at the first tick pi-pool admits the cut job's tree (`Duties.rerunCut`). */
 /** `host-back`: the rerun of a run that waited on a box Tailscale read offline (`DutyRunRecord.hostAway`), at the first tick it reads online. */
-export type DutyTrigger = "schedule" | "catch-up" | "owner" | "verify" | "push" | "rerun" | "host-back";
+/** `measure`: a fresh reading a job or the owner asked for (`Duties.measureNow`), saved with its `source` and no job. */
+export type DutyTrigger = "schedule" | "catch-up" | "owner" | "verify" | "push" | "rerun" | "host-back" | "measure";
 export type DutyVerdict = "met" | "missed" | "error" | "skipped";
 /**
  * `lastEventAt` is the precheck's time of the newest event a windowed count counts (`PrecheckOutput.lastEventAt`), `windowMs` its window, and
@@ -227,6 +228,8 @@ export interface DutyRunRecord {
   after?: AfterMeasure;
   /** Set when the run's job ended cut, so the run did not do its work and reruns (`cutReruns` in src/chat-duty-run.ts). */
   cut?: DutyCut;
+  /** On a `measure` run, who asked for the reading: the caller's session id, or `owner` from the card. */
+  source?: string;
   /** On a rerun (trigger `rerun` or `host-back`), the `at` of the run it reruns: the record that that run was rerun. */
   rerunOf?: number;
   /** The hosts.json name of a box the precheck found offline on Tailscale (`hostAwayOf`), so the run reruns once it is back (`Duties.rerunHostBack`). */

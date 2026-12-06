@@ -368,6 +368,8 @@ export class Duties {
    * beside that run's after-job measure and started a job that ran the reopen check a second time (20261018-1556).
    */
   private readonly afters = new Map<string, Promise<void>>();
+  /** The fresh reading going per `<chatId>/<dutyId>` (`measureNow`), which a second ask shares, since both would write its precheck files. */
+  private readonly measures = new Map<string, Promise<DutyRunRecord | null>>();
   /** Each job's cut as read from its transcript (`cutOf`), once per job. */
   private readonly cuts = new Map<string, Promise<DutyCut | null>>();
   /** The cut runs this process started a rerun of, by `<chatId>/<dutyId>@<at>`, for a rerun that ends with no record (`rerunCut`). */
@@ -960,6 +962,40 @@ export class Duties {
     }
     if (!(await this.store.list(chatId)).some(duty => duty.id === dutyId)) return false;
     return this.start(chatId, dutyId, "owner", null);
+  }
+
+  /**
+   * A fresh reading of a standing duty, saved as a run with trigger `measure` and its `source`, and no job, so the newest reading is the one the
+   * card and d9 show (`verdictNow`). Null when the duty is unknown; throws, and saves nothing, when the precheck fails or measures nothing. On
+   * 12-06 metal-management's d1 read red in d9 from a 10:05Z after-job measure until its next daily run, while d9's jobs ran its precheck by hand
+   * at 10:07Z and 12:08Z and read all 4 metrics on target, readings no run kept. A second call while one measures shares it.
+   */
+  measureNow(chatId: string, dutyId: string, source: string): Promise<DutyRunRecord | null> {
+    const key = `${chatId}/${dutyId}`;
+    const going = this.measures.get(key);
+    if (going) return going;
+    const measure = this.measure(chatId, dutyId, source).finally(() => this.measures.delete(key));
+    this.measures.set(key, measure);
+    return measure;
+  }
+
+  private async measure(chatId: string, dutyId: string, source: string): Promise<DutyRunRecord | null> {
+    const duty = (await this.store.list(chatId)).find(entry => entry.id === dutyId);
+    if (!duty) return null;
+    const at = this.now();
+    const lastRuns = (await this.store.runs(chatId)).filter(run => run.duty === dutyId && run.verdict !== "skipped");
+    const dir = this.store.chatDir(chatId);
+    const detail = join(dir, `${dutyId}-${runStamp(at)}-measure.json`);
+    const output = await this.precheck(chatId, duty, dir, detail, lastRuns.slice(0, 10), "measure");
+    const judged = judge(duty.metrics, output, { now: at, runs: lastRuns });
+    if (judged.verdict === "error") throw new Error(judged.summary);
+    const readings = outputReadings(duty.readings, output);
+    const record: DutyRunRecord = { duty: dutyId, at, slot: at, trigger: "measure", source, ms: this.now() - at, verdict: judged.verdict, metrics: judged.metrics,
+      summary: judged.summary, detail, ...(judged.parts ? { parts: judged.parts } : {}), ...(judged.items ? { items: judged.items } : {}), ...(readings ? { readings } : {}) };
+    await this.store.appendRun(chatId, record);
+    this.log(`duty ${chatId.slice(0, 8)}/${dutyId}: measured for ${source}, ${record.verdict}, ${record.summary}`);
+    await this.writeReadings(chatId, dutyId, record);
+    return record;
   }
 
   /**
@@ -1824,16 +1860,16 @@ export class Duties {
 
   /**
    * Runs the precheck with the file contract; its state advances only when a scheduled run's precheck exits 0 with a valid output. An after-job
-   * measure (`after`) reads the state but keeps none, so the next run's precheck counts from the same point, and it has its own files, so it can
-   * run beside a run of the same duty. PRECHECK_MODE tells the precheck which one it is, since only a run sends its `tells`. DUTY_CHAT names
+   * measure (`after`) or a fresh reading (`measure`) reads the state but keeps none, so the next run's precheck counts from the same point, and
+   * each has its own files, so it can run beside a run of the same duty. PRECHECK_MODE tells the precheck which one it is, since only a run sends its `tells`. DUTY_CHAT names
    * the chat that owns the duty, so a precheck reads its own chat's board or alerts without typing the id (rule c281). Throws with the
    * reason otherwise.
    */
-  private async precheck(chatId: string, duty: Duty, dir: string, outputFile: string, lastRuns: readonly DutyRunRecord[], mode: "run" | "after" = "run"): Promise<PrecheckOutput> {
+  private async precheck(chatId: string, duty: Duty, dir: string, outputFile: string, lastRuns: readonly DutyRunRecord[], mode: "run" | "after" | "measure" = "run"): Promise<PrecheckOutput> {
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const stateFile = join(dir, `${duty.id}.state.json`);
-    const nextState = join(dir, `${duty.id}.state.${mode === "run" ? "next" : "after"}.json`);
-    const lastRunsFile = join(dir, `${duty.id}.last-runs${mode === "run" ? "" : ".after"}.json`);
+    const nextState = join(dir, `${duty.id}.state.${mode === "run" ? "next" : mode}.json`);
+    const lastRunsFile = join(dir, `${duty.id}.last-runs${mode === "run" ? "" : `.${mode}`}.json`);
     await copyFile(stateFile, nextState).catch(async () => { await writeFile(nextState, "{}", { mode: 0o600 }); });
     await writeFile(lastRunsFile, JSON.stringify(lastRuns), { mode: 0o600 });
     await rm(outputFile, { force: true });
