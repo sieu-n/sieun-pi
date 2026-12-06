@@ -263,6 +263,46 @@ test('the page API refuses a ref to a file or definition only the checkout holds
 	assert.deepEqual(pageWriteReasons(f.repo, CAMPAIGNS, before, v81), [], 'the write passes once the code commit lands');
 });
 
+// 2026-12-06: Crawler guy wrote apps/crawler-v3/adding-a-platform/enrichment.html v23 at 04:38Z with `enrichAsk` and
+// `_ENRICH_ASKS` from its uncommitted reads.py edit, whose commit e6d0cf0003 reached dev/sieun at 04:57Z. The wiki dream writer read
+// HEAD at 04:44Z, found neither name and wrote v24 back to `enrichState`.
+test('the page API refuses a code word only uncommitted edits of a cited file hold, and passes once the code commit lands', (t) => {
+	const f = codeRepo();
+	const pi = process.env.SIEUN_PI_REPO;
+	process.env.SIEUN_PI_REPO = f.env.SIEUN_PI_REPO;
+	t.after(() => {
+		if (pi === undefined) delete process.env.SIEUN_PI_REPO;
+		else process.env.SIEUN_PI_REPO = pi;
+		rmSync(f.repo, { recursive: true, force: true });
+	});
+	const ENRICHMENT = 'apps/crawler-v3/adding-a-platform/enrichment.html';
+	const READS = 'apps/crawler-v3/src/platforms/instagram/reads.py';
+	const IDENTITY = 'apps/crawler-v3/src/catalog/identity.py';
+	const page = (body) =>
+		html({ title: 'AI enrichment', description: 'd', last_verified: '2026-12-06T04:30Z', source_refs: [READS] }, body);
+	const before = page('<p>Each batch row carries <code>enrichState</code>.</p>');
+	f.commit(
+		f.write(READS, 'def _batch_row(row):\n    return {"enrichState": row}\n'),
+		f.write(IDENTITY, 'RESHARE_NOTE = 1\n'),
+		f.page(ENRICHMENT, before),
+	);
+	f.write(READS, '_ENRICH_ASKS = {"none": "ask"}\n\ndef _batch_row(row):\n    return {"enrichState": row, "enrichAsk": _ENRICH_ASKS[row]}\n');
+	const v23 = page('<p>Each batch row carries <code>enrichState</code> and <code>enrichAsk</code>, from <code>_ENRICH_ASKS</code>.</p>');
+	const [reason, ...rest] = pageWriteReasons(f.repo, ENRICHMENT, before, v23);
+	assert.deepEqual(rest, []);
+	assert.match(
+		reason ?? '',
+		new RegExp(`it names \`_ENRICH_ASKS\`, \`enrichAsk\`, which only uncommitted edits of ${READS} hold.*write these facts after the code commit lands`),
+	);
+	assert.deepEqual(pageWriteReasons(f.repo, ENRICHMENT, v23, v23), [], 'a word the page already had passes');
+	f.write(READS, 'from catalog.identity import RESHARE_NOTE\n\ndef _batch_row(row):\n    return {"enrichState": row}\n');
+	const named = page('<p>Each batch row carries <code>enrichState</code> and reads <code>RESHARE_NOTE</code>.</p>');
+	assert.deepEqual(pageWriteReasons(f.repo, ENRICHMENT, before, named), [], 'a word HEAD holds in another file of the app passes');
+	f.write(READS, '_ENRICH_ASKS = {"none": "ask"}\n\ndef _batch_row(row):\n    return {"enrichState": row, "enrichAsk": _ENRICH_ASKS[row]}\n');
+	f.commit(READS);
+	assert.deepEqual(pageWriteReasons(f.repo, ENRICHMENT, before, v23), [], 'the write passes once the code commit lands');
+});
+
 // 2026-11-09 and 2026-11-10: two wiki dream splits of pages near the read cap made 10 children that kept their parent's dated name,
 // such as domains/devops/ci-time/changes-since-10-19-promote.html, and agent factory's core wiki audit of 2026-12-05 (c283) found
 // them among 68 leftovers. Rule 11 refuses a new apps/ or domains/ page whose path holds a date and names the path.

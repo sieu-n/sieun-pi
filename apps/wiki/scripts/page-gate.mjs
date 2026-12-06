@@ -35,7 +35,10 @@
  *      subject, and a dated record goes to a session or agents/ folder. Why: on 2026-11-09 and 2026-11-10 two wiki dream splits of
  *      pages near the read cap made 10 children such as domains/devops/ci-time/changes-since-10-19-promote.html, which kept the
  *      dated name of their parent, and agent factory's core wiki audit of 2026-12-05 (c283) counted dated children among 68 leftovers.
- * Rules 3 to 6, 8 and 9 judge only what the write adds, because 265 of 296 curated pages had no `last_verified` on 2026-10-19
+ *  12. In the page API only (pageWriteReasons), a write may not add a `<code>` word that only uncommitted edits of a cited repo file
+ *      hold (uncommittedWordsReason), because the wiki dream reads the page against HEAD and writes such a fact back, as it did to
+ *      apps/crawler-v3/adding-a-platform/enrichment.html on 2026-12-06.
+ * Rules 3 to 6, 8, 9 and 12 judge only what the write adds, because 265 of 296 curated pages had no `last_verified` on 2026-10-19
  * and a rule on the whole page would refuse every edit to them.
  *
  *   node apps/llm-wiki/scripts/page-gate.mjs <rev> <changed page>...
@@ -66,9 +69,9 @@ import { curatedOnDisk } from './dup-held.mjs';
 import { wikiConfig } from '../src/lib/wiki-config.mjs';
 import { definitionCode, definitionText, symbolRef } from '../src/lib/definitions.mjs';
 import { siblingRef, siblingRepos } from '../src/lib/sibling-repos.mjs';
-import { dayStart, under, verifiedAt } from '../src/lib/stale-rules.mjs';
+import { citedWords, dayStart, under, verifiedAt } from '../src/lib/stale-rules.mjs';
 import { citedRefs, hrefsOf, landedClaims, missingCodeRefs, notLandedLines, parseMeta, resolveHref, stagingLands } from './wiki-health.mjs';
-import { checkedAt, commitsBehind } from './behind-commits.mjs';
+import { blobsAt, checkedAt, commitsBehind } from './behind-commits.mjs';
 
 const CONTENT = 'apps/llm-wiki/content/';
 const HOME = 'index.html';
@@ -304,9 +307,61 @@ export function datedPathReason(page) {
 	);
 }
 
+/** Whether `text` holds `word` whole, as `git grep -w` matches it. */
+const holdsWord = (text, word) =>
+	text !== null && new RegExp(`(?<![A-Za-z0-9_])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_])`).test(text);
+
+/** The folder `git grep` reads for a cited file: `apps/<app>` or `packages/<name>`, else its top folder, or the file at the root. */
+function grepScope(file) {
+	const parts = file.split('/');
+	const depth = parts[0] === 'apps' || parts[0] === 'packages' ? 2 : 1;
+	return parts.length > depth ? parts.slice(0, depth).join('/') : file;
+}
+
+/**
+ * Rule 12: why the write of `html` over `old` names in `<code>` a word that only uncommitted edits in the checkout at `root`
+ * hold, or null. A word counts when the write adds it (citedWords tokens), a repo file the page cites holds it on disk, and HEAD
+ * holds it in no cited file and nowhere in their app folders (grepScope), so a word the edit imports from elsewhere passes.
+ * Why: on 2026-12-06 at 04:38Z Crawler guy wrote apps/crawler-v3/adding-a-platform/enrichment.html v23 with `enrichAsk` and
+ * `_ENRICH_ASKS` from its uncommitted reads.py and enrichAsk.ts edits, whose commit e6d0cf0003 reached dev/sieun only at
+ * 04:57Z. The wiki dream writer read HEAD at 04:44Z as its runbook says, found neither name, wrote v24 back to `enrichState`,
+ * and Crawler guy wrote the page a third time at 04:59Z.
+ */
+function uncommittedWordsReason(root, page, old, html) {
+	const had = old === undefined ? new Set() : citedWords(old).tokens;
+	const added = [...citedWords(html).tokens].filter((word) => !had.has(word));
+	if (!added.length) return null;
+	const files = [...new Set([...citedRefs(pageOf(page, html)).values()].flat())].filter((at) => {
+		if (/^[^/]*:/.test(at)) return false;
+		const full = path.join(root, at);
+		return existsSync(full) && statSync(full).isFile();
+	});
+	const onDisk = new Map(files.map((file) => [file, readFileSync(path.join(root, file), 'utf8')]));
+	const fresh = added.filter((word) => files.some((file) => holdsWord(onDisk.get(file), word)));
+	if (!fresh.length) return null;
+	const atHead = blobsAt(root, files.map((file) => `HEAD:${file}`));
+	const lacking = fresh.filter((word) => !files.some((file) => holdsWord(atHead.get(`HEAD:${file}`) ?? null, word)));
+	if (!lacking.length) return null;
+	const grep = spawnSync(
+		'git',
+		['-C', root, 'grep', '-o', '-h', '-w', '-F', '-I', ...lacking.flatMap((word) => ['-e', word]), 'HEAD', '--', ...new Set(files.map(grepScope))],
+		{ maxBuffer: Infinity },
+	);
+	if (grep.error || grep.status > 1) throw new Error(`git grep failed: ${String(grep.stderr ?? grep.error).trim()}`);
+	const found = new Set(String(grep.stdout).split('\n'));
+	const only = lacking.filter((word) => !found.has(word)).sort();
+	if (!only.length) return null;
+	const holders = files.filter((file) => only.some((word) => holdsWord(onDisk.get(file), word)));
+	return (
+		`it names ${only.map((word) => `\`${word}\``).join(', ')}, which only uncommitted edits of ${holders.join(', ')} hold and HEAD ` +
+		`does not, so the wiki dream, which reads the page against HEAD, would write it back; write these facts after the code ` +
+		`commit lands`
+	);
+}
+
 /**
  * Why the page API (src/lib/server/wiki-write.ts) refuses one write of the curated page `page` (a content path), from
- * rules 3, 4, 8 and 11, as one reason each; empty when the write passes. `before` is the page on disk, or null for a new page.
+ * rules 3, 4, 8, 11 and 12, as one reason each; empty when the write passes. `before` is the page on disk, or null for a new page.
  * A repo path or `path::name` definition the write adds must be in the repo at `root` at HEAD (lackingRefs); a wiki
  * page path still resolves on disk. Most page writes come through the API, and on 2026-10-19 it took the pages behind
  * 37 of the 47 stale_vs_code items with no check.
@@ -324,6 +379,8 @@ export function pageWriteReasons(root, page, before, after) {
 	const unverified = unverifiedReason(page, old, after);
 	if (unverified) reasons.push(unverified);
 	reasons.push(...landedLineReasons(root, page, old, after));
+	const unlanded = uncommittedWordsReason(root, page, old, after);
+	if (unlanded) reasons.push(unlanded);
 	if (!addedRefs(page, old, after).length) return reasons;
 	const shaped = pageOf(page, after);
 	const lacking = lackingRefs(root, 'HEAD', [{ page: shaped, had: old === undefined ? [] : [old] }]).get(page) ?? [];
