@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { SAME_BYTES } from "../../scripts/duties/wiki-leftovers.ts";
 import { factsOpen, leftoverReview, livePaths, withRevisions } from "../../scripts/duties/wiki-leftovers.ts";
-import { changesSince, chunkPaths, claimOf, codeReads, coreLights, createdAt, type DiskFile, firstWriter, FULL_PASS_DAYS, judgeFiles, type Ledger, leftoversOf, type LivePage, mergeRound, moverOf, planPaths, readClaims, refsOf, type ReviewRun, type Row, sameBytesIn, type SourcePage, withToldAt, writerSlug } from "../../scripts/duties/core-wiki.ts";
+import { changesSince, chunkPaths, claimOf, codeReads, coreLights, createdAt, type DiskFile, firstWriter, FULL_PASS_DAYS, judgeFiles, type Ledger, leftoversOf, type LivePage, mergeRound, moverOf, sectionsNotCut, planPaths, readClaims, refsOf, type ReviewRun, type Row, sameBytesIn, type SourcePage, withToldAt, writerSlug } from "../../scripts/duties/core-wiki.ts";
 
 const now = Date.parse("2026-12-06T00:00:00Z");
 const iso = (hoursAgo: number) => new Date(now - hoursAgo * 3_600_000).toISOString();
@@ -315,4 +315,22 @@ test("the revision feed sets a page's change time when an edit left its front ma
   assert.deepEqual(planPaths(read, [{ ...page(path, 14), updated: live.get(path) }]), [path]);
   assert.equal(changesSince(read, now), Date.parse(iso(3)));
   assert.equal(changesSince(undefined, now), now - FULL_PASS_DAYS * 24 * 3_600_000);
+});
+
+test("merge drops a facts section that a leftover part of the target page cuts, and says why on the row (12-06, Crawler guy)", () => {
+  // On 12-06 Crawler guy's target-10k facts were bound for "Tables the study wrote" on identity-quota.html, which that page's part row cut.
+  const target = "apps/crawler-v3/identity-quota.html";
+  const keep = (name: string, section: string) => ({ path: `apps/crawler-v3/${name}.html`, verdict: "leftover", kind: "one-off study", why: "w.", writer: "crawler-guy", mover: "crawler-guy",
+    move_to: { where: "writer folder", path: "agents/crawler-guy/notes/x.html" }, keep_facts: { facts: ["t1"], page: target, section } });
+  const part = { path: target, verdict: "current", kind: "current reference", why: "w.", writer: "crawler-guy",
+    leftover_part: "'Measured numbers, 2026-08-24' through 'Claims withdrawn' (also 'What the study ruled out' and 'Tables the study wrote')" };
+  const live = [page(target), page("apps/crawler-v3/target-10k.html"), page("apps/crawler-v3/other.html")];
+  const next = mergeRound(undefined, [keep("target-10k", "tables  the Study wrote"), keep("other", "Run command"), part], [], live, iso(0), "r", new Set(["crawler-guy"]));
+  const cut = next.rows.find(one => one.path === "apps/crawler-v3/target-10k.html")!.keep_facts!;
+  assert.equal(cut.section, null);
+  assert.match(cut.section_cut!, /^apps\/crawler-v3\/identity-quota\.html's leftover part \("'Measured numbers.*"\) cuts the section "tables  the Study wrote"/);
+  assert.equal(next.rows.find(one => one.path === "apps/crawler-v3/other.html")!.keep_facts!.section, "Run command", "a section the part does not hold stays");
+  const later = mergeRound(mergeRound(undefined, [keep("target-10k", "tables the study wrote")], [], live, iso(0), "r"), [part], [], live, iso(0), "r2");
+  assert.equal(later.rows.find(one => one.path === "apps/crawler-v3/target-10k.html")!.keep_facts!.section, null, "a part read in a later round drops the section too");
+  assert.deepEqual(sectionsNotCut(next.rows), next.rows, "a second pass changes nothing");
 });

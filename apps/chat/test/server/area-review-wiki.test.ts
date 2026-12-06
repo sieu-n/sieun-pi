@@ -182,7 +182,8 @@ test("a current page's leftover part reaches its mover's review as its own item,
   assert.equal(out.metrics.wiki_leftover_parts, 1);
   assert.match(out.flagged.find(flag => flag.kind === "wiki_tidy")!.excerpt, /^1 core wiki part you wrote or own is a leftover/);
   assert.equal(out.flagged.find(flag => flag.kind === "wiki_leftover_part")!.excerpt,
-    'apps/admin/index.html is current, but its part "Review of 11-30" is a leftover (one day\'s review). Cut that part from the page in place, and keep what of it a reader of the page would miss.');
+    'apps/admin/index.html is current, but its part "Review of 11-30" is a leftover (one day\'s review). Cut that part from the page in place, and keep what of it a reader of the page would miss. ' +
+    'Cut every other part of the same kind on the page too, such as session-log links, commit rows, and dated or live counts, not only the quoted span.');
   assert.match(out.tidyLines, /POST \/wiki\/api\/agent\/move \{path, to, author: "crm-developer-vp"\}/);
   assert.deepEqual(leftoverReview(agent, [], new Map(), [], () => true, parts).flagged, [], "a part whose page left the core wiki is no item");
   assert.deepEqual(leftoverReview({ id: "ag_vent", slug: "vent" }, [], undefined, [], () => true, parts).flagged, [], "another agent's part is no item");
@@ -283,4 +284,19 @@ test("a part or a fact to keep whose page changed after d13 read it is not hande
   assert.equal(out.metrics.wiki_leftovers, 0);
   const allDone = leftoverReview(agent, [], live, [], () => true, parts.slice(0, 1));
   assert.deepEqual([allDone.flagged, allDone.metrics], [[], { wiki_items_changed_since_read: 1 }], "with everything done, no red item and only the count");
+});
+
+test("a fact to keep names the section it goes under, or the section a part of its page cuts (12-06, Crawler guy)", () => {
+  // On 12-06 Crawler guy's target-10k facts were bound for "Tables the study wrote" on identity-quota.html, a section that page's own part cut.
+  const agent = { id: "ag_crawler-guy", slug: "crawler-guy" };
+  const live = new Map([["apps/crawler-v3/target-10k.html", 0], ["apps/crawler-v3/identity-quota.html", 0], ["apps/crawler-v3/x.html", 0]]);
+  const row = (keep: LeftoverRow["keep_facts"]): LeftoverRow => ({ path: "apps/crawler-v3/target-10k.html", writer: "crawler-guy", mover: "crawler-guy", told_at: null, keep_facts: keep });
+  const step = (keep: LeftoverRow["keep_facts"]) => leftoverReview(agent, [row(keep)], live).flagged.find(flag => flag.kind === "wiki_leftover")!.excerpt;
+  assert.match(step({ facts: ["t1"], page: "apps/crawler-v3/identity-quota.html", section: "Tables" }), /Put on apps\/crawler-v3\/identity-quota\.html under its section "Tables" first/);
+  assert.match(step({ facts: ["t1"], page: "apps/crawler-v3/identity-quota.html", section: null, section_cut: "the part cuts it" }),
+    /Put on apps\/crawler-v3\/identity-quota\.html \(not in the section d13 first named: the part cuts it\) first/);
+  assert.match(step({ facts: ["t1"], page: "apps/crawler-v3/identity-quota.html" }), /Put on apps\/crawler-v3\/identity-quota\.html first/);
+  const parts = [{ path: "apps/crawler-v3/x.html", leftover_part: "Old run", mover: "crawler-guy", keep_facts: { facts: ["t1"], page: "apps/crawler-v3/identity-quota.html", section: "Tables" } }];
+  assert.match(leftoverReview(agent, [], live, [], () => true, parts).flagged.find(flag => flag.kind === "wiki_leftover_part")!.excerpt,
+    /First put on apps\/crawler-v3\/identity-quota\.html under its section "Tables" each of these facts/);
 });

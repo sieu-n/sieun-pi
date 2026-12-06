@@ -39,6 +39,7 @@ A page is a leftover when it is one of these.
 - An answer to one question someone asked once.
 - A job report or session log: what a job did, found or measured on one day.
 - A dated snapshot: numbers or state of one day that nobody updates.
+- A census: a count read from a live system, such as containers running per box or rows in a table, with or without a date. It is true only on the day someone read it, and nobody updates it. On 12-06 devops guy's job cut a dated before-and-after table from domains/devops/komodo/index.html and put undated live counts ("102 of 107" containers running) back, because this brief named only dated counts. On a current page, set `leftover_part` to the census, so its owner keeps only the command that reproduces it and what that command measures.
 - A proposal that was built (the current reference now covers it) or dropped.
 - A duplicate of another page that says the same thing.
 - Raw data: a probe dump, transcript or measurement file that no current page cites. A data file a current page cites, such as an experiment's own run data, stays beside that page in any folder.
@@ -64,7 +65,10 @@ On 12-05 devops guy moved domains/devops/komodo/docker-map.html and domains/devo
 
 1. List each fact on the page that still holds today, such as which service runs where, a domain's records, a table's fields, a command people run or a limit in force. Leave out the dated framing: the question, one day's counts, the before and after of one cleanup.
 2. For each fact, grep the core folder of its subject for a current page that holds it (`GET http://127.0.0.1:5184/wiki/api/agent/grep?pattern=<a distinctive word of the fact>&glob=<root>/**&context=0`), and open the hit to check that it says the same.
-3. When no current core page holds one or more facts, set `keep_facts` to `{"facts": ["<fact>", ...], "page": "<path>"}`. The page is the current page that should hold them, or a new page named for its subject when none fits, such as `domains/devops/komodo/containers.html`. Its `why` says that these facts go there first.
+3. When no current core page holds one or more facts, set `keep_facts` to `{"facts": ["<fact>", ...], "page": "<path>", "section": "<heading>"}`. The page is the current page that should hold them, or a new page named for its subject when none fits, such as `domains/devops/komodo/containers.html`. The section is the heading on that page the facts go under, or null for a new section or a new page. Its `why` says that these facts go there first.
+4. Never name a target section that is itself a leftover part, such as a study's own tables or one day's readings. Before you name one, read the target page's entry in the `parts` list of `/home/sieun/.pi/agent/chat/agents/ag_agent-factory/wiki-leftovers.json`, and judge the section yourself as "Kinds" says. On 12-06 a row told Crawler guy to put three table names under "Tables the study wrote" on apps/crawler-v3/identity-quota.html, while that page's own part row told it to cut that section, so the facts were never placed. Pick a section that stays, or set `section` to null. Merge drops a section that the target page's part names and writes why on the row.
+
+A count read from a live system is no fact to keep. Keep the command that reads it instead.
 
 A leftover with such facts never gets a bare move. A leftover whose facts all sit on a current page, or that holds no fact still true, keeps `keep_facts` null.
 
@@ -116,6 +120,6 @@ Write a JSON file at `<round>/rows/<id>.json`:
 
 Name a leftover's target only in `move_to`, never in `why`: on 12-05 a row's why said archive/ while its move_to said the writer's notes, and the item named both. A page whose own why keeps some sections current is a current page with a `leftover_part`, never a leftover.
 
-For a leftover, `verdict` is "leftover", `move_to` is `{"where": "writer folder | archive | fold into", "path": "<target path>"}`, `cause_hint` is one sentence, `mover` is an agent slug or empty, and `keep_facts` is `{"facts": [...], "page": "<path>"}` or null, as "Facts that still hold" says. `covered_by` is a page path or null, as "New pages beside an older page" says. A current page with a leftover part sets `leftover_part` and `mover` the same way. Write one row for every page and every data file in your chunk, none skipped. Never guess a writer: keep the chunk file's value, or "unknown".
+For a leftover, `verdict` is "leftover", `move_to` is `{"where": "writer folder | archive | fold into", "path": "<target path>"}`, `cause_hint` is one sentence, `mover` is an agent slug or empty, and `keep_facts` is `{"facts": [...], "page": "<path>", "section": "<heading>" or null}` or null, as "Facts that still hold" says. `covered_by` is a page path or null, as "New pages beside an older page" says. A current page with a leftover part sets `leftover_part` and `mover` the same way. Write one row for every page and every data file in your chunk, none skipped. Never guess a writer: keep the chunk file's value, or "unknown".
 
 Then send your parent one short message with `await agent_message.send(..., receiver_role="parent")`: the rows file path, how many rows, how many leftovers, and any page you could not read.

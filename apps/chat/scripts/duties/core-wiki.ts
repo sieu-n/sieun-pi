@@ -208,6 +208,22 @@ const updatedMap = (live: readonly LivePage[]): Map<string, number | undefined> 
 const keptFor = (row: Row, livePaths: ReadonlySet<string>, updated: ReadonlyMap<string, number | undefined>): boolean =>
   livePaths.has(row.path) || (row.verdict === "leftover" && factsOpen(row, updated));
 
+const fold = (text: string): string => text.toLowerCase().replace(/[\s"'“”‘’]+/g, " ").trim();
+/**
+ * Each row whose `keep_facts` names a section that a leftover part of its target page holds, with that section dropped and the reason in
+ * `section_cut`: the facts still wait for the page, under another section. On 12-06 a row told Crawler guy to put three table names under
+ * "Tables the study wrote" on apps/crawler-v3/identity-quota.html, and that page's part row told it to cut the section, so the facts were
+ * never placed. The check reads the part's text for the section's heading, from rows of any round.
+ */
+export function sectionsNotCut(rows: readonly Row[]): Row[] {
+  const parts = new Map(rows.filter(row => row.verdict === "current" && row.leftover_part).map(row => [row.path, row.leftover_part!]));
+  return rows.map(row => {
+    const keep = row.keep_facts, section = keep?.section?.trim(), part = keep ? parts.get(keep.page) : undefined;
+    if (!keep || !section || !part || !fold(part).includes(fold(section))) return row;
+    return { ...row, keep_facts: { ...keep, section: null, section_cut: `${keep.page}'s leftover part ("${part}") cuts the section "${section}", so these facts go under a section that stays` } };
+  });
+}
+
 /**
  * The ledger after a round: each row a reader wrote replaces the old one, a row whose page left the core wiki (moved, archived, deleted)
  * drops out, and a leftover keeps the day it was first seen and first listed for its writer. `missing` names planned paths no reader wrote.
@@ -215,7 +231,8 @@ const keptFor = (row: Row, livePaths: ReadonlySet<string>, updated: ReadonlyMap<
  * core page that is not newer, and the row then becomes a leftover of BESIDE_KIND that its writer supersedes to that page.
  * `readAt` is the round's plan time, which each read row takes as its read_at: a reader reads the page after the plan, so a change after the
  * plan may be newer than what it read, and the next plan reads that page again. Until 12-06 read_at was the merge time, so a page changed
- * between a reader's read and the merge kept the old verdict and its leftover part as if read after the change.
+ * between a reader's read and the merge kept the old verdict and its leftover part as if read after the change. A facts section that a part
+ * of its target page cuts is dropped (`sectionsNotCut`).
  */
 export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], planned: readonly string[], live: readonly LivePage[], at: string, dir: string,
   agents: ReadonlySet<string> = new Set(), claims: readonly Claim[] = [], fresh: Readonly<Record<string, string>> = {}, readAt: string = at): Ledger {
@@ -254,7 +271,7 @@ export function mergeRound(old: Ledger | undefined, read: readonly ReadRow[], pl
     });
   }
   const updated = updatedMap(live);
-  const kept = [...rows.values()].filter(row => keptFor(row, livePaths, updated)).sort((a, b) => a.path.localeCompare(b.path));
+  const kept = sectionsNotCut([...rows.values()]).filter(row => keptFor(row, livePaths, updated)).sort((a, b) => a.path.localeCompare(b.path));
   return { at, pages: pages.length, round: { at, dir, planned: planned.length, read: got.size, missing: planned.filter(path => !got.has(path)) }, rows: kept,
     ...(old?.files ? { files: old.files, files_at: old.files_at } : {}) };
 }

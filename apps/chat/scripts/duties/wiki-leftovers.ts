@@ -18,8 +18,14 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix } from "node:path";
 
-/** Facts on a leftover that still hold and sit on no current core page, with the core page that should hold them (core-wiki-reader.md). */
-export interface KeepFacts { facts: string[]; page: string }
+/**
+ * Facts on a leftover that still hold and sit on no current core page, with the core page that should hold them and the heading there, or
+ * null for a new section (core-wiki-reader.md). `section_cut` says why merge dropped a section that a leftover part of that page cuts.
+ */
+export interface KeepFacts { facts: string[]; page: string; section?: string | null; section_cut?: string }
+/** Where on its page a row's facts go, as the item says it: under the reader's section, or away from the section a part of that page cuts. */
+export const factsPlace = (keep: KeepFacts): string =>
+  keep.section?.trim() ? ` under its section "${keep.section.trim()}"` : keep.section_cut ? ` (not in the section d13 first named: ${keep.section_cut})` : "";
 export interface LeftoverRow {
   path: string; writer: string; mover?: string; why?: string; move_to?: { where?: string; path?: string } | null; verdict?: string;
   keep_facts?: KeepFacts | null; told_at?: string | null;
@@ -142,7 +148,7 @@ export async function livePaths(server: string, get: typeof fetch = fetch, since
 function stepOf(row: LeftoverRow, slug: string, live: LiveCore | undefined): string {
   const keep = factsOpen(row, live) ? row.keep_facts! : undefined;
   // A reader lists every fact it found on no current page, also code facts the page named in passing, so the mover decides which to keep.
-  const facts = keep ? `Put on ${keep.page} first each of these facts that a reader of that page would miss, starting the page when it does not exist, ` +
+  const facts = keep ? `Put on ${keep.page}${factsPlace(keep)} first each of these facts that a reader of that page would miss, starting the page when it does not exist, ` +
     `and drop the rest with one line why in your report: ${keep.facts.join("; ")}. ` : "";
   if (keep && live && !live.has(row.path)) return `${facts}The page already left the core wiki, so these facts are all that is left to do.`;
   // An index page takes its folder's name, so it never lands on the notes folder's own index (Crawler guy's evidence/index.html, 12-05).
@@ -240,8 +246,10 @@ export function leftoverReview(agent: { id: string; slug: string }, rows: readon
       ...myParts.map((part): Flag => ({
         kind: "wiki_leftover_part", sig: `${agent.id}:leftover_part:${part.path}`,
         excerpt: `${part.path} is current, but its part "${part.leftover_part.slice(0, 120)}" is a leftover${part.why ? ` (${part.why.replace(/\.$/, "")})` : ""}. ` +
-          `Cut that part from the page in place, and keep what of it a reader of the page would miss.` +
-          (part.keep_facts?.facts?.length ? ` First put on ${part.keep_facts.page} each of these facts from it that a reader of that page would miss, starting the page when it does not exist: ${part.keep_facts.facts.join("; ")}.` : ""),
+          `Cut that part from the page in place, and keep what of it a reader of the page would miss. ` +
+          // On 12-06 Crawler guy's part subagents cut only the quoted span and left session-log links and commit rows of the same kind on 5 pages.
+          `Cut every other part of the same kind on the page too, such as session-log links, commit rows, and dated or live counts, not only the quoted span.` +
+          (part.keep_facts?.facts?.length ? ` First put on ${part.keep_facts.page}${factsPlace(part.keep_facts)} each of these facts from it that a reader of that page would miss, starting the page when it does not exist: ${part.keep_facts.facts.join("; ")}.` : ""),
       })),
     ] : [],
   };
