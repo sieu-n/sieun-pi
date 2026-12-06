@@ -386,14 +386,17 @@ test("the light of his asks' reads is the first light ask-reads.ts wrote, with t
   const scripts = join(dir, "reads-scripts");
   mkdirSync(join(scripts, "duties"), { recursive: true });
   const first = { label: "his asks with every named read made before the answer", value: "40%", target: "at least 100%", color: "red" };
+  const screenRow = { kind: "screen_write_before_reads", light: first.label, at: 1, sig: "screen:ag_portal", agents: ["ag_portal"], color: "red", excerpt: "API portal: 1 of 7 jobs that wrote a screen file had a read of the UI reading list missing or not shown before the first write: unit-inputs." };
   writeFileSync(join(scripts, "duties/ask-reads.ts"), `import { writeFileSync } from "node:fs";
 if (process.env.NO_OUTPUT) { console.error("Error: no definition"); process.exit(1); }
 writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ lights: [${JSON.stringify(first)}, { label: "a kind", value: 1, target: "", color: "green" }],
-  metrics: { asks_checked: 5, asks_missing_reads: 3, asks_unsure: 2, asks_unmeasured: 4 } }));`);
+  metrics: { asks_checked: 5, asks_missing_reads: 3, asks_unsure: 2, asks_unmeasured: 4, screen_jobs: 7, screen_jobs_reads_missing: 1 },
+  flagged: [${JSON.stringify(screenRow)}, { kind: "read_missing", excerpt: "an ask" }] }));`);
   const read = await readsLight(scripts, join(dir, "reads-out.json"), "http://127.0.0.1:1");
   assert.deepEqual(read.light, first);
   assert.equal(read.missing, 3);
-  assert.match(read.words, /^2 of 5 asks of the last day got every read their kind names, with 2 of an unsure kind and 4 not measured left out$/);
+  assert.match(read.words, /^2 of 5 asks of the last day got every read their kind names, with 2 of an unsure kind and 4 not measured left out; 1 of 7 jobs that wrote a screen file had a read missing or not shown before the first write$/);
+  assert.deepEqual(read.screen, [screenRow], "the per-agent rows of jobs that wrote a screen file sit under this light (p610)");
   process.env.NO_OUTPUT = "1";
   try {
     const none = await readsLight(scripts, join(dir, "reads-none.json"), "http://127.0.0.1:1");

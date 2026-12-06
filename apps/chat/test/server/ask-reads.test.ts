@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import {
-  agentsTable, callMatches, haystack, printedSkills, kindSystem, markOf, pageRows, parseDefinition, parseKind, staleRuleKeys, steered, unmarked, whenParts,
+  agentsTable, callMatches, cutSkills, endedSkills, haystack, printedSkills, kindSystem, markOf, pageRows, parseDefinition, parseKind, staleRuleKeys, steered, unmarked, whenParts,
   REAL_SCREEN, type Call, type CallRow, type Definition, type Mark,
 } from "../../scripts/duties/ask-reads.ts";
 
@@ -340,4 +340,40 @@ test("a wiki page write in any kind of ask needs the wiki skill read first, in t
   assert.equal(whenParts(live, [shown("t:2", 5, "wiki.publish('apps/x/index.html', h)")])[0]!.done, false, "the rule the first write prints does not count for that write");
   assert.equal(whenParts(live, [shown("t:1", 3, "help(wiki)"), row("t:2", 5, "wiki.write('a.html', h)")])[0]!.done, false, "the rule in another conversation's result did not reach the writer");
   assert.equal(whenParts(live, [row("t:2", 3, "help(wiki)", 400), row("t:2", 5, "wiki.write('a.html', h)")])[0]!.done, false, "a docstring that lacks the rule is no read");
+});
+
+test("a read-skill read counts only when the call's result holds its end line, and a cut read misses its general skill too (12-06)", () => {
+  const skill = mark(live, "ui_build", "virev-design");
+  const general = mark(live, "ui_build", "frontend-design");
+  const path = ".agents/skills/workflows/virev-design/SKILL.md";
+  const head = `[read-skill] 2 skills, 17,520 characters and 152 lines: ${path} (8,022 characters), then ~/.prime/agent/skills/frontend-design/SKILL.md from line 140, up to the line "[read-skill] end of ${path}". Print all of it; a slice such as output[:9000], a file you never open or /dev/null leaves its rules unread.`;
+  const body = "---\nname: virev-design\n...\n\n--- read-skill also prints ~/.prime/agent/skills/frontend-design/SKILL.md, the general skill this one names; this repo's skill wins where they differ ---\n\n# Frontend design\n";
+  const whole = `${head}\n${body}[read-skill] end of ${path}, all 17,520 characters.\n`;
+  const sliced = `${head}\n${body}`;
+  const run = "r = await bash('node scripts/skills/read-skill.mjs workflows/virev-design'); print(r.output)";
+  assert.deepEqual(cutSkills(whole), []);
+  assert.deepEqual(cutSkills(sliced), ["virev-design", "frontend-design"]);
+  const withResult = (result: string): Call => ({ ...call("ipython", run, result.length + 9000), printed: printedSkills(result), cut: cutSkills(result) });
+  assert.ok(callMatches(skill, withResult(whole)) && callMatches(general, withResult(whole)), "a read shown to its end line is a read of both skills");
+  assert.ok(!callMatches(skill, withResult(sliced)) && !callMatches(general, withResult(sliced)), "a read cut before its end line reads neither");
+  assert.ok(callMatches(skill, call("bash", "node scripts/skills/read-skill.mjs workflows/virev-design", 17656)), "a result from before the head line keeps the old count");
+});
+
+test("a general skill read by its own read-skill call counts by its end line, and the repo skill read that names its command does not (12-06)", () => {
+  const general = mark(live, "ui_build", "frontend-design");
+  const skill = mark(live, "ui_build", "virev-design");
+  const repoPath = ".agents/skills/workflows/virev-design/SKILL.md";
+  const repoRead = `[read-skill] ${repoPath}: 11,294 characters and 120 lines, up to the line "[read-skill] end of ${repoPath}". Print all of it.\n---\nname: virev-design\n${"rule line\n".repeat(200)}[read-skill] General skill frontend-design, not printed here: run node scripts/skills/read-skill.mjs frontend-design (9,363 characters) once before you plan the layout, the emphasis and the copy.\n[read-skill] end of ${repoPath}, all 11,294 characters.\n`;
+  const genPath = "~/.prime/agent/skills/frontend-design/SKILL.md";
+  const genRead = `[read-skill] ${genPath}: 9,363 characters and 72 lines, up to the line "[read-skill] end of ${genPath}". Print all of it.\n# Frontend Design\n${"design line\n".repeat(200)}[read-skill] end of ${genPath}, all 9,363 characters.\n`;
+  const withResult = (code: string, result: string): Call => ({ ...call("ipython", code, result.length), printed: printedSkills(result), cut: cutSkills(result), ended: endedSkills(result) });
+  assert.deepEqual(endedSkills(repoRead), ["virev-design"]);
+  assert.deepEqual(endedSkills(genRead), ["frontend-design"]);
+  const repoCall = withResult("r = await bash('node scripts/skills/read-skill.mjs workflows/virev-design'); print(r.output)", repoRead);
+  assert.ok(callMatches(skill, repoCall), "the repo skill read counts for virev-design");
+  assert.ok(!callMatches(general, repoCall), "a read that names the general skill's command is no read of it");
+  const byVariable = withResult("for s in GENERAL:\n    r = await bash(f'node scripts/skills/read-skill.mjs {s}'); print(r.output)", genRead);
+  assert.ok(callMatches(general, byVariable), "the general skill's own read counts by its end line, also through a variable");
+  const sliced = withResult("r = await bash('node scripts/skills/read-skill.mjs frontend-design'); print(r.output[:5000])", genRead.slice(0, 2000));
+  assert.ok(!callMatches(general, sliced), "a general read cut before its end line does not count");
 });

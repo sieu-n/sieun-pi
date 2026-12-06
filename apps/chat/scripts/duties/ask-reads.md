@@ -138,6 +138,22 @@ When: `a wiki page write`.
 Before the first such call: the skill `wiki`, or `the core wiki rule in a tool result`.
 From: c283, c20, c243.
 
+## Every job that writes a screen file
+
+He wrote "LOOK, @agent factory MAKE SURE FRONTEND RELATED SKILLS ARE READ AUTOMAGICALLY." (#1128-api-portal-v2-dev p66, mx22nth3, 11-30, c259). On 12-06 API portal asked for one number per job with the job names, target 0 a day (its step p404, board step p610). This count needs no ask of his, so it runs on a day with none.
+
+The app repo's `.claude/rules/svelte.md` says what a screen file is and what to run before the first write of one. A screen file is a repo path its `paths:` globs match. The reads are the three command lines of its `sh` block, the same three as the UI reading list of the repo's AGENTS.md. The helper reads both from that file at each run, so this page holds no copy of either.
+
+The check covers each job, root job thread and work thread of a real agent that wrote a screen file in the run's window. It reads the reads before that job's first screen file write, which can be before the window.
+
+1. It finds the writes in the write and edit tool calls, in the paths a cell or a shell line writes, and in the repo's write journal under `.cache/agent-writes`, whose `prime-kernel` and `swap-in` rows carry the job as `<thread>-<conversation>`. The formatter rows of commit.mjs and the land's merge rows are left out.
+2. A write to a swap-in copy counts as a write to its repo file, so the first edit of a copy is the first write and the `apply` that moves it in is not. A cell that writes through a variable it never set to a path, and that names the copy folder, counts as a write to every screen file in that folder.
+3. A read counts only in the job's own conversation and in a message before the one that made the first write, since calls of one message run side by side.
+4. The real-screen command counts when a call ran it. A skill read counts only when a tool result before the write holds the file's whole text, and the whole general skill too when read-skill.mjs printed one after it. Any version of the file from the last 14 days counts, so a read on the print before 12-06 and one on the short print after it both count. A general skill the command list names, such as `frontend-design`, is read from ~/.prime/agent/skills. A read that read-skill.mjs cut into parts counts when every part came back with its own end line and the size its head line gives.
+5. A read that ran with no whole text in any result is "not shown", with the reason the call shows: sent to a file or /dev/null, piped into head, tail or grep, written to a file from a variable, sliced in the code, kept in a variable and not printed whole, or cut by the tool's size limit. A read whose text never came back and whose call shows none of these reads "text not found in the output".
+
+A job steered into screen work counts from its start, so a read it made for an earlier task counts too. That is a known gap. A work thread counts from the window's start, because its conversation runs for months. An agent whose work thread is on another box is not measured, and its root jobs on this box still count. Each agent with a missing or unshown read is one red row under the reads light of duty d4, with the job names, and the run file holds each job with its first written file, its time and its reads.
+
 ## Where the right number lives
 
 A read that happens can still read the wrong place. On 11-30 three fresh agents at low thinking counted the folders under the agents folder and said 19 agents where 18 was right, and three others checked the Mac over ssh when he asked whether it was online in sw factory. Each line below names the read that gives the right answer.
@@ -147,7 +163,7 @@ A read that happens can still read the wrong place. On 11-30 three fresh agents 
 
 ## Marks
 
-A mark is what a session's transcript shows when the read happened. A skill name counts when a tool call reads its SKILL.md or one of its files, or runs `read-skill` on it, and gets the text back. It also counts when `read-skill` printed it whole after the repo skill it was run on, as `workflows/virev-design` prints `frontend-design` and `workflows/frontend-implementation` prints `modern-web-guidance` since p548 (12-03). A tool name counts when the tool is called. A path or address in backticks above, such as `/dev/design`, counts when a call that is no message and no job brief holds it. Every other name is listed below with the words the check looks for in a call's name, code or arguments, where `tool:read` means a call of the tool named read. A word that joins parts with ` & ` counts only when one call holds every part, so a skill path counts there only beside a write. The words are candidates: a miss names the read, and the agent or a person decides.
+A mark is what a session's transcript shows when the read happened. A skill name counts when a tool call reads its SKILL.md or one of its files, or runs `read-skill` on it, and gets the text back. It also counts when the result holds the skill's `[read-skill] end of <path>, all N characters.` line, as a run of `read-skill.mjs frontend-design` ends. From 12-03 to the short print of 12-06, `workflows/virev-design` printed `frontend-design` after it and `workflows/frontend-implementation` printed `modern-web-guidance`, and such a read still counts for both. A tool name counts when the tool is called. A path or address in backticks above, such as `/dev/design`, counts when a call that is no message and no job brief holds it. Every other name is listed below with the words the check looks for in a call's name, code or arguments, where `tool:read` means a call of the tool named read. A word that joins parts with ` & ` counts only when one call holds every part, so a skill path counts there only beside a write. The words are candidates: a miss names the read, and the agent or a person decides.
 
 - `open the screenshot file`: built in, an image came into the model's context through attach_image or a read of an image file.
 - `the core wiki rule in a tool result`: built in, a tool result shows "The core wiki (apps/, domains/, projects/, experiments/) holds only", the line the wiki module's docstrings open with and its first core write prints.

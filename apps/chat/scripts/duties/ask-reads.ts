@@ -30,7 +30,7 @@
  *
  * Usage, from apps/chat: OUTPUT_FILE=<file> node --import tsx scripts/duties/ask-reads.ts [--hours 24 | --days 14] [--age-hours 0]
  *   [--now <ISO time>] [--rooms <room id,...>] [--definition <file>] [--kinds <file>] [--run-file <file>] [--data-dir <dir>]
- *   [--threads-dir <dir>] [--server <url>] [--judge-ms <ms>] [--parallel <n>] [--json]
+ *   [--threads-dir <dir>] [--server <url>] [--judge-ms <ms>] [--parallel <n>] [--json] [--ui-rule <svelte.md>] [--journal <dir>] [--no-shots]
  * The tables for a person print to stdout and the `{n, metrics, lights, flagged}` JSON goes to OUTPUT_FILE. Without OUTPUT_FILE, `--json`
  * prints the JSON to stdout and nothing else. `--run-file` gets every ask and agent pair with its links and parts.
  *   --seed <B-labels.json>   loads hand-read kinds into the kinds file and exits
@@ -39,7 +39,7 @@
  *   --page-rows              prints the definition for the wiki page as JSON, `{rows, rightSources}`, and exits
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, matchesGlob, relative, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -55,6 +55,8 @@ import { ASK_JUDGE_MS, ASK_PARALLEL, serverAskJudge } from "./relay-posts.ts";
 export const DEFINITION_FILE = join(dirname(fileURLToPath(import.meta.url)), "ask-reads.md");
 export const KINDS_FILE = join(homedir(), "work/ask-reads/kinds.json");
 const RUNS_DIR = join(homedir(), "work/ask-reads/runs");
+/** The flagged kind of one agent's jobs that wrote a screen file with a read of the UI reading list missing or not shown first (p610). */
+export const SCREEN_KIND = "screen_write_before_reads";
 /** The label of the headline light, which duty d4's helper `owner-style.ts` shows on its card. */
 export const READS_LABEL = "his asks with every named read made before the answer";
 const SHOTS_DIR = join(homedir(), "work/p444-shots-opened");
@@ -203,24 +205,61 @@ export type ThreadKind = "comm" | "work" | "job";
 /** One tool call of a transcript: `text` is its code, its command or its arguments as JSON, and `result` is kept only where a rule reads it. */
 export interface Call {
   id: string; name: string; text: string; resultChars: number; images: number; ts: number; entry: number; resultTs?: number; result?: string; printed?: string[];
+  /** The skills whose read-skill.mjs read the result opens and never ends (`cutSkills`), so the model saw only part of them. */
+  cut?: string[];
+  /** The skills whose read-skill.mjs end line the result holds (`endedSkills`). */
+  ended?: string[];
   /** The texts of `ThreadFile.shownTexts` that the call's result holds. */
   shows?: string[];
   /** The `.claude/rules` files pi-host showed on the call's result (`shownRules`), each with the globs that loaded it. */
   rules?: ShownRule[];
   /** The folders a `swap-in.mjs start` in the call made copies in (`swapDirs`). */
   swapDirs?: string[];
+  /** The repo paths a `swap-in.mjs start` in the call copied, each `<repo path> copied|new -> <copy>` line it printed. */
+  swapFiles?: string[];
 }
 
 /**
- * The line the app repo's `scripts/skills/read-skill.mjs` prints before a general skill it prints after the repo skill read: virev-design
- * brings frontend-design and frontend-implementation brings modern-web-guidance, since builders skipped the `cat` of each beside it in 15
- * of 19 asks on 12-02 (p548). Its `COMPANION_MARK` there must stay the start of this line.
+ * The line the app repo's `scripts/skills/read-skill.mjs` printed from 12-03 before a general skill it printed after the repo skill:
+ * virev-design brought frontend-design and frontend-implementation brought modern-web-guidance (p548). Reads since the ui-reads short
+ * print (12-06) name the general skill's own read instead, which `endedSkills` credits, so only transcripts from before hold this line.
  */
 const PRINTED_LINE = /^--- read-skill also prints \S*?\/skills\/([\w-]+)\/SKILL\.md\b/gm;
 
 /** The general skills a call's result holds whole after read-skill.mjs printed them, by the line it puts before each. */
 export function printedSkills(result: string): string[] {
   return [...result.matchAll(PRINTED_LINE)].map(match => match[1]!);
+}
+
+/**
+ * The first line of a read-skill.mjs read since the app repo's ui-reads change (12-06): it names the line the read ends with and, for
+ * two skills, the general skill it prints second. On 12-05, 7 of the 8 API portal jobs that made the UI reads showed the model a cut
+ * read or none (API portal's ui-reads-count page), and a read-skill run in the command alone counted as a read.
+ */
+const HEAD_LINE = /^\[read-skill\] .*?(?:then ~\/\.prime\/agent\/skills\/([\w-]+)\/SKILL\.md from line [\d,]+, )?up to the line "\[read-skill\] end of (\S+?)"\./gm;
+
+/** The last line of a whole read-skill.mjs read, `[read-skill] end of <path>, all N characters.`, for a repo skill or a general one. */
+const END_LINE = /^\[read-skill\] end of (\S+?), all [\d,]+ characters\.$/gm;
+
+/**
+ * The skills whose read-skill.mjs end line a call's result holds, so the model saw each to its end. Since the ui-reads short print (12-06)
+ * a virev-design read ends with the command `read-skill.mjs frontend-design`, and the general skill counts on its own read, such as
+ * `.../frontend-design/SKILL.md, all 9,363 characters.`, also when the call names it only through a variable.
+ */
+export function endedSkills(result: string): string[] {
+  return [...result.matchAll(END_LINE)].flatMap(([, path]) => /([\w-]+)\/SKILL\.md$/.exec(path!)?.[1] ?? []);
+}
+
+/** The skills a call's result opens with read-skill.mjs's head line and never ends with its `[read-skill] end of <path>, all N characters.` line. */
+export function cutSkills(result: string): string[] {
+  const cut: string[] = [];
+  for (const [, general, path] of result.matchAll(HEAD_LINE)) {
+    if (result.includes(`\n[read-skill] end of ${path}, all `)) continue;
+    const skill = /([\w-]+)\/SKILL\.md$/.exec(path!)?.[1];
+    if (skill) cut.push(skill);
+    if (general) cut.push(general);
+  }
+  return cut;
 }
 
 const POST_TOOLS: ReadonlySet<string> = new Set(["tell_owner", "send_message", "edit_message"]);
@@ -317,8 +356,8 @@ export function callMatches(mark: Mark, call: Call, addresses: readonly string[]
     case "shows": return call.shows?.includes(mark.text) === true;
     case "tool": return call.name === mark.tool;
     case "skill": {
-      if (isText(call) || call.resultChars <= SKILL_RESULT_CHARS) return false;
-      if (call.printed?.includes(mark.skill)) return true;
+      if (isText(call) || call.resultChars <= SKILL_RESULT_CHARS || call.cut?.includes(mark.skill)) return false;
+      if (call.printed?.includes(mark.skill) || call.ended?.includes(mark.skill)) return true;
       const text = withoutSent(call.text);
       const name = `(?<![\\w-])${escaped(mark.skill)}`;
       return new RegExp(`${name}/(?:SKILL\\.md|references/|playbooks/)|read-skill(?:\\.mjs)?["']?\\s+["']?(?:[\\w.-]+/)*${name}(?![\\w-])`).test(text) || loopReads(text, mark.skill);
@@ -537,12 +576,18 @@ export class ThreadFile {
           call.resultTs = message.timestamp;
           const printed = printedSkills(result);
           if (printed.length) call.printed = printed;
+          const cut = cutSkills(result);
+          if (cut.length) call.cut = cut;
+          const ended = endedSkills(result);
+          if (ended.length) call.ended = ended;
           const shows = ThreadFile.shownTexts.filter(text => result.includes(text));
           if (shows.length) call.shows = shows;
           const rules = shownRules(result);
           if (rules.length) call.rules = rules;
           const swaps = call.text.includes("swap-in") ? swapDirs(result) : [];
           if (swaps.length) call.swapDirs = swaps;
+          const swapped = swaps.length ? [...result.matchAll(/^(\S+) (?:copied|new) -> \/\S+$/gm)].map(match => match[1]!) : [];
+          if (swapped.length) call.swapFiles = swapped;
           call.images = Array.isArray(message.content) ? message.content.filter(part => (part as { type?: string }).type === "image").length : 0;
           if (call.name === "edit_message" || SENDS.test(call.text)) call.result = result;
         }
@@ -579,6 +624,30 @@ export class ThreadFile {
       this.briefBy.set(kid.conv, brief);
     }
     return brief;
+  }
+
+  /** The conversations with an entry from `from` on whose record holds one of the needles. */
+  convsHolding(needles: readonly string[], from: number): number[] {
+    if (!needles.length) return [];
+    return (this.db.prepare(`SELECT DISTINCT conversation_id AS conv FROM entries WHERE id >= ? AND (${needles.map(() => "instr(record, ?) > 0").join(" OR ")})`)
+      .all(from, ...needles) as { conv: number }[]).map(row => row.conv);
+  }
+
+  /** The tool results of entries `lo` to before `hi` of a conversation, by tool call id. */
+  results(conv: number, lo: number | undefined, hi: number): Map<string, string> {
+    const out = new Map<string, string>();
+    const rows = this.db.prepare(`SELECT record FROM entries WHERE conversation_id = ? AND id >= ? AND id < ? AND instr(record, '"toolResult"') > 0 ORDER BY id`).iterate(conv, lo ?? 0, hi) as Iterable<{ record: string }>;
+    for (const row of rows) {
+      for (const message of (JSON.parse(row.record) as { model?: Message[] }).model ?? []) if (message.role === "toolResult" && message.toolCallId) out.set(message.toolCallId, textOf(message.content));
+    }
+    return out;
+  }
+
+  /** The name a job was spawned with, from its owner task. */
+  jobName(conv: number): string | undefined {
+    const row = this.db.prepare("SELECT t.record AS record FROM conversations c JOIN tasks t ON t.id = c.owner_task_id WHERE c.id = ?").get(conv) as { record: string } | undefined;
+    const name = row ? (JSON.parse(row.record) as { input?: { name?: unknown } }).input?.name : undefined;
+    return typeof name === "string" ? name : undefined;
   }
 
   /** The edit_message calls of conversation 1 that were applied, from the entry `since` on, with the post each changed. */
@@ -1040,6 +1109,464 @@ export function checkPair(store: AgentStore, def: Definition, kind: Kind, ask: A
   return { ...base, state, ...(answerAt !== undefined ? { answerAt } : {}), threads, parts, allDone: missing.length === 0, missing, skillGaps, skillLists: lists.map(row => `${row.thread.id}:${row.conversation}`), ...(realScreen ? { realScreen } : {}), ...(kind.key === "ui_build" ? { lateRules: lateRules(calls) } : {}) };
 }
 
+// ---------- the reads before each job's first screen file write (p610)
+
+/**
+ * The app repo's rule file for UI work (auto-sns-agent `.claude/rules/svelte.md`): its `paths:` globs name a screen file, and its first `sh`
+ * block holds the three read commands, the UI reading list of that repo's AGENTS.md. Both are read from the file at each run, so no list
+ * here can drift from what agents get. `--ui-rule` names another copy.
+ */
+export const UI_RULE_FILE = join(homedir(), "Documents/Github/auto-sns-agent/.claude/rules/svelte.md");
+/** The sieun-pi checkout whose `skills/<name>/` history holds the general skills read-skill.mjs prints after a repo skill. */
+const SKILLS_REPO = join(homedir(), "src/sieun-pi");
+
+/** One read of a command: a script it runs, or a repo skill path it hands read-skill.mjs. */
+export type Read = { how: "run"; script: string } | { how: "skill"; path: string };
+export interface ReadCommand { line: string; reads: Read[] }
+export interface UiRule { file: string; root: string; globs: string[]; commands: ReadCommand[] }
+
+export const readName = (read: Read): string => (read.how === "run" ? read.script : read.path);
+
+/** The reads of one command line: each item of a read-skill loop, the path of one read-skill call, else each script the line runs. */
+export function readsOfLine(line: string): Read[] {
+  const loop = /^for\s+(\w+)\s+in\s+(.+?)\s*;\s*do\s+(.*?)\s*;?\s*done$/.exec(line);
+  if (loop && loop[3]!.includes("read-skill")) return loop[2]!.split(/\s+/).map(item => ({ how: "skill" as const, path: item.replace(/^["']|["']$/g, "") }));
+  const one = /read-skill(?:\.mjs)?\s+["']?([\w./-]+)/.exec(line);
+  if (one) return [{ how: "skill", path: one[1]! }];
+  return [...line.matchAll(/(?:^|[\s/])([\w.-]+\.(?:mjs|js|py|sh))(?=[\s"']|$)/g)].map(match => ({ how: "run" as const, script: match[1]! }));
+}
+
+/** The rule file's globs and read commands. Throws when it has no glob or no command, so a moved list reads as not measured, never as 0. */
+export function parseUiRule(text: string, file: string): UiRule {
+  const front = /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? "";
+  const globs = [...front.matchAll(/^\s+-\s+['"]?([^'"\n]+?)['"]?\s*$/gm)].map(match => match[1]!);
+  const block = /^```sh\n([\s\S]*?)^```/m.exec(text)?.[1] ?? "";
+  const commands = block.split("\n").map(line => line.replace(/\s+#.*$/, "").trim()).filter(line => line && !line.startsWith("#")).map(line => ({ line, reads: readsOfLine(line) }));
+  if (!globs.length) throw new Error(`${file} has no paths: globs`);
+  if (!commands.length || commands.some(command => !command.reads.length)) throw new Error(`${file} has no sh block of read commands`);
+  return { file, root: resolve(dirname(file), "../.."), globs, commands };
+}
+
+/**
+ * The file a skill read prints: a `.md` path as it is, else the skill folder's SKILL.md, in the repo's `.agents/skills`, else a general
+ * skill under `generalDir`, as `read-skill.mjs frontend-design` reads ~/.prime/agent/skills/frontend-design/SKILL.md since 12-06.
+ */
+export function skillFile(root: string, path: string, generalDir = join(homedir(), ".prime/agent/skills")): string {
+  const tail = path.endsWith(".md") ? path : `${path}/SKILL.md`;
+  const repo = join(root, ".agents/skills", tail);
+  return existsSync(repo) || !existsSync(join(generalDir, tail)) ? repo : join(generalDir, tail);
+}
+
+const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
+const CHUNK = 120;
+
+/**
+ * Whether a tool result holds one of the texts whole: its first and last 120 characters in order, with at least 99% of the text's length
+ * between them, white space squashed on both sides. A cut in the middle, a head or tail of the output, a slice and a tool's size limit all
+ * fail it. `tight` also caps the span at 101%, for the results of several calls joined, where other output may sit between two prints.
+ */
+export function holdsWhole(result: string, versions: readonly string[], tight = false): boolean {
+  const hay = squash(result);
+  return versions.some(version => {
+    const text = squash(version);
+    if (!text) return false;
+    if (text.length <= 2 * CHUNK) return hay.includes(text);
+    const at = hay.indexOf(text.slice(0, CHUNK));
+    if (at < 0) return false;
+    const end = hay.indexOf(text.slice(-CHUNK), at);
+    const span = end + CHUNK - at;
+    return end >= 0 && span >= 0.99 * text.length && (!tight || span <= 1.01 * text.length);
+  });
+}
+
+const versionsBy = new Map<string, string[]>();
+/**
+ * The texts a file had since `since`: the file now, and each version git kept of it, so a read of an older text still counts. A general
+ * skill under ~/.prime/agent/skills runs from a release folder that holds no history, so its history is read in SKILLS_REPO.
+ */
+export function versionsOf(file: string, since: number, skillsRepo = SKILLS_REPO): string[] {
+  const key = `${file}\0${since}`;
+  const known = versionsBy.get(key);
+  if (known) return known;
+  const texts: string[] = [];
+  if (existsSync(file)) texts.push(readFileSync(file, "utf8"));
+  const git = (cwd: string, args: string[]): string | undefined => {
+    const ran = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 64 << 20 });
+    return ran.status === 0 ? ran.stdout : undefined;
+  };
+  const skill = /\/skills\/([\w-]+)\/(.+)$/.exec(file);
+  const homes = [
+    ...(existsSync(dirname(file)) ? [{ cwd: dirname(file), path: file }] : []),
+    ...(skill && !file.includes("/.agents/") ? [{ cwd: skillsRepo, path: join(skillsRepo, "skills", skill[1]!, skill[2]!) }] : []),
+  ];
+  for (const home of homes) {
+    const top = git(home.cwd, ["rev-parse", "--show-toplevel"])?.trim();
+    if (!top) continue;
+    const path = relative(top, home.path);
+    const shas = git(top, ["log", `--since=@${Math.floor(since / 1000)}`, "--format=%H", "--all", "--", path])?.split("\n").filter(Boolean) ?? [];
+    const older = git(top, ["log", "-1", `--before=@${Math.floor(since / 1000)}`, "--format=%H", "--all", "--", path])?.trim();
+    for (const sha of [...shas, ...(older ? [older] : [])]) {
+      const text = git(top, ["show", `${sha}:${path}`]);
+      if (text !== undefined && !texts.includes(text)) texts.push(text);
+    }
+    break;
+  }
+  versionsBy.set(key, texts);
+  return texts;
+}
+
+/** Whether a call ran the read: the script's name in its code, or read-skill.mjs on the skill path, in a loop too, or a read of its file. */
+export function ranRead(read: Read, call: Call): boolean {
+  if (isText(call)) return false;
+  const text = withoutSent(call.text);
+  if (read.how === "run") return new RegExp(`(?<![\\w.-])${escaped(read.script)}(?![\\w.-])`).test(text);
+  const path = escaped(read.path);
+  return new RegExp(`read-skill(?:\\.mjs)?["']?\\s+["']?(?:[\\w.-]+/)*${path}(?![\\w/.-])`).test(text) || loopReads(text, read.path) ||
+    new RegExp(`(?<![\\w-])${path}${read.path.endsWith(".md") ? "" : "/SKILL\\.md"}(?![\\w.-])`).test(text);
+}
+
+/** A tool's own size limit, as pi's bash, read and ipython tools write it in a result they cut. */
+const TOOL_CUT = /\[(?:Output|output) truncated|Output is truncated|\btruncated to (?:the )?(?:last|first)\b|\[\.\.\. ?[\d,]+ (?:more )?(?:characters|lines|bytes)|\(truncated\)|full output saved to/;
+
+const NOT_FOUND = "text not found in the output";
+
+/**
+ * Why a read that ran did not show its whole text: the shell sent it to a file or /dev/null or into another command, the cell kept the
+ * output in a variable and wrote it to a file, printed a slice or printed nothing of it, or the tool cut it at its limit. NOT_FOUND when
+ * none of these shows in the call, such as a cell whose print sits in a later call.
+ */
+export function notShownWhy(call: Call, result: string, read: Extract<Read, { how: "skill" }>): string {
+  const text = withoutSent(call.text);
+  const at = text.search(new RegExp(`read-skill|${escaped(read.path)}`));
+  const after = at < 0 ? text : text.slice(at);
+  const segment = after.split(/\n|;(?!\s*do\b)|&&/)[0] ?? after;
+  const done = /\bdone\b([^\n;&]*)/.exec(after)?.[1] ?? "";
+  for (const part of [segment, done]) {
+    if (/(?:^|[^<\d])(?:&>|\d?>>?)\s*\/dev\/null/.test(part)) return "sent to /dev/null";
+    if (/(?:^|[^<2])(?:&>|>>?)(?!&)\s*\S/.test(part)) return "sent to a file";
+    const pipe = /\|\s*(head|tail|grep|sed|awk|cut|wc|less|sort|jq)\b/.exec(part);
+    if (pipe) return `piped into ${pipe[1]}`;
+  }
+  if (TOOL_CUT.test(result)) return "cut by the tool's size limit";
+  const line = at < 0 ? "" : text.slice(text.lastIndexOf("\n", at) + 1, at);
+  const variable = /(\w+)\s*=\s*(?:await\s+)?bash\(/.exec(line)?.[1] ?? /(\w+)\[[^\]]+\]\s*=\s*(?:\(\s*)?(?:await\s+)?bash\(/.exec(line)?.[1];
+  if (variable) {
+    const uses = text.slice(at);
+    const name = escaped(variable);
+    if (new RegExp(`\\.write(?:_text)?\\([^)]*\\b${name}\\b`).test(uses)) return "sent to a file";
+    if (new RegExp(`\\b${name}(?:\\[[^\\]]+\\])?\\.output\\s*\\[|\\b${name}(?:\\[[^\\]]+\\])?\\.(?:tail|head)\\(`).test(uses)) return "sliced in the code";
+    if (!new RegExp(`print\\(\\s*${name}(?:\\[[^\\]]+\\])?(?:\\.output)?\\s*[,)]`).test(uses)) return "output kept in a variable, not printed whole";
+  }
+  if (/\[\s*-?\d*\s*:\s*-?\d+\s*\]|\.tail\(|\.head\(/.test(text)) return "sliced in the code";
+  return NOT_FOUND;
+}
+
+/** A screen file a call wrote, as its repo path, with how the check found it. */
+export interface ScreenWrite { entry: number; ts: number; path: string; how: string }
+
+const PATHISH = String.raw`[^\s'"\`;|&<>()]+`;
+const QUOTED = String.raw`(?:rf|fr|f|r|b)?(['"])((?:(?!\1).)+?)\1`;
+const SHELL_CALL = /\b(?:bash|sh|run|check_output|check_call|call|system|Popen|getoutput|execSync|spawnSync)\(/g;
+
+/** The text inside the brackets of each shell call of a cell, such as `bash("...")` or `subprocess.run(...)`: a shell write only counts there, since a cell's own strings hold HTML and code with `>` in them. */
+export function shellParts(code: string): string[] {
+  const parts: string[] = [];
+  for (const match of code.matchAll(SHELL_CALL)) {
+    let depth = 1;
+    let at = match.index + match[0].length;
+    const start = at;
+    for (; at < code.length && depth > 0; at++) {
+      STRING.lastIndex = at;
+      const string = /["']/.test(code[at]!) ? STRING.exec(code) : null;
+      if (string) { at += string[0].length - 1; continue; }
+      if (code[at] === "(") depth++;
+      if (code[at] === ")") depth--;
+    }
+    parts.push(code.slice(start, at - 1));
+  }
+  return parts;
+}
+
+/** A path a cell or a command writes, as written, with the folder a `cd <dir> &&` before it on its shell line moved to. */
+export interface CodeWrite { path: string; cd?: string; via?: string }
+
+/**
+ * The paths a cell or a shell command writes: Python's open, pathlib and the edit skill, Node's writeFile, shell redirects, tee, sed -i,
+ * cp, mv and a patch's target lines. A Python write through a variable counts when the cell set the variable to a path.
+ */
+export function codeWrites(code: string, shellCall = false): CodeWrite[] {
+  const text = withoutSent(code);
+  const found: CodeWrite[] = [];
+  const shellText = shellCall ? text : shellParts(text).join("\n");
+  const shell = (path: string, at: number): void => {
+    const line = shellText.slice(Math.max(shellText.lastIndexOf("\n", at), 0), at);
+    const cd = [...line.matchAll(/(?:^|[\s;&("'])cd\s+(['"]?)([^\s'";&|]+)\1\s*&&/g)].at(-1)?.[2];
+    found.push({ path, ...(cd ? { cd } : {}) });
+  };
+  const named = (variable: string, before: number): string | undefined => {
+    const head = text.slice(0, before);
+    const plain = [...head.matchAll(new RegExp(String.raw`\b${variable}\s*=\s*(?:Path\(\s*)?(?:rf|fr|f|r)?(['"])([^'"\n]+)\1`, "g"))].map(match => ({ at: match.index, path: match[2]! }));
+    const joined = [...head.matchAll(new RegExp(String.raw`\b${variable}\s*=\s*(?:Path\(\s*)?([\w.]+)\)?\s*/\s*(?:f|r)?(['"])([^'"\n]+)\2`, "g"))].map(match => ({ at: match.index, path: `{${match[1]}}/${match[3]}` }));
+    return [...plain, ...joined].sort((a, b) => a.at - b.at).at(-1)?.path;
+  };
+  const literal = [
+    String.raw`\bopen\(\s*${QUOTED}\s*,\s*(?:mode\s*=\s*)?(?:f|r)?['"][^'"]*[wax+]`,
+    String.raw`\bPath\(\s*${QUOTED}\s*\)\s*\.write_(?:text|bytes)\(`,
+    String.raw`\bedit\(\s*path\s*=\s*${QUOTED}`,
+    String.raw`\bwriteFile(?:Sync)?\(\s*${QUOTED}`,
+  ];
+  for (const pattern of literal) for (const match of text.matchAll(new RegExp(pattern, "g"))) found.push({ path: match[2]! });
+  const variables = [
+    String.raw`\bopen\(\s*([A-Za-z_]\w*)\s*,\s*(?:mode\s*=\s*)?(?:f|r)?['"][^'"]*[wax+]`,
+    String.raw`\bPath\(\s*([A-Za-z_]\w*)\s*\)\s*\.write_(?:text|bytes)\(`,
+    String.raw`(?<![\w.)\]])([A-Za-z_]\w*)\.write_(?:text|bytes)\(`,
+    String.raw`\bedit\(\s*path\s*=\s*([A-Za-z_]\w*)`,
+    String.raw`\bwriteFile(?:Sync)?\(\s*([A-Za-z_]\w*)\s*,`,
+  ];
+  for (const pattern of variables) for (const match of text.matchAll(new RegExp(pattern, "g"))) { const path = named(match[1]!, match.index); found.push(path ? { path } : { path: "", via: match[1]! }); }
+  for (const match of shellText.matchAll(new RegExp(String.raw`(?:&>|(?<![<\w-])>>?|\btee(?:\s+-a)?)\s*(['"]?)(${PATHISH})\1`, "g"))) shell(match[2]!, match.index);
+  for (const match of shellText.matchAll(/\b(?:sed\s+(?:-\w+\s+)*-i|perl\s+-\w*i\w*)\b([^\n;&|]*)/g)) for (const path of match[1]!.match(new RegExp(PATHISH, "g")) ?? []) shell(path, match.index);
+  for (const match of shellText.matchAll(/\b(?:cp|mv|install)\s+[^\n;&|]*?\s(['"]?)([^\s'"`;|&<>()]+)\1\s*(?=$|[\n;&|)'"])/gm)) shell(match[2]!, match.index);
+  for (const match of shellText.matchAll(/^(?:\+\+\+ b\/|\*\*\* (?:Update|Add) File: )(\S+)/gm)) found.push({ path: match[1]! });
+  return found.filter((one, at) => found.findIndex(other => other.path === one.path && other.cd === one.cd && other.via === one.via) === at);
+}
+
+/**
+ * A written path as a path of the app repo: under the repo or a swap-in copy folder, or relative to the folder the call ran in (`cd`,
+ * a shell line's `cd <dir> &&`, else the kernel's or thread's cwd). A path built on a variable, such as `{swap}/apps/x.svelte`, counts by
+ * its tail when the job made a swap-in copy or runs in the repo. Null for any other place, such as sieun-pi's own web client.
+ */
+export function repoPathOfWrite(raw: string, cwd: string | undefined, root: string, swaps: readonly string[], cd?: string): string | null {
+  let path = raw.replace(/^~(?=\/)/, homedir()).replace(/^\$\{?HOME\}?(?=\/)/, homedir());
+  const brace = path.lastIndexOf("}");
+  if (brace >= 0) {
+    const inRepo = cwd !== undefined && (cwd === root || cwd.startsWith(`${root}/`));
+    return swaps.length || inRepo ? path.slice(brace + 1).replace(/^\/+/, "") || null : null;
+  }
+  if (!path.startsWith("/")) {
+    const moved = cd?.replace(/^~(?=\/)/, homedir());
+    const base = moved ? resolve(cwd ?? "/", moved) : cwd;
+    if (!base) return null;
+    path = resolve(base, path);
+  }
+  return repoPathOf(resolve(path), root, swaps);
+}
+
+export const isScreenFile = (path: string, globs: readonly string[]): boolean => globs.some(glob => matchesGlob(path, glob));
+
+/** One row of the app repo's write journal (`.cache/agent-writes/<UTC day>/<session>.jsonl`): `session_id` is `<thread>-<conversation>`, or the thread for conversation 1. */
+export interface JournalRow { session_id: string; path: string; tool: string; ts: number }
+/** Journal rows that are no job's own write: the commit's formatter and the land's merge rewrite files a job wrote before. */
+const NOT_AUTHORED = new Set(["commit.mjs format", "land-object merge"]);
+
+/** The journal's rows of the UTC days from `since` to `until`, by session; undefined when the folder is missing. */
+export function readJournal(dir: string, since: number, until: number): Map<string, JournalRow[]> | undefined {
+  if (!existsSync(dir)) return undefined;
+  const bySession = new Map<string, JournalRow[]>();
+  for (let day = Math.floor(since / 86_400_000) * 86_400_000; day <= until; day += 86_400_000) {
+    const folder = join(dir, new Date(day).toISOString().slice(0, 10));
+    if (!existsSync(folder)) continue;
+    for (const name of readdirSync(folder)) {
+      if (!name.endsWith(".jsonl")) continue;
+      for (const line of readFileSync(join(folder, name), "utf8").split("\n")) {
+        if (!line.trim()) continue;
+        let row: JournalRow;
+        try { row = JSON.parse(line) as JournalRow; } catch { continue; }
+        if (typeof row.path !== "string" || typeof row.ts !== "number" || typeof row.session_id !== "string" || NOT_AUTHORED.has(row.tool)) continue;
+        const rows = bySession.get(row.session_id) ?? [];
+        rows.push(row);
+        bySession.set(row.session_id, rows);
+      }
+    }
+  }
+  return bySession;
+}
+
+export const journalSession = (thread: string, conv: number): string => (conv === 1 ? thread : `${thread}-${conv}`);
+
+/**
+ * Every screen file write of one conversation's calls: the write and edit tools, the paths a cell or a command writes, and the journal's
+ * rows for the conversation, each placed on the newest call that started before it. A write to a swap-in copy counts as its repo file.
+ */
+export function screenWrites(calls: readonly Call[], rule: UiRule, cwd: string | undefined, journal: readonly JournalRow[] = []): ScreenWrite[] {
+  const writes: ScreenWrite[] = [];
+  const swaps: string[] = [];
+  const swapped: string[] = [];
+  const swapNames: string[] = [];
+  let kernel = cwd;
+  for (const call of calls) {
+    swaps.push(...(call.swapDirs ?? []));
+    if (isText(call)) continue;
+    const tool = call.name === "write" || call.name === "edit";
+    // A kernel keeps the folder an os.chdir moved it to for its later cells.
+    const chdir = call.name === "ipython" ? [...call.text.matchAll(/\bos\.chdir\(\s*(?:f|r)?(['"])([^'"\n]+)\1\s*\)/g)].at(-1)?.[2] : undefined;
+    if (chdir) kernel = resolve(kernel ?? "/", chdir.replace(/^~(?=\/)/, homedir()));
+    if (call.swapFiles) {
+      swapped.push(...call.swapFiles);
+      const line = call.text.split("\n").find(one => one.includes("swap-in.mjs start")) ?? "";
+      swapNames.push(...[...line.matchAll(/\{(\w+)\}|\+\s*(\w+)|(\w+)\s*\+|\$\{?(\w+)/g)].map(match => match.slice(1).find(Boolean)!).filter(name => !/^(?:s|f|r|join)$/.test(name)));
+    }
+    const paths: CodeWrite[] = tool ? writtenFiles(call).map(path => ({ path })) : codeWrites(call.text, call.name === "bash");
+    for (const { path: raw, cd, via } of paths) {
+      // A write through a variable the cell never set to a path, in a cell that names the swap-in copy folder, counts as a write to
+      // the files that folder holds: on 12-05 job 336168 wrote its copies with `fp = os.path.join(SW, p_); open(fp, 'w')`.
+      if (via !== undefined) {
+        const named = swaps.some(dir => call.text.includes(dir)) || swapNames.some(name => new RegExp(`\\b${escaped(name)}\\b`).test(call.text));
+        if (named) for (const file of swapped) if (isScreenFile(file, rule.globs)) writes.push({ entry: call.entry, ts: call.ts, path: file, how: `${call.name} code, a write through ${via} in the swap-in copy folder` });
+        continue;
+      }
+      const path = repoPathOfWrite(raw, tool ? cwd : kernel, rule.root, swaps, cd);
+      if (path && isScreenFile(path, rule.globs)) writes.push({ entry: call.entry, ts: call.ts, path, how: tool ? `the ${call.name} tool` : `${call.name} code` });
+    }
+  }
+  const sorted = [...calls].sort((a, b) => a.ts - b.ts);
+  for (const row of journal) {
+    if (!isScreenFile(row.path, rule.globs)) continue;
+    const call = sorted.findLast(one => one.ts <= row.ts);
+    if (call) writes.push({ entry: call.entry, ts: row.ts, path: row.path, how: `the write journal (${row.tool})` });
+  }
+  return writes.sort((a, b) => a.entry - b.entry || a.ts - b.ts);
+}
+
+/**
+ * Whether the results show every part of a read read-skill.mjs cut into parts (`--part N`, since the app repo's 5af5a2efa on 12-06): for
+ * each part i of N, a result holds the part's head line and, after at least 99% of the characters the head line gives, its end line
+ * `[read-skill] end of part i of N of <path>.`.
+ */
+export function allParts(texts: readonly string[], repoPath: string): boolean {
+  const path = escaped(repoPath);
+  const head = new RegExp(`^\\[read-skill\\] ${path}: part (\\d+) of (\\d+), ([\\d,]+) of [\\d,]+ characters[^\\n]*\\n`, "gm");
+  let count = 0;
+  const whole = new Set<number>();
+  for (const text of texts) {
+    for (const match of text.matchAll(head)) {
+      const [index, of, size] = [Number(match[1]), Number(match[2]), Number(match[3]!.replaceAll(",", ""))];
+      const start = match.index + match[0].length;
+      const end = text.indexOf(`[read-skill] end of part ${index} of ${of} of ${repoPath}.`, start);
+      count = of;
+      if (end >= 0 && end - start >= 0.99 * size) whole.add(index);
+    }
+  }
+  return count > 0 && Array.from({ length: count }, (_, at) => at + 1).every(index => whole.has(index));
+}
+
+export type ReadState = "made" | "not_shown" | "missing";
+export interface ReadResult { command: string; read: string; state: ReadState; why?: string }
+
+/**
+ * Each read of each command before the entry `before`. A script read is made when a call ran it. A skill read is made when a tool result
+ * before the write holds its whole text, and the general skill read-skill.mjs printed after it when the result says so. One that ran with
+ * no whole text in any result is not shown, with why.
+ */
+export function readsBefore(rule: UiRule, calls: readonly Call[], results: ReadonlyMap<string, string>, before: number, since: number): ReadResult[] {
+  const earlier = calls.filter(call => call.entry < before);
+  const texts = [...results.entries()].filter(([id]) => earlier.some(call => call.id === id)).map(([, text]) => text);
+  return rule.commands.flatMap(command => command.reads.map((read): ReadResult => {
+    const name = readName(read);
+    const ran = earlier.filter(call => ranRead(read, call));
+    if (read.how === "run") return { command: command.line, read: name, state: ran.length ? "made" : "missing" };
+    const own = versionsOf(skillFile(rule.root, read.path), since);
+    const mark = new RegExp(`${escaped(COMPANION_LINE)} (\\S+?\\.md)\\b`);
+    // A cell may print one saved read in slices over several calls, as job f3-date-picker-jump printed out2[:22000] and then out2[22000:].
+    const whole = (text: string, tight: boolean): boolean => {
+      if (!holdsWhole(text, own, tight)) return false;
+      const companion = mark.exec(text)?.[1];
+      return !companion || holdsWhole(text, versionsOf(companion.replace(/^~(?=\/)/, homedir()), since), tight);
+    };
+    const shown = allParts(texts, relative(rule.root, skillFile(rule.root, read.path))) || texts.some(text => whole(text, false)) || whole(texts.join("\n"), true);
+    if (shown) return { command: command.line, read: name, state: "made" };
+    if (!ran.length) return { command: command.line, read: name, state: "missing" };
+    const whys = ran.map(call => notShownWhy(call, results.get(call.id) ?? "", read));
+    return { command: command.line, read: name, state: "not_shown", why: whys.find(why => why !== NOT_FOUND) ?? NOT_FOUND };
+  }));
+}
+
+/** The line read-skill.mjs prints before the general skill it adds (its `COMPANION_MARK`). */
+const COMPANION_LINE = "--- read-skill also prints";
+
+/** A job, a root job thread or a work thread that wrote a screen file in the window, with its first such write, which may be earlier, and its reads before that write. */
+export interface ScreenJob {
+  agent: string; agentName: string; thread: string; conversation: number; kind: "work" | "job"; name: string;
+  firstWrite: ScreenWrite; reads: ReadResult[]; missing: string[]; notShown: string[];
+}
+export interface ScreenAgent { agent: string; name: string; state: "measured" | "not_measured"; note?: string; jobs: number; withMiss: number; names: string[] }
+
+/** The needles a conversation's entries must hold for one of its calls to name a screen file: the longest plain run of each glob's last part, else of the glob. */
+export function globNeedles(globs: readonly string[]): string[] {
+  const expanded = globs.flatMap(glob => { const brace = /\{([^}]+)\}/.exec(glob); return brace ? brace[1]!.split(",").map(one => glob.replace(brace[0], one)) : [glob]; });
+  const longest = (text: string): string => text.split(/[*?[\]]+/).sort((a, b) => b.length - a.length)[0] ?? "";
+  return [...new Set(expanded.map(glob => { const last = longest(glob.split("/").at(-1)!); return last.length >= 4 ? last : longest(glob); }).filter(needle => needle.length >= 4))];
+}
+
+/**
+ * Per real agent, the jobs that wrote a screen file in the window, and for each the three commands' reads before its first such write. The work
+ * thread counts from the window's start, since its conversation is months long; a job and a root job thread count from their start, so a
+ * job steered into screen work gets credit for reads its earlier task made. An agent whose work thread file is on another box is not
+ * measured, and its root jobs on this box still count.
+ */
+export function screenJobs(store: AgentStore, threadsDir: string, rule: UiRule, journal: Map<string, JournalRow[]> | undefined, windowStart: number, now: number): { agents: ScreenAgent[]; jobs: ScreenJob[] } {
+  const needles = globNeedles(rule.globs);
+  const since = windowStart - 14 * 86_400_000;
+  const jobs: ScreenJob[] = [];
+  const agents: ScreenAgent[] = [];
+  for (const agent of store.agents.agents.filter(one => !one.test && !one.archived)) {
+    const mine: ScreenJob[] = [];
+    const work = ThreadFile.at(threadsDir, agent.workThread);
+    const roots = store.aliasedTo(agent.id).filter(id => id !== agent.workThread && !store.commOwner(id)).flatMap(id => {
+      const span = ThreadFile.span(threadsDir, id);
+      return span && span.last >= windowStart && span.first <= now ? [ThreadFile.at(threadsDir, id)!] : [];
+    });
+    for (const thread of [...(work ? [work] : []), ...roots]) {
+      const from = thread.entryAt(windowStart);
+      if (from === undefined) continue;
+      const convs = new Set(thread.convsHolding(needles, from));
+      for (const session of journal?.keys() ?? []) {
+        if (session === thread.id) convs.add(1);
+        else if (session.startsWith(`${thread.id}-`)) { const conv = Number(session.slice(thread.id.length + 1)); if (Number.isInteger(conv)) convs.add(conv); }
+      }
+      for (const conv of convs) {
+        const workConv = thread === work && conv === 1;
+        const calls = thread.calls(conv, workConv ? from : undefined);
+        const writes = screenWrites(calls, rule, agent.home, journal?.get(journalSession(thread.id, conv)));
+        const first = writes[0];
+        if (!first || !writes.some(write => write.ts >= windowStart && write.ts <= now)) continue;
+        const reads = readsBefore(rule, calls, thread.results(conv, workConv ? from : undefined, first.entry), first.entry, since);
+        mine.push({
+          agent: agent.id, agentName: agent.name, thread: thread.id, conversation: conv, kind: workConv ? "work" : "job",
+          name: workConv ? "work thread" : conv === 1 ? `job ${thread.id.slice(0, 8)}` : thread.jobName(conv) ?? `job ${conv}`,
+          firstWrite: first, reads,
+          missing: reads.filter(read => read.state === "missing").map(read => read.read),
+          notShown: reads.filter(read => read.state === "not_shown").map(read => `${read.read} (${read.why})`),
+        });
+      }
+    }
+    mine.sort((a, b) => a.firstWrite.ts - b.firstWrite.ts);
+    jobs.push(...mine);
+    const withMiss = mine.filter(job => job.missing.length || job.notShown.length);
+    const away = work ? undefined : `its work thread ${agent.workThread} and the jobs in it are on ${agent.host}, not this box${roots.length ? `; ${roots.length} root job threads here were read` : ""}`;
+    agents.push({ agent: agent.id, name: agent.name, state: work || mine.length ? "measured" : "not_measured", ...(away ? { note: away } : {}), jobs: mine.length, withMiss: withMiss.length, names: withMiss.map(job => job.name) });
+  }
+  return { agents, jobs };
+}
+
+/** A flagged row of the screen file count: its kind, the light it sits under, and one per agent. */
+export interface ScreenRow { kind: typeof SCREEN_KIND; light: string; at: number; sig: string; agents?: string[]; color: "red" | "amber"; excerpt: string; file?: string }
+
+/**
+ * The flagged rows of the count, which sit under the reads light of duty d4 and add no light of their own (c133): one red row per agent
+ * with a job that wrote a screen file before a read showed its text, with the job names, and an amber row where the count was not measured.
+ */
+export function screenFlagged(screen: { agents: readonly ScreenAgent[]; error?: string }, now: number, file?: string): ScreenRow[] {
+  const row = (sig: string, color: ScreenRow["color"], excerpt: string, agent?: string): ScreenRow =>
+    ({ kind: SCREEN_KIND, light: READS_LABEL, at: now, sig, ...(agent ? { agents: [agent] } : {}), color, excerpt, ...(file ? { file } : {}) });
+  return [
+    ...(screen.error ? [row("screen:not-measured", "amber", `Jobs that wrote a screen file: not measured, ${screen.error}.`)] : []),
+    ...screen.agents.filter(one => one.state === "not_measured").map(one => row(`screen:${one.agent}`, "amber", `${one.name}: jobs that wrote a screen file not measured, ${one.note}.`, one.agent)),
+    ...screen.agents.filter(one => one.withMiss).map(one => row(`screen:${one.agent}`, "red",
+      `${one.name}: ${one.withMiss} of ${one.jobs} jobs that wrote a screen file had a read of the UI reading list missing or not shown before the first write: ${one.names.join(", ")}.`, one.agent)),
+  ];
+}
+
 // ---------- the kind of each ask
 
 export interface KindRow { kind: string; second?: string; why: string; at: number; hand?: true }
@@ -1232,7 +1759,7 @@ if (isMain(import.meta.url)) {
     hours: { type: "string" }, days: { type: "string" }, "age-hours": { type: "string" }, now: { type: "string" }, rooms: { type: "string" },
     definition: { type: "string" }, kinds: { type: "string" }, seed: { type: "string" }, "run-file": { type: "string" },
     "data-dir": { type: "string" }, "threads-dir": { type: "string" }, server: { type: "string" }, "judge-ms": { type: "string" }, parallel: { type: "string" },
-    "agents-table": { type: "boolean" }, "page-rows": { type: "boolean" }, json: { type: "boolean" },
+    "agents-table": { type: "boolean" }, "page-rows": { type: "boolean" }, json: { type: "boolean" }, "ui-rule": { type: "string" }, journal: { type: "string" }, "no-shots": { type: "boolean" },
   } });
   const definitionFile = resolve(values.definition ?? DEFINITION_FILE);
   const def = parseDefinition(readFileSync(definitionFile, "utf8"));
@@ -1309,7 +1836,22 @@ if (isMain(import.meta.url)) {
   const uiBriefs = uiJobs.filter(job => job.brief).length;
   const uiRan = uiJobs.filter(job => job.ran).length;
   const lateShown = results.filter(ask => ask.kind === "ui_build").flatMap(ask => ask.pairs.filter(pair => pair.state === "checked" || pair.state === "answer_pending").flatMap(pair => (pair.lateRules ?? []).map(late => ({ ask, pair, late }))));
-  const shots = shotsLight(hours, values.now ? now : undefined);
+  // A hand run can leave out the p444 counter, which took 902 s for 24 h on 12-06.
+  const shots = values["no-shots"] ? { light: light("screenshots posted that the posting thread had not opened", undefined, "<=", 0), seconds: 0, rows: [] } : shotsLight(hours, values.now ? now : undefined);
+  // The jobs that wrote a screen file, whatever the ask and on a day with no ask of his (p610).
+  const screenStarted = Date.now();
+  const uiRuleFile = resolve(values["ui-rule"] ?? UI_RULE_FILE);
+  let screen: { agents: ScreenAgent[]; jobs: ScreenJob[]; error?: string; journal?: string };
+  try {
+    const rule = parseUiRule(readFileSync(uiRuleFile, "utf8"), uiRuleFile);
+    const journalDir = resolve(values.journal ?? join(rule.root, ".cache/agent-writes"));
+    const journal = readJournal(journalDir, windowStart - 7 * 86_400_000, now - ageMs);
+    screen = { ...screenJobs(store, threadsDir, rule, journal, windowStart, now - ageMs), ...(journal ? {} : { journal: `no write journal at ${journalDir}, so kernel writes through a variable path are not seen` }) };
+  } catch (error) {
+    screen = { agents: [], jobs: [], error: `${uiRuleFile}: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  const screenSeconds = Math.round((Date.now() - screenStarted) / 1000);
+  const screenMissed = screen.jobs.filter(job => job.missing.length || job.notShown.length);
 
   const perKind = def.kinds.map(kind => {
     const of = checked.filter(ask => ask.kind === kind.key);
@@ -1378,6 +1920,12 @@ if (isMain(import.meta.url)) {
     `Rule files shown late in UI build work (${lateShown.length}): pi-host showed each after an earlier write its paths match, a write to a swap-in copy counted as one to its repo file.`,
     ...lateShown.map(({ ask, pair, late }) => `- ${where(ask, pair)}, ${late.who}: ${late.rule.split("/").pop()} at entry ${late.shownAt}, after the write of ${late.write.path} at ${late.write.entry}`),
     "",
+    screen.error
+      ? `Jobs that wrote a screen file: not measured, ${screen.error}.`
+      : `Jobs that wrote a screen file (${screen.jobs.length}, ${screenMissed.length} with a read missing or not shown before the first write; reads from ${uiRuleFile}, ${screenSeconds} s${screen.journal ? `; ${screen.journal}` : ""}):`,
+    ...table(["agent", "jobs", "a read missing or not shown", "jobs"], screen.agents.filter(row => row.jobs || row.state === "not_measured").map(row => [row.name, row.state === "measured" ? row.jobs : "not measured", row.state === "measured" ? row.withMiss : "-", row.note ?? row.names.join(", ")])),
+    ...screenMissed.map(job => `- ${job.agentName}, ${job.name} (${job.thread}:${job.conversation}): first wrote ${job.firstWrite.path} at ${stamp(job.firstWrite.ts)}Z by ${job.firstWrite.how}; ${[job.missing.length ? `missing ${job.missing.join(", ")}` : "", job.notShown.length ? `not shown ${job.notShown.join(", ")}` : ""].filter(Boolean).join("; ")}`),
+    "",
     `Skills in the list: ${gaps.lacking} of ${gaps.read} linked conversations have a stored skill list that lacks a skill the definition names.`,
     ...gaps.rows.map(gap => `- ${gap.skill}: not in ${gap.lacking} lists (${gap.where}), such as ${gap.example}`),
     "",
@@ -1386,12 +1934,14 @@ if (isMain(import.meta.url)) {
     ...(judged.errors.length ? ["", `Kind calls that failed (${judged.errors.length}): ${judged.errors.slice(0, 3).join("; ")}`] : []),
   ].join("\n");
 
+  const runFile = resolve(values["run-file"] ?? join(RUNS_DIR, `${new Date(now).toISOString().replace(/[:.]/g, "-")}.json`));
   const output = {
     n: { asks_all_reads_pct: checked.length, skill_lists_lacking: gaps.read },
     metrics: {
       asks_all_reads_pct: pct(checked.filter(done).length, checked.length), asks_checked: checked.length, asks_missing_reads: checked.length - checked.filter(done).length,
       asks_unsure: unsure.length, asks_unmeasured: unmeasured.length, asks_answer_pending: pending.length, kind_model_calls: judged.called,
       skill_lists_lacking: gaps.lacking, ui_jobs: uiJobs.length, ui_briefs_real_screen: uiBriefs, ui_jobs_ran_real_screen: uiRan, ui_rules_late: lateShown.length,
+      ...(screen.error ? {} : { screen_jobs: screen.jobs.length, screen_jobs_reads_missing: screenMissed.length }),
     },
     lights: [
       light(READS_LABEL, pct(checked.filter(done).length, checked.length), ">=", 100, "%", checked.length),
@@ -1411,15 +1961,15 @@ if (isMain(import.meta.url)) {
         kind: "real_screen_not_run", at: job.ask.at, sig: `${job.ask.key}:${job.pair.agent}:${job.job}:real-screen`, room: job.ask.room, post: job.ask.post, agents: [job.pair.agent],
         excerpt: `${where(job.ask, job.pair)}, UI build job ${job.job}: ran no ${REAL_SCREEN} before the answer, and its brief ${job.brief ? "carries" : "lacks"} the call (${uiBriefs} of ${uiJobs.length} briefs carry it).`,
       })),
+      ...screenFlagged(screen, now, runFile),
       ...gaps.rows.map(gap => ({
         kind: "skill_not_listed", at: now, sig: `skill-list:${gap.skill}`,
         excerpt: `The skill ${gap.skill} is in the definition and not in the stored skill list of ${gap.lacking} linked conversations (${gap.where}), such as ${gap.example}.`,
       })),
     ],
   };
-  const runFile = resolve(values["run-file"] ?? join(RUNS_DIR, `${new Date(now).toISOString().replace(/[:.]/g, "-")}.json`));
   mkdirSync(dirname(runFile), { recursive: true });
-  writeFileSync(runFile, `${JSON.stringify({ at: now, windowStart, hours, ageHours: ageMs / 3600_000, definition: definitionFile, ...output, perKind: perKind.map(({ kind, ...rest }) => ({ kind: kind.key, name: kind.name, ...rest })), perAgent, perPart, perWhen: perWhen.map(({ misses: rows, ...rest }) => ({ ...rest, misses: rows.map(({ ask, pair, writers }) => ({ ask: ask.key, agent: pair.agentName, kind: ask.kind, writers })) })), asks: results, shots: shots.rows }, null, 1)}\n`);
+  writeFileSync(runFile, `${JSON.stringify({ at: now, windowStart, hours, ageHours: ageMs / 3600_000, definition: definitionFile, ...output, perKind: perKind.map(({ kind, ...rest }) => ({ kind: kind.key, name: kind.name, ...rest })), perAgent, perPart, perWhen: perWhen.map(({ misses: rows, ...rest }) => ({ ...rest, misses: rows.map(({ ask, pair, writers }) => ({ ask: ask.key, agent: pair.agentName, kind: ask.kind, writers })) })), screenJobs: screen, asks: results, shots: shots.rows }, null, 1)}\n`);
   const json = JSON.stringify(output, null, 1);
   if (process.env.OUTPUT_FILE) writeFileSync(process.env.OUTPUT_FILE, json);
   process.stdout.write(values.json && !process.env.OUTPUT_FILE ? `${json}\n` : `${report}\n\nEvery pair with its links: ${runFile}\n`);

@@ -54,7 +54,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { lastMeasured } from "./agent-memory.ts";
-import { READS_LABEL } from "./ask-reads.ts";
+import { READS_LABEL, SCREEN_KIND, type ScreenRow } from "./ask-reads.ts";
 import { carriedLight, light } from "./light.ts";
 import { holds } from "./memory-ideal.ts";
 import { roleHolder, type RoleAgent } from "./role-holder.ts";
@@ -248,19 +248,21 @@ export function blindCommand(scripts: string, set: string, out: string, server: 
  * tables per kind, agent and read in its own run file. An ask of an unsure kind is left out of the share, and a run that wrote no light
  * reads as not measured, with the reason.
  */
-export function readsLight(scripts: string, out: string, server: string): Promise<{ light: Light; words: string; missing: number }> {
+export function readsLight(scripts: string, out: string, server: string): Promise<{ light: Light; words: string; missing: number; screen: ScreenRow[] }> {
   return new Promise(done => {
-    const none = (why: string): void => done({ light: light(READS_LABEL, undefined, ">=", 100, "%"), words: `his asks' reads were not measured: ${why}`, missing: 0 });
+    const none = (why: string): void => done({ light: light(READS_LABEL, undefined, ">=", 100, "%"), words: `his asks' reads were not measured: ${why}`, missing: 0, screen: [] });
     const child = spawn(process.execPath, ["--import", "tsx", join(scripts, "duties/ask-reads.ts"), "--server", server], { env: { ...process.env, OUTPUT_FILE: out }, stdio: ["ignore", "ignore", "pipe"] });
     let err = "";
     child.stderr.on("data", chunk => { err = (err + String(chunk)).slice(-4000); });
     child.on("error", error => none(`the helper did not start: ${error.message}`.slice(0, 240)));
     child.on("close", () => {
       if (!existsSync(out)) return none(errorLine(err) || "ask-reads.ts wrote no output");
-      const { lights, metrics } = JSON.parse(readFileSync(out, "utf8")) as { lights: Light[]; metrics: Record<string, number> };
+      const { lights, metrics, flagged = [] } = JSON.parse(readFileSync(out, "utf8")) as { lights: Light[]; metrics: Record<string, number>; flagged?: ScreenRow[] };
       const checked = metrics.asks_checked ?? 0;
       const missing = metrics.asks_missing_reads ?? 0;
-      done({ light: lights[0]!, missing, words: `${checked - missing} of ${checked} asks of the last day got every read their kind names, with ${metrics.asks_unsure ?? 0} of an unsure kind and ${metrics.asks_unmeasured ?? 0} not measured left out` });
+      const jobs = metrics.screen_jobs;
+      const screenWords = jobs === undefined ? "jobs that wrote a screen file not measured" : `${metrics.screen_jobs_reads_missing ?? 0} of ${jobs} jobs that wrote a screen file had a read missing or not shown before the first write`;
+      done({ light: lights[0]!, missing, screen: flagged.filter(row => row.kind === SCREEN_KIND), words: `${checked - missing} of ${checked} asks of the last day got every read their kind names, with ${metrics.asks_unsure ?? 0} of an unsure kind and ${metrics.asks_unmeasured ?? 0} not measured left out; ${screenWords}` });
     });
   });
 }
@@ -314,7 +316,7 @@ if (isMain(import.meta.url)) {
   const file = JSON.parse(readFileSync(notesFile, "utf8")) as NotesFile;
   const skill = skillText(skillFile);
   const role = await roleText(profile, await platformOf(server));
-  const flagged: { kind: string; excerpt: string; sig: string }[] = [];
+  const flagged: { kind: string; excerpt: string; sig: string; color?: string; light?: string; file?: string }[] = [];
 
   const named = new Set([...file.notes.flatMap(note => note.posts), ...(file.not_style ?? []).map(item => item.post)]);
   const candidates = ownerPosts(dataDir, now - DAY_MS).filter(post => STYLE_WORDS.test(post.text));
@@ -407,6 +409,8 @@ if (isMain(import.meta.url)) {
   if (liveRooms && !values["no-reads"]) mkdirSync(runs, { recursive: true });
   const reads = liveRooms && !values["no-reads"] ? await readsLight(join(dirname(fileURLToPath(import.meta.url)), ".."), readsOut, server) : undefined;
   if (reads?.missing) flagged.push({ kind: "asks_missing_reads", excerpt: `${reads.words}; each miss with its room, post, agent and the missing read is in ${readsOut}, and the kinds and their reads are in scripts/duties/ask-reads.md`, sig: "reads:missing" });
+  // One row per agent whose job wrote a screen file before a read showed its text, under the reads light; each job is in the run file's screenJobs (p610).
+  for (const row of reads?.screen ?? []) flagged.push({ kind: row.kind, excerpt: row.excerpt, sig: row.sig, color: row.color, light: row.light, ...(row.file ? { file: row.file } : {}) });
   const output = {
     lights: [...styleLights(metrics, rows.length), ...(reads ? [reads.light] : [])],
     n: rows.length + unsorted.length,
