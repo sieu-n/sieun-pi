@@ -19,9 +19,12 @@ class RoomDirectory {
     live.on((event) => {
       if (event.type !== "room") return;
       const room = listedRoom(event.room);
-      const index = this.list.findIndex((r) => r.id === room.id);
-      if (index >= 0 && JSON.stringify(this.list[index]) === JSON.stringify(room)) return;
-      this.kept.set(index >= 0 ? this.list.map((r, i) => (i === index ? room : r)) : [...this.list, room]);
+      // A GET /api/rooms on its way may have left the server before this event, so the change goes on top of its answer too (`Kept.change`).
+      this.kept.change((list) => {
+        const index = list.findIndex((r) => r.id === room.id);
+        if (index >= 0 && JSON.stringify(list[index]) === JSON.stringify(room)) return list;
+        return index >= 0 ? list.map((r, i) => (i === index ? room : r)) : [...list, room];
+      });
     });
   }
 }
