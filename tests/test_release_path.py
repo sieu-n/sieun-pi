@@ -47,6 +47,8 @@ class ReleasePath(unittest.TestCase):
             shutil.copytree(REPO / SRC, host / release / SRC, ignore=shutil.ignore_patterns("__pycache__"))
         (host / "current").symlink_to("release-new")
         env = {key: value for key, value in os.environ.items() if key not in ("NODE_OPTIONS", "PYTHONPATH")}
+        # pi-host gives each kernel its durable session folder (durable/rlm.ts), which turns kernel-read.py's PATH entry on.
+        env["RLM_SESSION_DIR"] = str(self.tmp / "durable" / "session-artifacts" / "00000000-0000-4000-8000-000000000000-1")
         done = subprocess.run([sys.executable, "-B", "-c", LOAD, str(host / "release-old" / SRC)], env=env, capture_output=True, text=True,
                               timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
