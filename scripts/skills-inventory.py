@@ -485,6 +485,20 @@ def scan_remote(box: str, host: str, usage: bool, timeout: int, installs: list[s
     return {"box": box, "scannedAt": datetime.now(timezone.utc).isoformat(), "ok": False, "error": last, "rows": [], "usage": None}
 
 
+def take_lock(out: Path):
+    """The open lock file beside `out` once this scan holds it, else None while another scan of the same file runs. Two scans of one file
+    share its .tmp path, and each runs 16 workers for its usage counts, so a second one only adds load and a torn write."""
+    import fcntl
+
+    handle = open(out.with_suffix(".lock"), "w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return None
+    return handle
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(HOME / "work/skills-health/inventory.json"))
@@ -500,6 +514,15 @@ def main() -> None:
         installs = json.loads(base64.b64decode(args.installs_b64)) if args.installs_b64 else None
         json.dump(scan_box(args.scan_box, not args.no_usage, installs), sys.stdout)
         return
+    import skills_usage
+
+    skills_usage.die_with_parent()
+    out = Path(args.out).expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    lock = take_lock(out)
+    if lock is None:
+        print(f"skipped the scan: another scan writes {out}", file=sys.stderr)
+        return
     by_box = load_json(Path(args.install_paths)) if args.install_paths else None
     by_box = by_box if isinstance(by_box, dict) else {}
     scans = [scan_box("us-metal02", not args.no_usage, by_box.get("us-metal02"))]
@@ -511,8 +534,6 @@ def main() -> None:
     config_path = Path(__file__).resolve().parent.parent / "config/skills-health.json"
     config = json.loads(config_path.read_text()) if config_path.exists() else {}
     inventory = build(scans, config)
-    out = Path(args.out).expanduser()
-    out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(inventory, indent=1))
     tmp.replace(out)

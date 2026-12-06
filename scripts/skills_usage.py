@@ -473,12 +473,27 @@ def _work(item):
     return _WORK["fn"](item, _WORK["matcher"])
 
 
+def die_with_parent(parent=None):
+    """Asks Linux to SIGTERM this process when its parent ends, so a scan and its fork workers never outlive the server that started them.
+    On 12-05 the apps/chat copies of p604's test units ended while their scans ran on, and 12 of those orphaned scans with 16 workers
+    each held 34 GB of RAM and swap. `parent` is the pid the caller expects as its parent, for a parent that ended before the call."""
+    if not sys.platform.startswith("linux"):
+        return
+    import ctypes
+    import signal
+
+    pr_set_pdeathsig = 1
+    ctypes.CDLL(None, use_errno=True).prctl(pr_set_pdeathsig, signal.SIGTERM, 0, 0, 0)
+    if parent is not None and os.getppid() != parent:
+        os._exit(1)
+
+
 def run_parallel(fn, items, matcher, workers):
     if workers > 1 and len(items) > 8 and sys.platform.startswith("linux"):
         import multiprocessing
         _WORK.update(fn=fn, matcher=matcher)
         items = sorted(items, key=lambda item: -(item[1].get("size") or 0))
-        with multiprocessing.get_context("fork").Pool(workers) as pool:
+        with multiprocessing.get_context("fork").Pool(workers, initializer=die_with_parent, initargs=(os.getpid(),)) as pool:
             return pool.map(_work, items, chunksize=1)
     return [fn(item, matcher) for item in items]
 

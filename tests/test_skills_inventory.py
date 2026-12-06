@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -124,6 +125,47 @@ class DeepSections(unittest.TestCase):
         entry = {"url": "https://example.com/frontend-design", "sha256": "a" * 64}
         self.assertEqual(kinds({"upstreams": {"frontend-design": entry}}), {"sieun-pi": "upstream", "slack-green": "fork"})
         self.assertEqual(kinds({"upstreams": {"frontend-design": {**entry, "family": "sieun-pi"}}}), {"sieun-pi": "upstream", "slack-green": "ours"})
+
+
+class OneScanAtATime(unittest.TestCase):
+    """On 12-05 12 scans of the live inventory ran at once from apps/chat copies whose servers had ended, 34 GB of RAM and swap together."""
+
+    def test_a_scan_of_a_file_another_scan_holds_exits_at_once_and_writes_nothing(self):
+        import fcntl
+
+        with tempfile.TemporaryDirectory() as home:
+            out = Path(home, "inventory.json")
+            with open(out.with_suffix(".lock"), "w") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                r = subprocess.run([sys.executable, "-B", str(SCANNER), "--no-mac", "--no-usage", "--out", str(out)], env={**os.environ, "HOME": home},
+                                   capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("skipped the scan: another scan writes", r.stderr)
+            self.assertFalse(out.exists())
+
+    def test_a_scan_process_ends_when_its_parent_ends(self):
+        scripts = str(SCANNER.parent)
+        child = f"import os, sys, time; sys.path.insert(0, {scripts!r}); import skills_usage; skills_usage.die_with_parent(int(sys.argv[1])); time.sleep(60)"
+        parent = ("import subprocess, sys, os; p = subprocess.Popen([sys.executable, '-c', sys.argv[1], str(os.getpid())]); "
+                  "print(p.pid, flush=True); sys.stdin.read(); os._exit(0)")
+        starter = subprocess.Popen([sys.executable, "-c", parent, child], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        pid = int(starter.stdout.readline())
+        time.sleep(1)
+        self.assertTrue(alive(pid), "the child runs while its parent runs")
+        starter.kill()
+        starter.communicate()
+        deadline = time.time() + 10
+        while alive(pid) and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(alive(pid), "the child ended with its parent")
+
+
+def alive(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return False
+    return state != "Z"
 
 
 if __name__ == "__main__":
