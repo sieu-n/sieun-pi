@@ -23,7 +23,7 @@ import { RelayHost } from "../../server/host/relay-host.ts";
 import { serve } from "../../server/http.ts";
 import { seedFixture } from "../../server/fixture/seed.ts";
 import { FakeRelay } from "./fake-relay.ts";
-import { until } from "./helpers.ts";
+import { partsWithNoScan, until } from "./helpers.ts";
 
 const entry = (id: string, content: string, at = "2026-11-30T01:00:00.000000+00:00", version = 1): HarnessEntry => ({
   id, kind: "memory", title: `Title of ${id}`, content, path: "designer/rules", scope: "local", reference: {}, arguments: {}, metadata: {}, source: "refine",
@@ -297,7 +297,7 @@ describe("an agent on another box and its jobs on this one", () => {
       { box: "test-box", platform: "linux", home: config.home, projects: config.projects, agentsDir: config.agentsDir });
     app = new App(config, host, line => logs.push(line));
     await app.start();
-    server = serve(app);
+    server = serve(app, partsWithNoScan(app));
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     await until(async () => remote.state().state, state => state === "up");

@@ -180,7 +180,7 @@ const opt = (value: unknown): string | null => (typeof value === "string" && val
  * The skills DB over the live scanner and the live review set, or on the fixture server over a throwaway tree under the data dir that the
  * real scanner reads with HOME pointed at it, so `sw skills` and the layouts run against real files there too.
  */
-function skillsDb(config: Config, log: (line: string) => void, broadcast: Broadcast, skills: Skills, review: SkillsReview): { db: SkillsDb; skills: Skills; firstIngest?: () => Promise<void> | undefined } {
+function skillsDb(config: Config, log: (line: string) => void, broadcast: Broadcast, skills: Skills, review: SkillsReview, scan: boolean): { db: SkillsDb; skills: Skills; firstIngest?: () => Promise<void> | undefined } {
   const piHost = join(config.home, ".local/share/pi-host/current/legacy/prime/user-history/src/chat-brief.ts");
   const file = join(config.dataDir, "chat.sqlite");
   if (!config.skillsReview.fixture) {
@@ -202,7 +202,7 @@ function skillsDb(config: Config, log: (line: string) => void, broadcast: Broadc
       ingested = stamp;
       track(db.ingestFileOffThread(path).then(() => db.autoAct()));
     };
-    skills.attach({ ingest: once(ingest), ingestFile, overlay: rows => db.overlay(rows), lastAttempt: () => db.lastAttempt(), installPaths: () => db.installPaths() }, true);
+    skills.attach({ ingest: once(ingest), ingestFile, overlay: rows => db.overlay(rows), lastAttempt: () => db.lastAttempt(), installPaths: () => db.installPaths() }, scan);
     return { db, skills, firstIngest: () => first };
   }
   const root = join(config.dataDir, "skills-db");
@@ -213,7 +213,7 @@ function skillsDb(config: Config, log: (line: string) => void, broadcast: Broadc
   const repo = join(import.meta.dirname, "../../..");
   const own = new Skills({ inventory: fixture.inventory, scanner: fixtureScanner(fixture, repo) }, config.box, log, scan => broadcast({ type: "skills", scan }));
   const db = new SkillsDb({ file, box: config.box, home: fixture.home, piHostPrompt: existsSync(piHost) ? piHost : null }, review.diskSteps(fixture.setName), log);
-  own.attach({ ingest: once(json => (db.ingest(json), void db.autoAct().catch(error => log(`skills: the auto removal failed: ${error instanceof Error ? error.message : String(error)}`)))), overlay: rows => db.overlay(rows), lastAttempt: () => db.lastAttempt(), installPaths: () => db.installPaths() }, true);
+  own.attach({ ingest: once(json => (db.ingest(json), void db.autoAct().catch(error => log(`skills: the auto removal failed: ${error instanceof Error ? error.message : String(error)}`)))), overlay: rows => db.overlay(rows), lastAttempt: () => db.lastAttempt(), installPaths: () => db.installPaths() }, scan);
   return { db, skills: own };
 }
 
@@ -236,7 +236,11 @@ function once(ingest: (json: unknown) => void): (json: unknown) => void {
  * The skills scanner, review and DB that the routes use; `ready`, which settles once the first inventory read ended; and `ingested`, which
  * settles once that inventory's ingest into chat.sqlite ended too, or with `ready` when it started none.
  */
-export type SkillsParts = { skills: Skills; review: SkillsReview; db: { db: SkillsDb; skills: Skills }; ready: Promise<void>; ingested: Promise<void> };
+export type SkillsParts = {
+  skills: Skills; review: SkillsReview; db: { db: SkillsDb; skills: Skills }; ready: Promise<void>; ingested: Promise<void>;
+  /** Ends the scan schedule, kills a scan that runs now, and settles once it ended. */
+  stop(): Promise<void>;
+};
 
 /**
  * Builds the skills parts apart from the App, so the first ingest runs before the server takes the port. On a copy of the live data on 11-22
@@ -261,7 +265,12 @@ async function textAnswer(db: { db: SkillsDb }, since: string | null): Promise<K
   return new KeptJson("skills/text", [view], () => ({ json: `{"skills":[${view.texts.map(e => e.json).join(",")}]}`, rest: "{}", entries: view.texts }), since);
 }
 
-export function skillsParts(config: Config, log: (line: string) => void, app: () => App | undefined): SkillsParts {
+/**
+ * `scan: false` starts no scan on a schedule, so a test server that does not test the scan runs none: on 12-05 the test servers' scans,
+ * one per `serve` call that built its own parts and none stopped, held up to 14.4 GB per test unit and froze the box for 5 minutes.
+ * POST /api/skills/scan still starts one.
+ */
+export function skillsParts(config: Config, log: (line: string) => void, app: () => App | undefined, opts: { scan?: boolean } = {}): SkillsParts {
   const broadcast: Broadcast = event => app()?.broadcast(event);
   let warm = (): void => {};
   const skills = new Skills(config.skills, config.box, log, scan => {
@@ -286,7 +295,7 @@ export function skillsParts(config: Config, log: (line: string) => void, app: ()
       await live.host.submit(live.boards.threadOf(platform.id), { text, requestId, whenBusy: "followUp", entry: { kind: "agent.message", data: { from: "skills review", via: "skills review" } } });
     },
   });
-  const db = skillsDb(config, log, broadcast, skills, review);
+  const db = skillsDb(config, log, broadcast, skills, review, opts.scan ?? true);
   // A new sieun-pi skill row belongs to the agent that holds the platform role (skills-model.ts `seedOwner`).
   db.db.platform = () => {
     const live = app();
@@ -301,7 +310,13 @@ export function skillsParts(config: Config, log: (line: string) => void, app: ()
   db.db.onChange = warm;
   void ready.then(warm);
   const ingested = ready.then(() => db.firstIngest?.());
-  return { skills, review, db, ready, ingested };
+  const stop = async () => {
+    review.stop();
+    skills.stop();
+    db.skills.stop();
+    await Promise.all([skills.scanned(), db.skills.scanned()]);
+  };
+  return { skills, review, db, ready, ingested, stop };
 }
 
 export function routes(app: App, parts: SkillsParts, wikiPages = new WikiPageList(new WikiEngine(app.config.wikiEngine))): Route[] {
@@ -906,15 +921,17 @@ export const KEEP_ALIVE_MS = 100_000;
  * `wikiPages` is the Wiki view's list, which main.ts reads while the server it follows still serves, so a release's first open finds it.
  * `profiler` names the code in each loop stall. Its first start logs every compiled function and held the loop 312 ms on a copy of the
  * live data on 11-29 (450 to 800 ms in the live starts' "routes" that day), so main.ts starts it before a successor's predecessor stops.
+ * The server's close stops what it started: the stall timer with its profiler, the memory log, and the skills parts it built when the
+ * caller passed none, with a scan that runs. Parts a caller passed stay the caller's to stop.
  */
-export function serve(app: App, parts: SkillsParts = skillsParts(app.config, app.log, () => app), wikiPages?: WikiPageList,
-  profiler: StallProfiler | undefined = app.config.fixture ? undefined : new StallProfiler()): Server {
+export function serve(app: App, given?: SkillsParts, wikiPages?: WikiPageList, profiler?: StallProfiler): Server {
+  const parts = given ?? skillsParts(app.config, app.log, () => app);
   const table = routes(app, parts, wikiPages);
   app.socketRead = (path, req) => readRoute(table, path, req);
   const requests = new RequestLog(join(app.config.dataDir, "requests"), app.log);
   // A profiler samples the loop every 20 ms, so each stall line names the code that held it; pi-host measured 0.3 s of CPU a minute for it
   // (stall-profile.ts). The fixture and the tests run without it.
-  const stalls = new LoopStalls(profiler);
+  const stalls = new LoopStalls(profiler ?? (app.config.fixture ? undefined : new StallProfiler()));
   // A line a minute of what the process holds, beside the request log (heap-report.ts); the fixture and the tests write none.
   const memory = app.config.fixture ? undefined : new MemoryLog(join(app.config.dataDir, "requests"), app.log);
   if (memory) void memory.write();
@@ -951,6 +968,11 @@ export function serve(app: App, parts: SkillsParts = skillsParts(app.config, app
     void handle(app, table, req, res);
   });
   track(server);
+  server.once("close", () => {
+    stalls.stop();
+    memory?.stop();
+    if (!given) void parts.stop();
+  });
   // A whole request may take as long as its body takes to arrive, so an upload of any size over a slow link ends (App.upload);
   // Node's 300 s default cut such uploads off. headersTimeout still drops a client that never finishes its headers.
   server.requestTimeout = 0;

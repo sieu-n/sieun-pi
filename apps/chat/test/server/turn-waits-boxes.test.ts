@@ -19,7 +19,7 @@ import { MultiHost } from "../../server/host/multi-host.ts";
 import { RelayHost } from "../../server/host/relay-host.ts";
 import { serve } from "../../server/http.ts";
 import { FakeRelay } from "./fake-relay.ts";
-import { until } from "./helpers.ts";
+import { partsWithNoScan, until } from "./helpers.ts";
 
 const TOKEN = "test-token";
 let dataDir: string;
@@ -49,7 +49,7 @@ before(async () => {
     { box: "test-box", platform: "linux", home: config.home, projects: config.projects, agentsDir: config.agentsDir });
   app = new App(config, host, () => {});
   await app.start();
-  server = serve(app);
+  server = serve(app, partsWithNoScan(app));
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   await until(async () => remote.state().state, state => state === "up");

@@ -20,7 +20,7 @@ import { HostAway, type EntryRecord } from "../../server/host/types.ts";
 import { serve } from "../../server/http.ts";
 import { seedFixture } from "../../server/fixture/seed.ts";
 import { FakeRelay } from "./fake-relay.ts";
-import { until } from "./helpers.ts";
+import { partsWithNoScan, until } from "./helpers.ts";
 
 const TOKEN = "test-token";
 const fast = () => 20;
@@ -268,7 +268,7 @@ async function startTwoBoxes(name: string) {
   const app = new App(config, host, () => {});
   app.rooms.backoff = () => 20;
   await app.start();
-  const server = serve(app);
+  const server = serve(app, partsWithNoScan(app));
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call = async <T = any>(method: string, path: string, body?: unknown): Promise<{ status: number; body: T }> => {

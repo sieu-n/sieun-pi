@@ -18,7 +18,7 @@ import { MultiHost } from "../../server/host/multi-host.ts";
 import { RelayHost } from "../../server/host/relay-host.ts";
 import { serve } from "../../server/http.ts";
 import { FakeRelay } from "./fake-relay.ts";
-import { until } from "./helpers.ts";
+import { partsWithNoScan, until } from "./helpers.ts";
 
 const TOKEN = "test-token";
 const WAITS = /its job's report waits for mac/;
@@ -48,7 +48,7 @@ before(async () => {
     if (lines.filter(one => WAITS.test(one)).length === RUNAWAY) app.boards.stop();
   });
   await app.start();
-  server = serve(app);
+  server = serve(app, partsWithNoScan(app));
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });

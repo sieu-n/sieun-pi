@@ -21,6 +21,7 @@ import { FixtureHost } from "../../server/host/fixture.ts";
 import { PiHost } from "../../server/host/pi-host.ts";
 import { serve } from "../../server/http.ts";
 import { seedFixture } from "../../server/fixture/seed.ts";
+import { partsWithNoScan } from "./helpers.ts";
 
 const dataDir = mkdtempSync(join(tmpdir(), "apps-chat-cold-"));
 after(() => rmSync(dataDir, { recursive: true, force: true }));
@@ -31,7 +32,7 @@ async function run(host: FixtureHost | PiHost, use: (base: string, start: string
   const started = performance.now();
   const steps = await app.start();
   const start = `${(performance.now() - started).toFixed(0)} ms (${steps})`;
-  const server = serve(app);
+  const server = serve(app, partsWithNoScan(app));
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   try {
     await use(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, start);

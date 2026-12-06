@@ -12,7 +12,7 @@ import { App } from "../../server/app.ts";
 import { fixtureFolders, readConfig, type WikiEngineConfig } from "../../server/config.ts";
 import { FixtureHost } from "../../server/host/fixture.ts";
 import { PiHost } from "../../server/host/pi-host.ts";
-import { serve, skillsParts } from "../../server/http.ts";
+import { serve, skillsParts, type SkillsParts } from "../../server/http.ts";
 import { seedFixture } from "../../server/fixture/seed.ts";
 
 /**
@@ -26,6 +26,8 @@ export interface Running {
   base: string;
   app: App;
   host: FixtureHost | PiHost;
+  /** The server's skills parts, which a test's own `serve(s.app, s.parts)` reuses so it starts no second skills DB or scan. */
+  parts: SkillsParts;
   get<T = any>(path: string): Promise<T>;
   send<T = any>(method: string, path: string, body?: unknown): Promise<{ status: number; body: T }>;
   /** `query` goes on the socket's address, such as `?sidebar=rows`, which a page sends (web/src/lib/api/live.svelte.ts). */
@@ -49,9 +51,9 @@ export interface LiveClient {
  * uses that dir and leaves it on close, so a spec can start a second server on it as a restart. With `host`, it runs on that fixture host as
  * it stands, unseeded, so a restart keeps the threads the first server saw. With `log`, the server's log lines go there. With `wikiEngine`,
  * its `/wiki` routes front that engine (wiki-engine.ts starts one over a temp content root); without it they front a name that never
- * resolves, so no test server reads or writes the box's own wiki.
+ * resolves, so no test server reads or writes the box's own wiki. With `scan: false`, its skills DB starts no scan (http.ts `skillsParts`).
  */
-export async function start(opts: { real?: boolean; wordMs?: number; url?: string; dataDir?: string; host?: FixtureHost; log?: (line: string) => void; wikiEngine?: WikiEngineConfig } = {}): Promise<Running> {
+export async function start(opts: { real?: boolean; wordMs?: number; url?: string; dataDir?: string; host?: FixtureHost; log?: (line: string) => void; wikiEngine?: WikiEngineConfig; scan?: boolean } = {}): Promise<Running> {
   if (opts.url) return remote(opts.url);
   const dataDir = opts.dataDir ?? mkdtempSync(join(tmpdir(), "apps-chat-test-"));
   const defaults = readConfig([]);
@@ -75,21 +77,21 @@ export async function start(opts: { real?: boolean; wordMs?: number; url?: strin
   await app.start();
   // The comm threads the first thread list read starts making, so no spec races them.
   await app.ensureComms();
-  const parts = skillsParts(app.config, app.log, () => app);
+  const parts = skillsParts(app.config, app.log, () => app, { scan: opts.scan });
   const server = serve(app, parts);
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const sockets: WebSocket[] = [];
   return {
-    base, app, host, ...client(base, sockets),
+    base, app, host, parts, ...client(base, sockets),
     async close() {
       for (const socket of sockets) socket.close();
       server.closeAllConnections();
       server.close();
       // The fixture's skills scanner writes under the data dir, and one still running when the delete below ran failed it with ENOTEMPTY.
-      parts.db.skills.stop();
+      const stopped = parts.stop();
       await app.stop();
-      await parts.db.skills.scanned();
+      await stopped;
       if (!opts.dataDir) rmSync(dataDir, { recursive: true, force: true });
     },
   };
@@ -144,12 +146,15 @@ function client(base: string, sockets: WebSocket[]) {
 async function remote(base: string): Promise<Running> {
   const sockets: WebSocket[] = [];
   return {
-    base, app: undefined as never, host: undefined as never, ...client(base, sockets),
+    base, app: undefined as never, host: undefined as never, parts: undefined as never, ...client(base, sockets),
     async close() {
       for (const socket of sockets) socket.close();
     },
   } as Running;
 }
+
+/** Skills parts that start no scan, for a test's own `serve(app, ...)` that does not test the scan (http.ts `skillsParts`). */
+export const partsWithNoScan = (app: App): SkillsParts => skillsParts(app.config, app.log, () => app, { scan: false });
 
 export const until = async <T>(read: () => Promise<T>, ok: (value: T) => boolean, timeoutMs = 20_000): Promise<T> => {
   const end = Date.now() + timeoutMs;

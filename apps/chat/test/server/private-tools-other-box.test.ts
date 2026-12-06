@@ -22,7 +22,7 @@ import { RelayHost } from "../../server/host/relay-host.ts";
 import { serve } from "../../server/http.ts";
 import { seedFixture } from "../../server/fixture/seed.ts";
 import { FakeRelay } from "./fake-relay.ts";
-import { until } from "./helpers.ts";
+import { partsWithNoScan, until } from "./helpers.ts";
 
 const TOKEN = "test-token";
 let dataDir: string;
@@ -64,7 +64,7 @@ before(async () => {
     { box: "test-box", platform: "linux", home: config.home, projects: config.projects, agentsDir: config.agentsDir });
   const app = new App(config, host, line => logs.push(line));
   await app.start();
-  const server = serve(app);
+  const server = serve(app, partsWithNoScan(app));
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   running = { app, remote, server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
   await until(async () => remote.state().state, state => state === "up");

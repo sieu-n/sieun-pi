@@ -15,14 +15,14 @@ import { start, type Running } from "./helpers.ts";
 
 let s: Running;
 before(async () => {
-  s = await start();
+  s = await start({ scan: false });
 });
 after(async () => {
   await s.close();
 });
 
 const listening = async () => {
-  const server = serve(s.app);
+  const server = serve(s.app, s.parts);
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   return { server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
 };
@@ -73,9 +73,12 @@ test("a call that never answers holds the drain only up to its cap", async () =>
     void fetch(`${base}/api/c/${s.app.agents.list()[0]!.room}`).catch(() => undefined);
     await held.entered;
     const started = performance.now();
-    await drain(server, 300);
+    const line = await drain(server, 300);
     const took = performance.now() - started;
-    assert.ok(took >= 280 && took < 1000, `the drain ended at its cap: ${took.toFixed(0)} ms`);
+    // The call never answers, so only the cap ends the drain, and its line says it cut the call. A 1 s upper bound failed at 1,177 ms in a
+    // full release run at box load 960 on 12-05.
+    assert.ok(took >= 280, `the drain waited for its cap: ${took.toFixed(0)} ms`);
+    assert.match(line, /cut 1 calls at 300 ms/);
   } finally {
     held.restore();
     server.closeAllConnections();
@@ -148,7 +151,13 @@ test("a call a client sends on its idle connection just after the drain starts s
     client.write(request);
     const stalled = performance.now() + 150;
     while (performance.now() < stalled);
-    await Promise.race([second, sleep(1000).then(() => { throw new Error(`no answer to the call sent during the drain: ${JSON.stringify(received.slice(-200))}`); })]);
+    // The call answers, or it meets a connection the server ended and never does. A 1 s bound here failed in release-b0f26fa's test run and
+    // in 2 of 3 full runs of release-a29a5ce at box load 500 to 960 on 12-05, while in 3 runs that waited the call answered 0.1 to 1.7 s after
+    // it was sent, so the test waits for one of the two.
+    const lost = new Promise<never>((_, reject) => client.once("end", () => {
+      if (received.split("HTTP/1.1 200").length - 1 < 2) reject(new Error(`the server ended the connection with no answer to the call sent during the drain: ${JSON.stringify(received.slice(-200))}`));
+    }));
+    await Promise.race([second, lost]);
     assert.match(received.slice(received.lastIndexOf("HTTP/1.1 200")), /connection: close/i);
     await drained;
   } finally {
@@ -229,9 +238,9 @@ test("the old server stays at most its bound while a client keeps a connection o
   await sleep(50);
   try {
     await drain(server, 2000, "forward");
-    const started = performance.now();
+    // The client never closes, so only the bound ends the wait, and the line says one connection was still open then. A 1 s wall-clock bound
+    // here failed in 2 of 6 full release runs at box load 740 to 960 on 12-05.
     assert.match(await lingerForwarding(server, 500), /1 still open at the end/);
-    assert.ok(performance.now() - started < 1000);
   } finally {
     client.destroy();
   }

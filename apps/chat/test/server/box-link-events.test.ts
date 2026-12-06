@@ -32,7 +32,7 @@ import { digests, threadTimes, timed, untimed } from "../../web/src/lib/api/shar
 import { linksOnto, withoutLinks } from "../../web/src/lib/api/shared/host-links.ts";
 import type { AgentSummary, AwayBox, LiveEvent } from "../../web/src/lib/api/types.ts";
 import { FakeRelay } from "./fake-relay.ts";
-import { until } from "./helpers.ts";
+import { partsWithNoScan, until } from "./helpers.ts";
 
 const TOKEN = "test-token";
 /** The jobs of the agent on the Mac. */
@@ -109,7 +109,7 @@ before(async () => {
     { box: "test-box", platform: "linux", home: config.home, projects: config.projects, agentsDir: config.agentsDir });
   app = new App(config, host, () => {});
   await app.start();
-  server = serve(app);
+  server = serve(app, partsWithNoScan(app));
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   await until(async () => remote.state().state, state => state === "up");

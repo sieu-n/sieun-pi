@@ -20,7 +20,7 @@ const owned = (page: TimelinePage, text: string): Message[] =>
 let s: Running;
 let host: FixtureHost;
 before(async () => {
-  s = await start({ wordMs: 2 });
+  s = await start({ wordMs: 2, scan: false });
   host = s.host as FixtureHost;
 });
 after(async () => {
@@ -57,7 +57,7 @@ describe("attached files", () => {
   });
 
   test("the server sets no time limit on a whole request, so a slow upload of a big file ends", () => {
-    const server = serve(s.app);
+    const server = serve(s.app, s.parts);
     assert.equal(server.requestTimeout, 0);
     assert.ok(server.headersTimeout > 0);
     server.close();

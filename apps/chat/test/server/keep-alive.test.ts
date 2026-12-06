@@ -14,7 +14,7 @@ import { start, type Running } from "./helpers.ts";
 
 let s: Running;
 before(async () => {
-  s = await start();
+  s = await start({ scan: false });
 });
 after(async () => {
   await s.close();
@@ -42,7 +42,7 @@ async function afterIdle(server: Server, gapMs: number): Promise<string> {
 }
 
 const listening = async (keepAliveMs?: number) => {
-  const server = serve(s.app);
+  const server = serve(s.app, s.parts);
   if (keepAliveMs !== undefined) server.keepAliveTimeout = keepAliveMs;
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   return server;
