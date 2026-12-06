@@ -14,6 +14,7 @@ import { cacheShared, pruneShared } from "./http-cache.mjs";
 import { holdLeaves } from "./leave.mjs";
 import { CHROME_ARGS, guardPage, refuseInNode } from "./platforms.mjs";
 import { startLoopbackTunnel } from "./loopback.mjs";
+import { keepHoverInShots } from "./hover-shots.mjs";
 
 // Chrome's profile lives in a folder named for this runner's pid namespace and pid, because Playwright makes it under os.tmpdir()
 // and a SIGKILLed runner cannot remove it. Each start removes the folders of runners that are gone. A kernel in its own pid
@@ -144,6 +145,7 @@ context.on("page", adopt);
 async function openTab(url) {
   const p = adopt(await context.newPage());
   await cached.get(p);
+  await keepHoverInShots(p);
   if (url) await p.goto(url, { waitUntil: "load", timeout: 60000 }).catch((e) => { if (!/timeout/i.test(String(e))) throw e; });
   page = p;
   return p;
