@@ -28,8 +28,10 @@ export function watchFolder(dir: string, changed: (name: string) => void, option
   let timer: ReturnType<typeof setInterval> | null = null;
   let seen: Map<string, number> | null = null;
   let stopped = false;
+  let reading: Promise<void> | null = null;
+  let queued: Promise<void> | null = null;
   const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-  const scan = async (): Promise<void> => {
+  const read = async (): Promise<void> => {
     const now = new Map<string, number>();
     const names = await readdir(dir).catch(() => [] as string[]);
     await Promise.all(names.map(async name => { try { now.set(name, (await stat(join(dir, name))).mtimeMs); } catch { /* gone since the read */ } }));
@@ -39,6 +41,11 @@ export function watchFolder(dir: string, changed: (name: string) => void, option
     if (!before) return;
     for (const [name, at] of now) if (before.get(name) !== at) changed(name);
     for (const name of before.keys()) if (!now.has(name)) changed(name);
+  };
+  // One read at a time, so a slow read never lands after a newer one and hides a change from it. Calls during a read share one read after it.
+  const scan = (): Promise<void> => {
+    if (!reading) return reading = read().finally(() => { reading = null; });
+    return queued ??= reading.then(() => { queued = null; return scan(); });
   };
   const tryOpen = (): unknown => {
     try {
@@ -51,12 +58,13 @@ export function watchFolder(dir: string, changed: (name: string) => void, option
   };
   const tick = () => {
     if (stopped) return;
-    if (tryOpen() === null) {
+    const reopened = tryOpen() === null;
+    if (reopened) {
       clearInterval(timer!);
       timer = null;
       log(`watch: ${dir}: watching again`);
     }
-    void scan().then(() => { if (!timer) seen = null; });
+    void scan().then(() => { if (reopened) seen = null; });
   };
   const failed = (error: unknown) => {
     watcher?.close();

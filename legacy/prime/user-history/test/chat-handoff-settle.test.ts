@@ -8,7 +8,9 @@ import { test } from "node:test";
 import { descendants, processParents, settleBeforeTakeover } from "../src/chat-handoff.ts";
 import { foldLatency, peekLatency } from "../src/chat-latency.ts";
 
-const busy = (ms: number) => { const until = performance.now() + ms; while (performance.now() < until) { /* the run before the take-over */ } };
+const cpuMs = (): number => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1000; };
+/** Holds this thread on its CPU for `ms` of CPU time, as drawAppAssets and the GC did, however long the box keeps it waiting for a CPU. */
+const busy = (ms: number) => { const until = cpuMs() + ms; while (cpuMs() < until) { /* the run before the take-over */ } };
 const pause = (ms: number) => new Promise(resolve => { setTimeout(resolve, ms); });
 
 test("the take-over's latency window starts after its GC and the run that led into it", { timeout: 30_000 }, async () => {
@@ -20,8 +22,11 @@ test("the take-over's latency window starts after its GC and the run that led in
   await pause(150);
   const latency = peekLatency();
   assert.ok(latency, "the window is open");
-  assert.ok(latency.loopMs < 400, `the first window after the take-over read the ${latency.loopMs} ms the successor held before it`);
-  assert.ok((latency.gapMs ?? 0) < 400, `the first window after the take-over read a ${latency.gapMs} ms CPU probe gap from before it`);
+  // It reads the CPU time the main thread ran in the window's longest probe gap, not the gap's wall time or the loop stall. At load 240 to
+  // 370 on us-metal02 on 12-06, 30 copies of the wall-time check read gaps and loop stalls up to 1.5 s after a fixed take-over, with the
+  // thread on its CPU for 2 ms of them. With the window started before the GC, 20 of 20 copies read 801 to 808 ms of run in the gap, and
+  // 15 of them a loop stall under 400 ms.
+  assert.ok((latency.gapRunMs ?? 0) < 400, `the first window after the take-over read a CPU probe gap in which the main thread ran ${latency.gapRunMs} ms before it`);
 });
 
 test("the fence reads the parents of its own cgroup's processes only", { skip: !existsSync("/proc/self/cgroup") }, async t => {

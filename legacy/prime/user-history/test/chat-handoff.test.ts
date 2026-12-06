@@ -38,15 +38,17 @@ test("a reload hands the port over: the running chat answers while the successor
   const exited = new Promise<number | null>(resolve => old.once("exit", code => resolve(code)));
   old.send("go");
   const reads: (Answer & { starting: boolean })[] = [];
-  let write: Answer | undefined;
+  let write: Promise<Answer> | undefined;
   // A deadline well inside the test's 60 s, past the 12 s this took at load 517 on 80 cores, so a failure still prints the log.
   const until = Date.now() + 50_000;
   while (Date.now() < until) {
     const starting = /only answers reads/.test(log) && !/took the port/.test(log);
     const read = { ...await ask(port), starting };
     reads.push(read);
-    // A write once the running chat stopped acting waits for the successor's own port and goes there.
-    if (!write && /only answers reads/.test(log)) write = await ask(port, "POST");
+    // A write once the running chat stopped acting waits for the successor's own port and goes there. It runs beside the reads: the successor
+    // answers it only between the slices of its busy start, and at load 300 on 80 cores on 12-06 it took 6.2 s, so an awaited write held this
+    // loop through the whole start and the running chat answered 1 read in it.
+    if (!write && /only answers reads/.test(log)) { write = ask(port, "POST"); write.catch(() => {}); }
     if (read.who === "new" && reads.filter(entry => entry.who === "new").length >= 3) break;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
@@ -57,7 +59,7 @@ test("a reload hands the port over: the running chat answers while the successor
   // No read waited on the successor's busy start: the successor answered reads only once its start had ended. The time a read took says
   // nothing here, since with 30 copies of this test at load 236 a read the running chat answered before the hand-over began took 1963 ms.
   assert.ok(reads.every(entry => entry.who === "old" || entry.started === true), `no read waited on the successor's busy start: ${shown(reads)}\n${log}`);
-  assert.equal(write?.who, "new", "a write during the hand-over went to the successor, whose loops run");
+  assert.equal((await write)?.who, "new", "a write during the hand-over went to the successor, whose loops run");
   assert.equal(reads.at(-1)!.who, "new", log);
   assert.equal(await exited, 0, "the running chat exits once the successor took the port");
   assert.match(log, /handoff: took the port \d+ s after the server was ready, once its first pass ended/);

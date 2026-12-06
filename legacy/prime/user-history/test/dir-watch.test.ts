@@ -2,6 +2,7 @@
 // held all 128 inotify instances, and exited 1 before it took the port. A folder watch that fails now logs and polls the folder instead.
 import assert from "node:assert/strict";
 import fs, { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -15,12 +16,27 @@ const until = async (done: () => boolean, ms = 15_000) => {
   while (!done() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 20));
   return done();
 };
+// The poll reports a file only when it differs from an earlier read of the folder, so the test writes the file only after a read has
+// returned. Under load at release-chat that read returned after the fixed 50 ms sleep, and the file was in the first read.
+const firstRead = (t: { after: (fn: () => void) => void }, dir: string) => {
+  const real = fsp.readdir;
+  let read = false;
+  fsp.readdir = (async (...args: Parameters<typeof real>) => {
+    const names = await real(...args);
+    if (args[0] === dir) read = true;
+    return names;
+  }) as typeof real;
+  syncBuiltinESMExports();
+  t.after(() => { fsp.readdir = real; syncBuiltinESMExports(); });
+  return () => read;
+};
 
 test("a watch that throws on its call logs it and reads the folder instead, and the next try that opens watches again", { timeout: 30_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), "dir-watch-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const lines: string[] = [], names: string[] = [];
   let fails = 2;
+  const polled = firstRead(t, dir);
   const open = ((path: string, listener: (event: string, name: string | null) => void) => {
     if (fails-- > 0) throw emfile();
     return fs.watch(path, listener);
@@ -28,7 +44,7 @@ test("a watch that throws on its call logs it and reads the folder instead, and 
   const stop = watchFolder(dir, name => names.push(name), { log: line => lines.push(line), pollMs: 100, open });
   t.after(stop);
   assert.match(lines[0] ?? "", /^watch: .*: EMFILE: too many open files, watch; this process reads the folder every 0.1 s instead/);
-  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.ok(await until(polled), "the poll read the folder");
   writeFileSync(join(dir, "a.json"), "{}");
   assert.ok(await until(() => names.includes("a.json")), `the poll saw the new file: ${names.join(", ")}`);
   assert.ok(await until(() => lines.some(line => / watching again$/.test(line))), lines.join("\n"));
@@ -43,6 +59,7 @@ test("a watch that fails later with an error event polls the folder too", { time
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const lines: string[] = [], names: string[] = [];
   let first: fs.FSWatcher | null = null;
+  const polled = firstRead(t, dir);
   const open = ((path: string, listener: (event: string, name: string | null) => void) => {
     if (first) throw emfile();
     return first = fs.watch(path, listener);
@@ -51,7 +68,7 @@ test("a watch that fails later with an error event polls the folder too", { time
   t.after(stop);
   first!.emit("error", Object.assign(new Error("ENOSPC: inotify watch limit reached"), { code: "ENOSPC" }));
   assert.match(lines[0] ?? "", /ENOSPC: inotify watch limit reached; this process reads the folder every 0.1 s/);
-  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.ok(await until(polled), "the poll read the folder");
   writeFileSync(join(dir, "c.json"), "{}");
   assert.ok(await until(() => names.includes("c.json")), names.join(", "));
 });

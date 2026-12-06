@@ -219,19 +219,21 @@ test("a run that a restart cut while it measured runs again in the next process,
   // 10-18 06:12Z: d7 measured, waited on the daemon's fix reads, and the 06:15Z release ended it with no record; its next run came at 06:42Z.
   const dir = await mkdtemp(join(tmpdir(), "duty-measure-cut-"));
   try {
-    const gate = join(dir, "gate");
+    const nextGate = join(dir, "next-gate");
+    const cutGate = join(dir, "cut-gate");
     const precheck = join(dir, "precheck.mjs");
     await writeFile(precheck, `import { existsSync, writeFileSync } from "node:fs";
-while (!existsSync(${JSON.stringify(gate)})) await new Promise(done => setTimeout(done, 20));
+while (!existsSync(process.argv[2])) await new Promise(done => setTimeout(done, 20));
 writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ metrics: { clean_min_30: 2 } }));`);
     const store = new DutyStore(dir);
     const now = Date.parse("2026-10-18T06:12:00Z");
     await store.update(CHAT, duties => { duties.push({
       id: "d7", name: "Whole system", ownerWords: "watch this", goal: "clean minutes", onMiss: "fix it", status: "active", schedule: { kind: "every", minutes: 30 },
       metrics: [{ key: "clean_min_30", label: "Clean minutes", op: ">=", target: 30, headline: true }],
-      precheck: { command: ["node", precheck], cwd: dir, timeoutMs: 30_000 }, createdAt: now - 60 * MIN, updatedAt: now - 60 * MIN, runCount: 1, lastRunAt: now - 31 * MIN }); });
-    const host = (lines: string[], started: string[]) => ({
-      isChat: async () => true, now: () => now, tickMs: 0, node: process.execPath, log: (line: string) => lines.push(line),
+      precheck: { command: ["node", precheck, nextGate], cwd: dir, timeoutMs: 30_000 }, createdAt: now - 60 * MIN, updatedAt: now - 60 * MIN, runCount: 1, lastRunAt: now - 31 * MIN }); });
+    // The cut run waits on its own gate, so it ends only after the next process has started the slot's job, as a run of a dead process would.
+    const host = (lines: string[], started: string[], gate = nextGate) => ({
+      precheckCommand: () => ["node", precheck, gate], isChat: async () => true, now: () => now, tickMs: 0, node: process.execPath, log: (line: string) => lines.push(line),
       jobs: {
         chat: async (id: string) => ({ id, name: "AI harness", cwd: dir, board: id }),
         working: async () => false,
@@ -240,7 +242,7 @@ writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ metrics: { clean_min_30:
       },
     });
     const started: string[] = [];
-    const cut = new Duties(store, host([], started));
+    const cut = new Duties(store, host([], started, cutGate));
     void cut.tick();
     const marker = join(store.chatDir(CHAT), "d7.measuring.json");
     for (let wait = 0; !(await readFile(marker, "utf8").then(() => true, () => false)); wait++) {
@@ -249,13 +251,15 @@ writeFileSync(process.env.OUTPUT_FILE, JSON.stringify({ metrics: { clean_min_30:
     }
     const lines: string[] = [];
     const next = new Duties(store, host(lines, started));
-    await writeFile(gate, "");
+    await writeFile(nextGate, "");
     await next.tick();
     await next.settled();
     assert.ok(lines.some(line => line.includes("measured; it runs again")), lines.join("\n"));
+    const jobRuns = async () => (await store.runs(CHAT)).filter(run => run.duty === "d7" && run.job).length;
+    assert.deepEqual([started.length, await jobRuns()], [1, 1], "the next process starts the slot's job");
+    await writeFile(cutGate, "");
     await cut.settled();
-    assert.equal(started.length, 1);
-    assert.equal((await store.runs(CHAT)).filter(run => run.duty === "d7" && run.job).length, 1);
+    assert.deepEqual([started.length, await jobRuns()], [1, 1], "the cut run that ends late starts no second job");
     assert.equal(await readFile(marker, "utf8").then(() => true, () => false), false);
     cut.close();
     next.close();

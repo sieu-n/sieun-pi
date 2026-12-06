@@ -26,14 +26,18 @@ test("the window keeps the longest gap between ticks and what the main thread di
 
 test("a main thread busy on its own code reads as run time in the gap", { skip: !existsSync("/proc/thread-self/schedstat") }, async () => {
   timeRead({ method: "POST" } as IncomingMessage, {} as ServerResponse, "/");
+  const cpuMs = () => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1000; };
+  const before = cpuMs();
   await sleep(120);
   takeLatency();
-  const end = performance.now() + 400;
-  while (performance.now() < end);
-  await sleep(120);
+  const end = cpuMs() + 400;
+  while (cpuMs() < end);
+  await sleep(1);
   const taken = takeLatency();
+  const ran = cpuMs() - before;
   assert.ok((taken?.gapMs ?? 0) >= 400, `gap ${taken?.gapMs}`);
-  assert.ok((taken?.gapRunMs ?? 0) + (taken?.gapWaitMs ?? 0) >= 380, `run ${taken?.gapRunMs} and wait ${taken?.gapWaitMs} hold the busy loop`);
+  assert.ok((taken?.gapRunMs ?? 0) >= 400 && (taken?.gapRunMs ?? 0) <= ran + 1,
+    `run ${taken?.gapRunMs} and wait ${taken?.gapWaitMs} for a loop that ran 400 ms of the thread's ${ran.toFixed(0)} ms on a CPU`);
 });
 
 test("the flag says what the main thread did in the stall, and a stall it spent running is the chat's own", () => {

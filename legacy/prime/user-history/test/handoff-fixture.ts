@@ -4,7 +4,6 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { drainServer, fenceHandedOver, handOver, handoffParent } from "../src/chat-handoff.ts";
-import { keyedRequest } from "../src/daemon-write.ts";
 import { peekLatency, timeRead } from "../src/chat-latency.ts";
 import { forwardRequest } from "../src/early-shell.ts";
 
@@ -57,6 +56,9 @@ if (parent) {
   const dataDir = process.env.FIXTURE_DATA_DIR;
   const writes = async () => {
     const file = await writeFile(join(dataDir!, "outbox.done.json"), "{}").then(() => "ok", (error: { code?: string }) => error.code ?? "error");
+    // daemon-write loads the prime-agent package: 4 s of CPU, and 14 s of a start at load 250 on 80 cores. Loaded at the top, each of the two
+    // starts in chat-handoff.test.ts paid it, and that test ran past its 60 s under the release's tests on 12-06.
+    const { keyedRequest } = await import("../src/daemon-write.ts");
     const daemon = (await keyedRequest({ request: async () => ({ success: true }) } as never, { type: "prompt" }, "x" as never, 1000)).success ? "ok" : "refused";
     return `file ${file}, daemon ${daemon}`;
   };

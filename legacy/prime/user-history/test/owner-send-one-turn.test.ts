@@ -69,6 +69,9 @@ async function fixture(t: TestContext) {
   // The catalog reads archived-chats.json on each projection, so a live service always holds a read of it.
   await chats.archivedIds();
   const outbox = new OwnerOutbox(join(dir, "outbox"), { threads: hub, chats, catalog }, () => {}, { sleep: () => new Promise(done => setTimeout(done, 5)) });
+  // A live service reads its outbox folder at its start, long before the owner's first send. In a release run on 12-06 at box load 270 to 450,
+  // the POST came in while that read was still out, and the send waited 602 turns for it.
+  await outbox.outbox.idle();
   const backend = { chats, threads: hub, catalog, outbox,
     close: async () => { await outbox.close(); chats.close(); await hub.close(); await catalog.close(); } } as unknown as ChatBackend;
   const asset = { body: Buffer.from(""), etag: '"test"', contentType: "text/plain" };
