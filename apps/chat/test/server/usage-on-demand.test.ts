@@ -1,6 +1,7 @@
 /**
  * The usage store is read only for a reader (server/usage-store.ts `StoreUsage.fresh`). With no reader no query goes out, a first reader gets
- * the store as it is now, readers within 10 s of the last read take the kept sums, and the reads stop when the last reader leaves, the kept
+ * the store as it is now, readers within 10 s of the last read take the kept sums, the live rate reads only the 10 s sums
+ * (`StoreUsage.freshLive`), and the reads stop when the last reader leaves, the kept
  * answers' rebuild included. The first two tests use a fake store and a fake clock. The last reads a real ClickHouse at USAGE_STORE_TEST_URL
  * as usage-store.test.ts does, and skips with none there.
  */
@@ -12,7 +13,7 @@ import { after, before, test } from "node:test";
 import type { Threads } from "../../server/threads.ts";
 import { usageLive } from "../../server/usage.ts";
 import { UsageAnswers } from "../../server/usage-answers.ts";
-import { clickhouseReader, StoreUsage, USAGE_REUSE_MS, type Columns } from "../../server/usage-store.ts";
+import { clickhouseReader, StoreUsage, type Columns } from "../../server/usage-store.ts";
 import { fromColumns } from "../../web/src/lib/api/shared/usage-columns.ts";
 import type { UsageReport } from "../../web/src/lib/api/types.ts";
 
@@ -39,7 +40,7 @@ function fakeStore(clock: () => number) {
 }
 const reportCost = async (answers: UsageAnswers) => fromColumns(await answers.report({ range: "24h" })).rows.reduce((sum, row) => sum + row.cost.total, 0);
 
-test("with no reader the store gets no query, an open page reads it once per 10 s, and the reads stop when the page leaves", async t => {
+test("with no reader the store gets no query, an open page reads every grain once a minute and the 10 s sums at its live polls, and the reads stop when the page leaves", async t => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   let now = NOW;
   const fake = fakeStore(() => now);
@@ -63,7 +64,9 @@ test("with no reader the store gets no query, an open page reads it once per 10 
     await usageLive(store, {}, now);
     await pass(5 * SEC);
   }
-  assert.equal(fake.queries.length, (2 * MIN) / USAGE_REUSE_MS, "one read per 10 s while the page reads, not one per call");
+  const live = fake.queries.filter(sql => !sql.includes("('hour'"));
+  assert.equal(fake.queries.length - live.length, (2 * MIN) / MIN, "one read of every grain for each report");
+  assert.equal(live.length, (2 * MIN) / (5 * SEC) - 2, "and one read of only the 10 s sums at each other live poll");
 
   const open = fake.queries.length;
   await pass(30 * MIN);

@@ -50,6 +50,13 @@ export interface UsageSums {
    * read. `usage` alone reads the kept sums as they are, as the kept answers' rebuild does.
    */
   fresh?(): Promise<void>;
+  /**
+   * `fresh` for the live rate: brings only the 10 s sums up to date (`StoreUsage.freshLive`), so a readout that polls all day reads no hours,
+   * minutes or marks.
+   */
+  freshLive?(): Promise<void>;
+  /** When the 10 s sums were last read, while every read of them since failed; else undefined. */
+  liveStaleSince?(): number | undefined;
 }
 
 /** One answer column by column, as ClickHouse's JSONColumns and Grafana's data frames both give it. */
@@ -258,6 +265,18 @@ export const TICKS_KEPT_MS = LIVE_SPAN_MS + BUCKET_MS.minute + LIVE_TICK_MS;
  * and 0.55 CPU-hours in the 24 h to 12-05 22:20Z (query_log, hash 18417062830569094892; ~/work/fable-waste-look-261206).
  */
 export const USAGE_REUSE_MS = LIVE_TICK_MS;
+/**
+ * A live reader's call reads the 10 s sums again once the last live read is this old, and waits for that read: half the collectors' 10 s
+ * between sends, so a readout that polls every 10 s, as the top bar does, gets a reading of its own at each poll, at most 5 s old. With
+ * `USAGE_REUSE_MS` a 10 s poll landed before the 10 s mark about half the time and showed a new number every 15 s on average.
+ */
+export const LIVE_REUSE_MS = 5_000;
+/**
+ * How far before the last read of the 10 s sums a live read starts: the live minute and the tick that holds now, so a call the collectors
+ * send within a minute of the last read lands in its tick. On prod on 12-06 this read 0.14 to 0.20 MB, against 2.8 MB for the tail read of
+ * every grain and 231 to 244 MB for the hour marks (~/work/p618-top-usage/swarm-read-cost/findings.md).
+ */
+export const LIVE_BACK_MS = BUCKET_MS.minute + LIVE_TICK_MS;
 
 type GrainName = "hour" | "minute" | "tick";
 const GRAIN_MS: Readonly<Record<GrainName, number>> = { hour: 3_600_000, minute: 60_000, tick: LIVE_TICK_MS };
@@ -448,6 +467,11 @@ export class StoreUsage implements UsageSums {
   private goodAt?: number;
   /** When a reader last started a read (`fresh`). */
   private askedAt = -Infinity;
+  /** When the 10 s sums were last read, by a live read, a tail read, a full read or the snapshot's time; undefined before any. */
+  private ticksAt?: number;
+  private livePulling?: Promise<void>;
+  /** The error of the last read that should have brought the 10 s sums, until one brings them. */
+  private liveError?: string;
 
   private readonly reader: StoreReader;
   private readonly table: string;
@@ -488,6 +512,62 @@ export class StoreUsage implements UsageSums {
       void this.pull();
     }
     return this.read && now - this.goodAt! < 2 * USAGE_REUSE_MS ? Promise.resolve() : (this.pulling ?? Promise.resolve());
+  }
+
+  /**
+   * `fresh` for the live rate, which reads only the 10 s sums: a call reads the store's last ticks once they are `LIVE_REUSE_MS` old and
+   * waits for that read, and the hour and minute sums, their marks and the changed hours' read stay as the last `fresh` left them. A read
+   * that `fresh` runs brings the ticks too, so no live read goes out beside it.
+   */
+  freshLive(): Promise<void> {
+    if (this.ticksAt !== undefined && this.now() - this.ticksAt < LIVE_REUSE_MS) return Promise.resolve();
+    return this.pulling ?? this.pullLive();
+  }
+
+  private pullLive(): Promise<void> {
+    this.livePulling ??= this.pullLiveOnce().finally(() => { this.livePulling = undefined; });
+    return this.livePulling;
+  }
+
+  /**
+   * Reads only the 10 s sums, from `LIVE_BACK_MS` before the last read of them, or all 11 min when that read is older, and replaces those
+   * ticks. Until 12-07 the live rate took `fresh`, whose tail read reads every grain and whose read every 10 min reads the marks of 90 days:
+   * 2.1 to 3.3 GB an hour on prod ClickHouse while one page polled it (~/work/p618-top-usage/swarm-read-cost/findings.md).
+   */
+  private async pullLiveOnce(): Promise<void> {
+    if (this.snapshot) await (this.restoring ??= this.restore());
+    const now = this.now();
+    const tick = GRAIN_MS.tick;
+    const oldest = Math.floor((now - TICKS_KEPT_MS) / tick) * tick;
+    const from = this.ticksAt === undefined ? oldest : Math.max(oldest, Math.floor((this.ticksAt - LIVE_BACK_MS) / tick) * tick);
+    let rows: { grain: GrainName; sum: UsageTotal }[];
+    try {
+      rows = rowsOf(await this.reader.query(pullSql(this.table, { hour: from, minute: from, tick: from }, false, undefined, ["tick"])));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (this.liveError === undefined) this.log(`usage: the store stopped answering the live read: ${message}`);
+      this.liveError = message;
+      return;
+    }
+    const grain = this.grains.tick;
+    for (const start of grain.sums.keys()) if (start >= from || start < oldest) grain.sums.delete(start);
+    for (const { sum } of rows) {
+      const list = grain.sums.get(sum.bucket);
+      if (list) list.push(sum);
+      else grain.sums.set(sum.bucket, [sum]);
+    }
+    grain.covered = grain.covered === Infinity ? oldest : Math.max(grain.covered, oldest);
+    this.ticksRead(now);
+  }
+
+  /** Marks the 10 s sums as read at `now`, by whichever read brought them. */
+  private ticksRead(now: number): void {
+    this.ticksAt = Math.max(this.ticksAt ?? -Infinity, now);
+    this.liveError = undefined;
+  }
+
+  liveStaleSince(): number | undefined {
+    return this.liveError === undefined ? undefined : this.ticksAt;
   }
 
   /**
@@ -608,6 +688,7 @@ export class StoreUsage implements UsageSums {
       this.fullAt = kept.fullAt;
       this.marks = Array.isArray(kept.marks) ? new Map(kept.marks) : undefined;
       this.restoredAt = kept.at;
+      this.ticksAt = kept.at;
       this.sumDays(-Infinity);
       // A server at its stop writes the sums of its last pull, seconds before its successor reads them: those answer at once, and
       // the tail read brings them up to now behind the calls. On 11-24 the first call after a release waited 3.1 s for it.
@@ -690,6 +771,7 @@ export class StoreUsage implements UsageSums {
     this.read = true;
     this.lastError = undefined;
     this.goodAt = now;
+    this.ticksRead(now);
     if (changed) this.changes++;
   }
 
@@ -706,6 +788,8 @@ export class StoreUsage implements UsageSums {
       this.log(this.read ? `usage: the store stopped answering, so reports carry the sums of ${new Date(this.goodAt!).toISOString()}: ${message}` : `usage: the store is not reachable: ${message}`);
     }
     this.lastError = error instanceof Error ? error.message : String(error);
+    // The read that failed would have brought the 10 s sums too.
+    this.liveError = this.lastError;
   }
 
   /**
@@ -802,6 +886,7 @@ export class StoreUsage implements UsageSums {
     this.read = true;
     this.lastError = undefined;
     this.goodAt = now;
+    this.ticksRead(now);
     this.changes++;
     void this.save(now);
   }
@@ -834,10 +919,13 @@ export class StoreUsage implements UsageSums {
    */
   async usage(range: UsageRange): Promise<UsageTotal[]> {
     const { since, until, bucketMs } = range;
+    // A range of 10 s buckets reads only the 10 s sums, which have reads of their own (`freshLive`), so it never waits for a read of every grain.
+    const live = bucketMs % GRAIN_MS.minute !== 0;
+    const has = (): boolean => (live ? this.ticksAt !== undefined : this.read);
     // A fresh snapshot answers once it is read, before the tail read behind it (`restore`).
-    if (!this.read && this.restoring) await this.restoring;
-    if (!this.read) await this.pull();
-    if (!this.read) throw new Error(`usage: the store is not reachable: ${this.lastError ?? "no read yet"}`);
+    if (!has() && this.restoring) await this.restoring;
+    if (!has()) await (live ? this.pullLive() : this.pull());
+    if (!has()) throw new Error(`usage: the store is not reachable: ${(live ? this.liveError : this.lastError) ?? "no read yet"}`);
     const byDay = bucketMs % DAY_MS === 0 && dayOf(since) === since && dayOf(until) === until && since >= this.days.covered;
     const name = byDay ? "day" : GRAIN_NAMES.find(g => since % GRAIN_MS[g] === 0 && until % GRAIN_MS[g] === 0 && bucketMs % GRAIN_MS[g] === 0);
     if (!name) throw new RangeError(`usage: ${since} to ${until} by ${bucketMs} ms falls on no kept grain`);

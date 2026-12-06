@@ -172,10 +172,10 @@ export async function usageReport(sums: UsageSums, threads: Threads, opts: Usage
 /**
  * Prime's per-second card: the tokens of the last 60 s over 60, for output and for all four kinds, and that
  * same rate every 10 s over the last 10 min, 61 points ending with the live one. The minute ends on the 10 s tick before now, as Prime's
- * 10 s OTLP export does, so the kept 10 s sums answer it with no call to the store.
+ * 10 s OTLP export does, so the kept 10 s sums answer it. It reads only those sums (`UsageSums.freshLive`), never the hours or their marks.
  */
 export async function usageLive(sums: UsageSums, opts: { thread?: string; host?: string; client?: string }, now = Date.now()): Promise<UsageLive> {
-  await sums.fresh?.();
+  await sums.freshLive?.();
   const at = Math.floor(now / LIVE_TICK_MS) * LIVE_TICK_MS;
   const window = BUCKET_MS.minute / LIVE_TICK_MS;
   const points = LIVE_SPAN_MS / LIVE_TICK_MS + 1;
@@ -192,7 +192,7 @@ export async function usageLive(sums: UsageSums, opts: { thread?: string; host?:
   const seconds = BUCKET_MS.minute / 1000;
   const rate = (values: number[]) => Array.from({ length: points }, (_, i) => values.slice(i, i + window).reduce((sum, value) => sum + value, 0) / seconds);
   const spark = { output: rate(ticks.output), total: rate(ticks.total) };
-  const staleSince = sums.staleSince?.();
+  const staleSince = sums.liveStaleSince?.();
   return { at, perSecond: { output: spark.output[points - 1]!, total: spark.total[points - 1]! }, spark, ...(staleSince === undefined ? {} : { staleSince }) };
 }
 
